@@ -147,6 +147,10 @@ describe("changeStepBudget", () => {
     expect(changeStepBudget(buildCase(), { ...BOARD, source: "implement" })).toBe(STEP_BUDGETS.L);
   });
 
+  it("gives a bump board's task the largest budget, as any shortcut board's", () => {
+    expect(changeStepBudget(buildCase(), { ...BOARD, source: "bump" })).toBe(STEP_BUDGETS.L);
+  });
+
   it("gives a triage case's bug board the largest budget, as the build agent does", () => {
     expect(changeStepBudget(triageCase(), caseBugBoard(triageCase()))).toBe(STEP_BUDGETS.L);
   });
@@ -212,6 +216,20 @@ describe("changePrompt", () => {
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
     expect(prepared.prompt).toContain("as it stands, without a plan");
+  });
+
+  it("asks a bump board with the whole repository as its area, since its source reaches the prompt", () => {
+    const prepared = changePrompt({
+      entry: buildCase(),
+      skill: "",
+      board: { ...BOARD, source: "bump" },
+      steps: STEP_BUDGETS.L,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.prompt).toContain("The task's area is the whole repository");
+    // A planned board of the same task lists its patterns instead.
+    expect(prepared.prompt).not.toContain("- apps/factory/src/eval/");
   });
 
   it("asks a triage case's implement turn on its bug board, with the issue as the brief", () => {

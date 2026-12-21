@@ -115,7 +115,10 @@ function worstChanges(plan: ValidPlan): BoardChanges {
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
  */
 function worstBoard(
-  plan: ValidPlan & { source?: "implement" | "bug"; settled?: readonly SettledEntry[] },
+  plan: ValidPlan & {
+    source?: "implement" | "bug" | "bump";
+    settled?: readonly SettledEntry[];
+  },
   answers: BoardAnswer[],
 ): Board {
   return {
@@ -175,7 +178,10 @@ export function worstLinks(plan: ValidPlan): StatusLinks {
  * the plan run adds to a board after `checkPlan()` has bounded the plan.
  */
 export function worstStatusBytes(
-  plan: ValidPlan & { source?: "implement" | "bug"; settled?: readonly SettledEntry[] },
+  plan: ValidPlan & {
+    source?: "implement" | "bug" | "bump";
+    settled?: readonly SettledEntry[];
+  },
 ): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
@@ -236,9 +242,12 @@ export function worstStatusBytes(
     build: { status, tip: SHA },
     links: worstLinks(plan),
   });
-  // An implement board is approved as it is written, so it never takes feedback. A bug board
-  // that waits for a writer's approval can, so it takes the re-plan case's longest comment.
-  if (plan.source === "implement") return Math.max(...[published, building].map(utf8Bytes));
+  // An implement board and a bump board are approved as they are written, so they never take
+  // feedback. A bug board that waits for a writer's approval can, so it takes the re-plan case's
+  // longest comment.
+  if (plan.source === "implement" || plan.source === "bump") {
+    return Math.max(...[published, building].map(utf8Bytes));
+  }
   // Waiting for the re-plan that task feedback starts: every piece at its longest.
   const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
     task: plan.tasks[0]?.id ?? "t01",

@@ -19,6 +19,7 @@ import {
   planOutputSchema,
   questionsOutputSchema,
   settledAnswerErrors,
+  shortcutBoardErrors,
   carriedQuestionsRound,
   plannedFor,
   questionsRoundOf,
@@ -31,7 +32,7 @@ import {
   type PlanOutput,
 } from "./board.ts";
 import { checkCarry, mergeCarry } from "./carry.ts";
-import { bugBoard, implementBoard, type BugBoardInput } from "./implement.ts";
+import { bugBoard, bumpBoard, implementBoard, type BugBoardInput } from "./implement.ts";
 import { recommendedAnswers } from "./answers.ts";
 import { STATUS_CAPS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
@@ -1514,6 +1515,64 @@ describe("checkBoard", () => {
       ok: true,
       board: listed,
     });
+  });
+});
+
+describe("a bump board", () => {
+  const expected = { repo: "oxc-project/oxc-factory", issue: 42 };
+  const bump = bumpBoard({
+    repo: expected.repo,
+    issue: expected.issue,
+    week: "2026-12-08",
+    direction: {
+      title: "Upgrade dependencies: week of 2026-12-08",
+      sha256: "a".repeat(64),
+      updated_at: "2026-12-08T00:00:00Z",
+    },
+    baseSha: "b".repeat(40),
+    runId: "bump-42-week-2026-12-08",
+    plannedAt: "2026-12-08T00:00:00Z",
+  });
+
+  /** A board as `checkBoard()` hands it to the checks: the JSON it parsed. */
+  const plain = (board: Board): Parameters<typeof shortcutBoardErrors>[1] =>
+    JSON.parse(JSON.stringify(board)) as Parameters<typeof shortcutBoardErrors>[1];
+
+  it("passes shortcutBoardErrors and checkBoard, which keeps its source", () => {
+    expect(shortcutBoardErrors("bump", plain(bump))).toEqual([]);
+    expect(checkBoard(JSON.stringify(bump, null, 2), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: bump,
+    });
+  });
+
+  it("is named as a bump board in the checks' messages", () => {
+    const [task] = bump.tasks;
+    expect(
+      shortcutBoardErrors("bump", plain({ ...bump, tasks: [task!, { ...task!, id: "t02" }] })),
+    ).toEqual(["board.json: a bump board has exactly one task, t01"]);
+    expect(shortcutBoardErrors("bump", plain({ ...bump, replan: true }))).toContain(
+      "board.json: a bump board is never re-planned",
+    );
+    expect(
+      shortcutBoardErrors("bump", plain({ ...bump, tasks: [{ ...task!, files: ["src/"] }] })),
+    ).toContain(`board.json: t01 of a bump board has the area ["**"]`);
+  });
+
+  it("widens the source: checkBoard takes every shortcut kind and refuses another name", () => {
+    for (const source of ["implement", "bug", "bump"] as const) {
+      const kind = { ...bump, source };
+      expect(checkBoard(JSON.stringify(kind), expected, NO_POLICY)).toEqual({
+        ok: true,
+        board: kind,
+      });
+    }
+    expect(checkBoard(JSON.stringify({ ...bump, source: "planned" }), expected, NO_POLICY)).toEqual(
+      {
+        ok: false,
+        errors: [expect.stringContaining("board.json: source")],
+      },
+    );
   });
 });
 

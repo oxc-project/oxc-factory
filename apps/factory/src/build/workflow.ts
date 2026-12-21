@@ -166,7 +166,7 @@ type LoadedTask =
        * shortcut's one task has every path as its area, so no planner narrowed it: the build keeps
        * the triage floor and refuses the files that run in CI or at deploy (`implementForbidden()`).
        */
-      source: "implement" | "bug" | null;
+      source: "implement" | "bug" | "bump" | null;
       approvedSha: string;
       /** The approved board's task ids, in board order; absent in a result recorded before. */
       tasks?: string[];
@@ -1478,7 +1478,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
      */
     baseDiff: TaskBaseDiff | null,
     /** Which shortcut wrote the board, or null for a planned one: a shortcut names no `changes`. */
-    source: "implement" | "bug" | null,
+    source: "implement" | "bug" | "bump" | null,
   ): Promise<Verified> {
     // Out of steps, Think lets the model only report, so a forced report's `implemented: false`
     // says nothing about the task: the fix-gate turn's change is checked as it stands.
@@ -1575,7 +1575,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     report: BuildReport;
     task: BoardTask;
     baseDiff: TaskBaseDiff | null;
-    source: "implement" | "bug" | null;
+    source: "implement" | "bug" | "bump" | null;
     /** The commit the run cloned: where `listCommits` reads the cited paths' history from. */
     head: string;
     runId: string;

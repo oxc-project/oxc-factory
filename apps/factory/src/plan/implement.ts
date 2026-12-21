@@ -1,8 +1,9 @@
 /**
- * The two shortcuts that write a one-task board without a planner run: `implement: run`, a label
- * a writer adds to a scoped issue (`implementBoard()`), and a bug hand-off, which the triage agent
- * enqueues once it confirmed and reproduced a bug (`bugBoard()`). M2's scheduler and builder then
- * build the board like any planned task. Pure, so it is unit-tested; `PlanWorkflow` runs it.
+ * The shortcuts that write a one-task board without a planner run: `implement: run`, a label a
+ * writer adds to a scoped issue (`implementBoard()`), a bug hand-off, which the triage agent
+ * enqueues once it confirmed and reproduced a bug (`bugBoard()`), and the weekly dependency
+ * upgrade, which the factory files and approves itself (`bumpBoard()`). M2's scheduler and builder
+ * then build the board like any planned task. Pure, so it is unit-tested; `PlanWorkflow` runs it.
  */
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { IMPLEMENT_AREA, MAX_PLAN_BYTES, clip, type Board, type DirectionPin } from "./board.ts";
@@ -101,6 +102,12 @@ export function implementBoard(input: ImplementInput): Board {
  * own hand-over, never a person, since no person approved the board.
  */
 export const BUG_HAND_OFF = "the factory's bug hand-off";
+
+/**
+ * Who a bump board's approval names, in `approval.json` and in the status comment: the factory's
+ * own weekly hand-over, never a person, since no person approved the board.
+ */
+export const BUMP_HAND_OFF = "the factory's weekly upgrade hand-off";
 
 export interface BugBoardInput {
   repo: string;
@@ -204,6 +211,90 @@ export function bugBoard(input: BugBoardInput): Board {
     else high = mid - 1;
   }
   return cut(low);
+}
+
+/** The bump board's task title: the week it upgrades, which the week's issue names too. */
+function bumpTitle(week: string): string {
+  return clip(`Upgrade dependencies: week of ${week}`, MAX_TITLE);
+}
+
+/**
+ * The brief of a bump board: the week's issue and the skill that says what to upgrade. The skill
+ * is the task's whole method, so the brief sends the builder to it rather than repeating it.
+ */
+function bumpBrief(issue: number): string {
+  return [
+    `The factory's weekly dependency upgrade, filed as issue #${issue}: follow \`.agents/skills/bump-deps/SKILL.md\`, which says where this repository holds a version and how to move it.`,
+    "Move every version the skill lists to its newest allowed version: the npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and the SHA-pinned GitHub Actions. Keep the skill's rules: its release-age floor, its manifest rules and its action re-pins, and `vp run ready` passes on the final state.",
+  ].join("\n\n");
+}
+
+/**
+ * The bump board's done items: what a reviewer of its pull request can check, without the skill in
+ * hand. The last one is the factory's own gate, which the run checks before it opens the pull
+ * request.
+ */
+const BUMP_DONE = [
+  "Every version `.agents/skills/bump-deps/SKILL.md` lists is at its newest allowed version, or the pull request says why it is left alone.",
+  "Each re-pinned action is the commit its `# vX.Y.Z` comment names, and no other file under `.github/` changed.",
+  "`vp run ready` passes on the final state.",
+];
+
+export interface BumpBoardInput {
+  repo: string;
+  issue: number;
+  /** The week's date, `YYYY-MM-DD`, which the task's title shows and the week's issue names. */
+  week: string;
+  /** The week's issue's title and body, pinned as GitHub has them now. */
+  direction: DirectionPin;
+  /** The default branch's head when the board was written. */
+  baseSha: string;
+  runId: string;
+  plannedAt: string;
+}
+
+/**
+ * The board the weekly dependency upgrade writes: the cron and `POST /run` file the week's issue,
+ * and the plan run writes it as one task without a planner run, which it approves itself as the
+ * factory's own hand-off (`BUMP_HAND_OFF`). Task `t01` is the week's upgrade, its brief points at
+ * the bump-deps skill and the issue, and its area is `IMPLEMENT_AREA`: no planner narrowed it, so
+ * the build refuses the floor, the policy's `triage_forbidden` and the files an `implement: run`
+ * build refuses (`implementForbidden()`), and the merge keeps the policy's
+ * `auto_merge["bump-deps"]` list, as for any bump-deps pull request. A person merges it unless
+ * that list holds every path it changes. It passes `checkBoard()` by construction; the workflow
+ * checks it there all the same.
+ */
+export function bumpBoard(input: BumpBoardInput): Board {
+  const { issue } = input;
+  return {
+    version: 1,
+    repo: input.repo,
+    issue,
+    direction: input.direction,
+    base_sha: input.baseSha,
+    plan_run: input.runId,
+    planned_at: input.plannedAt,
+    summary: `The factory's weekly dependency upgrade, filed as issue #${issue}: one task, built without a planner run and approved as the hand-off's own.`,
+    questions: [],
+    out_of_scope: [],
+    tasks: [
+      {
+        id: "t01",
+        title: bumpTitle(input.week),
+        depends_on: [],
+        files: [IMPLEMENT_AREA],
+        brief: bumpBrief(issue),
+        done: [...BUMP_DONE],
+        size: "M",
+        build: "factory",
+        merge: "person",
+      },
+    ],
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+    source: "bump",
+  };
 }
 
 /**
