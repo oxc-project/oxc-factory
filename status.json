@@ -187,12 +187,15 @@
       "stale": {
         "paths": [
           "AGENTS.md",
+          "docs/agents/README.md",
           "docs/agents/build.md",
           "docs/agents/bump-deps.md",
           "docs/agents/environments.md",
+          "docs/agents/eval.md",
           "docs/agents/plan.md",
           "docs/agents/policy.md",
           "docs/agents/rebase.md",
+          "docs/agents/review.md",
           "docs/agents/triage.md"
         ],
         "pr": null
