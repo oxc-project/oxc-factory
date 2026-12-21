@@ -43,6 +43,7 @@ The list is shown only when the factory knows it is whole. It is incomplete, and
 - GitHub refused the compare (404 or 422: the base is gone, or shares no history with the head);
 - GitHub cut the file list at its cap, or the compare's status is not `ahead` or `identical`;
 - a sibling pull request's own file list was cut at GitHub's limit, so a path of the board's own may be missing from the marks.
+- the task's area holds more than the 50 changed paths the list allows, so any list the prompt could show would be a cut one;
 
 The prompt then asks the implementer to read the code and the area's recent history instead. So a task whose part may already be merged is never taken for done from a list that misses it.
 
