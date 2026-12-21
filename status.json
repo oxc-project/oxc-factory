@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 4,
-      "suggestion": 5,
+      "reviews": 5,
+      "suggestion": 6,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -70,7 +70,7 @@
       "id": "t03",
       "pr": 255,
       "reason": "fix round 3 failed",
-      "review_counted": "883fbec3717ccfa421bb87d1abb9e878ea8b161d",
+      "review_counted": "d074a05e55fa18e40c1ef1d0a87475c896e51af7",
       "state": "needs-person"
     },
     {
