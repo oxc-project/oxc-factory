@@ -5,6 +5,7 @@ import {
   type AutoMergeKind,
   type RepoPolicy,
 } from "./policy.ts";
+import { RELAY_ACTION_PATH, SANDBOX_WORKFLOW_PATH } from "./runner/template.ts";
 
 /**
  * The factory's hard rules for what it commits, independent of the prompt and the skill. They are
@@ -94,6 +95,40 @@ export const BUMP_DEPS_FORBIDDEN_PREFIXES = TRIAGE_FORBIDDEN_PREFIXES.filter(
 );
 
 /**
+ * The runner sandbox's relay and the workflows that run it, on every repository: the relay's
+ * directory (`RELAY_ACTION_PATH`: the composite action, its scripts and the workflow template),
+ * the sandbox workflow (`SANDBOX_WORKFLOW_PATH`), and the relay's self-test workflow. They decide
+ * how untrusted code is kept from the runner's tokens, so only a person changes them: they are
+ * under the triage floor's `.github/` already, and `bumpDepsForbidden` and `draftForbidden` bar
+ * them too, though both let other `.github/` paths through. A relay security release is applied
+ * by a person, never re-pinned by bump-deps (`checkActionPinChange`, `bumpRefusal()`).
+ */
+export const SANDBOX_RELAY_PATHS = [
+  `${RELAY_ACTION_PATH}/`,
+  SANDBOX_WORKFLOW_PATH,
+  ".github/workflows/sandbox-relay-test.yml",
+] as const;
+
+/**
+ * Whether a change at `path` can change one of `SANDBOX_RELAY_PATHS`: the path itself, anything
+ * inside the relay's directory, or a parent a file or link would replace (`touchesPattern`).
+ * Case-insensitive, to be safe.
+ */
+export function isSandboxRelayPath(path: string): boolean {
+  return SANDBOX_RELAY_PATHS.some((relay) => touchesPattern(path, relay, true));
+}
+
+/**
+ * Whether `action`, as a `uses:` line names it before its `@`, is the sandbox relay: this
+ * repository's (`./.github/actions/sandbox-relay`) or any repository's copy. Case-insensitive.
+ */
+export function isSandboxRelayAction(action: string): boolean {
+  const normalized = normalizePath(action).replace(/\/+$/, "");
+  const relay = RELAY_ACTION_PATH.toLowerCase();
+  return normalized === relay || normalized.endsWith(`/${relay}`);
+}
+
+/**
  * Files a reviewer should look at twice in a triage fix: they run in CI or at deploy time,
  * where the deploy credentials are. Build configs (`BUILD_CONFIG`) count too.
  */
@@ -142,8 +177,10 @@ export const DRAFT_PREFIX = ".github/";
 
 /**
  * Whether a draft task may not change `path` in the sandbox: anything not inside `DRAFT_PREFIX` as
- * written (with no empty, `.` or `..` segment), or anything the policy's `triage_forbidden`
- * names. Nothing of a draft is committed; this keeps the posted diff to what the task names.
+ * written (with no empty, `.` or `..` segment), the sandbox relay and its workflows
+ * (`isSandboxRelayPath`), which the factory never builds, or anything the policy's
+ * `triage_forbidden` names. Nothing of a draft is committed; this keeps the posted diff to what
+ * the task names.
  */
 export function draftForbidden(policy: RepoPolicy): (change: PathChange) => boolean {
   return ({ path, link }) => {
@@ -152,6 +189,7 @@ export function draftForbidden(policy: RepoPolicy): (change: PathChange) => bool
     return (
       rest === null ||
       rest.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ||
+      isSandboxRelayPath(path) ||
       policy.triage_forbidden.some((pattern) => touchesPattern(path, pattern, link))
     );
   };
@@ -267,7 +305,9 @@ export function autoMergeExcept(
 
 /**
  * Whether bump-deps may not make `change`, on the repository with `policy`:
- * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES` and the package manager files in `PACKAGE_SOURCE`;
+ * - the floor: `BUMP_DEPS_FORBIDDEN_PREFIXES`, the sandbox relay and its workflows
+ *   (`SANDBOX_RELAY_PATHS`, though the rest of `.github/` is left to the pin check), and the
+ *   package manager files in `PACKAGE_SOURCE`;
  * - the policy's `bump_deps_forbidden` and `triage_forbidden`;
  * - with `tests_and_build_configs_run_at_deploy`, every build config (`BUILD_CONFIG`) and test
  *   file (`TEST_FILE`).
@@ -278,6 +318,7 @@ export function bumpDepsForbidden(policy: RepoPolicy): (change: PathChange) => b
     const normalized = normalizePath(path);
     return (
       BUMP_DEPS_FORBIDDEN_PREFIXES.some((prefix) => touchesPattern(normalized, prefix, true)) ||
+      isSandboxRelayPath(normalized) ||
       PACKAGE_SOURCE.test(normalized) ||
       (policy.tests_and_build_configs_run_at_deploy &&
         (BUILD_CONFIG.test(normalized) || TEST_FILE.test(normalized))) ||
@@ -320,7 +361,8 @@ export interface ActionPin {
 export type PinCheck = { ok: true; pins: ActionPin[] } | { ok: false; reason: string };
 
 /**
- * Checks that the change from `before` to `after` only re-pins existing `uses:` lines.
+ * Checks that the change from `before` to `after` only re-pins existing `uses:` lines, none of
+ * them the sandbox relay's (`isSandboxRelayAction`): its pin is a person's, in every repository.
  * `null` means the file does not exist on that side (an added or deleted file is rejected).
  */
 export function checkActionPinChange(
@@ -343,6 +385,9 @@ export function checkActionPinChange(
       return fail(`line ${i + 1} changes more than a pinned action version`);
     }
     const action = next[2]!;
+    if (isSandboxRelayAction(action)) {
+      return fail(`line ${i + 1} re-pins the sandbox relay, which only a person changes`);
+    }
     const [owner, repo] = action.split("/") as [string, string];
     pins.push({ path, line: i + 1, action, owner, repo, sha: next[3]!, tag: next[4]! });
   }

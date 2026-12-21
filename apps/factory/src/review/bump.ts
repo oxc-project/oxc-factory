@@ -23,6 +23,7 @@ import {
   autoMergeAllows,
   autoMergeExcept,
   checkActionPinChange,
+  isSandboxRelayPath,
   isTriageForbiddenPath,
 } from "../protected.ts";
 import type { MergeDecision } from "./report.ts";
@@ -37,11 +38,13 @@ import type { MergeDecision } from "./report.ts";
  * - `pnpm-lock.yaml`: the lockfile floor (`checkManifestChange`): registry integrity, pnpm's form,
  *   the same importers and resolutions;
  * - `workflow`: `.github/workflows/*.yml`, where only existing actions may be re-pinned
- *   (`checkActionPinChange`), and nothing else in the file may change;
+ *   (`checkActionPinChange`, which refuses a re-pin of the sandbox relay itself), and nothing else
+ *   in the file may change. The sandbox workflow and the relay's self-test workflow
+ *   (`SANDBOX_RELAY_PATHS`) are no workflow kind: a person changes them, so they refuse;
  * - `source`: a source fix, within `auto_merge["planned-task"]` and not under
  *   `auto_merge_except["planned-task"]`. Every path that is none of the four is this kind, and so
- *   is every `.github/`, `.agents/` or `.vite-hooks/` path that is not a workflow file, which
- *   refuses whatever the policy lists.
+ *   is every `.github/`, `.agents/` or `.vite-hooks/` path that is not a workflow file, and every
+ *   sandbox relay path (the relay's directory included), which refuses whatever the policy lists.
  */
 export type BumpKind =
   | "package.json"
@@ -62,8 +65,11 @@ const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.yml$/;
 export function bumpKindOf(path: string): BumpKind {
   // The floor first: `.github/`, `.agents/` and `.vite-hooks/` are a person's, but for a workflow
   // file, where only re-pinned actions may change. A manifest under one of them is no manifest
-  // pnpm installs from, so it takes the floor too.
-  if (isTriageForbiddenPath(path)) return WORKFLOW_FILE.test(path) ? "workflow" : "source";
+  // pnpm installs from, so it takes the floor too. The sandbox relay's workflows are no workflow
+  // file here: nothing in them is a bump's to change.
+  if (isTriageForbiddenPath(path)) {
+    return WORKFLOW_FILE.test(path) && !isSandboxRelayPath(path) ? "workflow" : "source";
+  }
   const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
   if (name === "package.json") return "package.json";
   if (name === "pnpm-workspace.yaml") return "pnpm-workspace.yaml";
@@ -133,7 +139,11 @@ export function bumpRefusal(
   for (const path of evidence.paths) {
     const kind = bumpKindOf(path);
     if (kind === "source") {
-      if (isTriageForbiddenPath(path)) {
+      if (isSandboxRelayPath(path)) {
+        problems.push(
+          `${inlineCode(path, { comment: true })} is the sandbox relay or a workflow that runs it, which only a person changes`,
+        );
+      } else if (isTriageForbiddenPath(path)) {
         problems.push(
           `${inlineCode(path, { comment: true })} is under \`.github/\`, \`.agents/\` or \`.vite-hooks/\`, where a bump may only re-pin an action in a workflow file`,
         );

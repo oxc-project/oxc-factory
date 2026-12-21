@@ -1,0 +1,102 @@
+# The factory's sandbox workflow: the template an adopting repository copies, byte for byte, to
+# `.github/workflows/factory-sandbox.yml` on its default branch and on the `factory/sandbox` branch.
+# The factory dispatches it on `factory/sandbox` when the repository's `.agents/environment.json`
+# sets `sandbox.backend` to `runner`, and reads it there first: a copy that differs from the default
+# branch's, or that fails the factory's lint (`apps/factory/src/runner/workflow-check.ts`, whose
+# fixed facts are in `runner/template.ts`), is never dispatched.
+#
+# What the lint holds it to, and why:
+# - `workflow_dispatch` only, with no input; one job, in the `factory-sandbox` environment, on a
+#   GitHub-hosted label from the fixed list; `permissions: { id-token: write }` and nothing else; no
+#   secret, no job token, no event text in a `run:` or `env:` value, no `env:` block holding run data.
+# - No `actions/checkout` and no `actions/setup-node`: both have `post:` steps, which would run
+#   after the relay, as the runner user, next to what the sandbox left. The checkout and the Node.js
+#   install are plain `run:` steps. The cache is restored with `actions/cache/restore`, which has no
+#   `post:` step and saves nothing.
+# - The toolchain and the cache live at the fixed paths outside the runner's home (rustup, cargo and
+#   `actions/cache/restore` default to `/home/runner`): `RUSTUP_HOME`, `CARGO_HOME`,
+#   `CARGO_TARGET_DIR` and the cache `path:` point there. The relay mounts the toolchain read-only and
+#   gives the sandbox writable copies of the other two. The cache restores only when the
+#   repository's CI saved it at the same paths with the same key.
+# - The relay is the last step, pinned at a commit a protected `sandbox-relay-v*` tag points at.
+#
+# Edit the setup steps (toolchain, cache key) to match the repository's CI; keep everything else.
+#
+# The relay's pin below is a placeholder: no `sandbox-relay-v*` tag exists yet. A person cuts the
+# first tag at the merged relay's commit and sets the pin to it, with the tag in the comment.
+name: Factory sandbox
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  sandbox:
+    name: sandbox
+    runs-on: ubuntu-24.04
+    environment: factory-sandbox
+    env:
+      RUSTUP_HOME: /opt/factory-sandbox/toolchain
+      CARGO_HOME: /opt/factory-sandbox/cargo
+      CARGO_TARGET_DIR: /opt/factory-sandbox/target
+    steps:
+      # The default branch, anonymously: nothing stores a credential. A private repository cannot
+      # clone with `id-token: write` alone, so it skips this, and the factory's prepare clones
+      # with its own read-only token instead.
+      - name: Check out the default branch
+        if: github.event.repository.private == false
+        run: >-
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --quiet --depth=1 --no-tags --
+          "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_WORKSPACE"
+
+      # The relay's Node.js, from a pinned, SHA-256-checked tarball. The relay needs 22.18.0 or
+      # later, whose built-in WebSocket sends a custom header, and exits on an older one.
+      - name: Install Node.js for the relay
+        run: |
+          set -euo pipefail
+          version=v24.24.0
+          sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+          archive="$RUNNER_TEMP/node.tar.xz"
+          curl --proto '=https' --tlsv1.2 -fsSLo "$archive" "https://nodejs.org/dist/$version/node-$version-linux-x64.tar.xz"
+          echo "$sha256  $archive" | sha256sum --check --strict --quiet
+          mkdir -p "$RUNNER_TEMP/factory-relay-node"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/factory-relay-node" --strip-components=1
+          rm "$archive"
+          echo "$RUNNER_TEMP/factory-relay-node/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare the fixed directories
+        run: |
+          sudo mkdir -p /opt/factory-sandbox/toolchain /opt/factory-sandbox/cargo /opt/factory-sandbox/target
+          sudo chown -R "$(id -u):$(id -g)" /opt/factory-sandbox
+
+      # The image's own rustup, run as its installer, into the fixed directories: no installer
+      # script is fetched. The toolchain file decides the version, if the repository has one.
+      - name: Install the Rust toolchain
+        run: |
+          set -euo pipefail
+          cp "$HOME/.cargo/bin/rustup" "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --quiet --no-modify-path --profile minimal --default-toolchain none
+          rm "$RUNNER_TEMP/rustup-init"
+          if [ -f "$GITHUB_WORKSPACE/rust-toolchain.toml" ] || [ -f "$GITHUB_WORKSPACE/rust-toolchain" ]; then
+            (cd "$GITHUB_WORKSPACE" && "$CARGO_HOME/bin/rustup" toolchain install)
+          else
+            "$CARGO_HOME/bin/rustup" default stable
+          fi
+
+      - name: Restore the CI cache, read-only
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /opt/factory-sandbox/cargo/registry
+            /opt/factory-sandbox/target
+          key: factory-sandbox-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            factory-sandbox-${{ runner.os }}-
+
+      # The last step: nothing may follow it.
+      - name: Relay
+        uses: oxc-project/oxc-factory/.github/actions/sandbox-relay@0000000000000000000000000000000000000000 # sandbox-relay-v1
+        with:
+          factory-url: ${{ vars.FACTORY_URL }}
