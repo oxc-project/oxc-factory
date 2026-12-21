@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 0,
+      "reviews": 1,
       "suggestion": 0,
       "unknown": 0
     },
@@ -49,7 +49,8 @@
       "id": "t02",
       "pr": 340,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "71f4dc0844a8c693af5f01d13cad9f1ceb29a30e",
+      "state": "ready"
     },
     {
       "attempt": 0,
@@ -66,8 +67,6 @@
       "stale": {
         "paths": [
           "apps/factory/src/captain/agent.ts",
-          "apps/factory/src/plan/direction.test.ts",
-          "apps/factory/src/plan/direction.ts",
           "apps/factory/src/plan/report.test.ts",
           "apps/factory/src/plan/report.ts",
           "apps/factory/src/plan/webhook.test.ts",
