@@ -1,7 +1,7 @@
 {
   "board_sha": "20dbe82bf0b170f9cdb75a215758270ce2d9e49b",
   "budget_ms": 43200000,
-  "handled_resume": 40113731746,
+  "handled_resume": 40124015250,
   "measures": {
     "findings": {
       "blocking": 1,
@@ -37,16 +37,16 @@
       "state": "merged"
     },
     {
-      "attempt": 3,
+      "attempt": 4,
       "conflict_rounds": 0,
-      "failures": 2,
+      "failures": 1,
       "fix_cause": null,
       "fix_rounds": 0,
       "head": null,
       "id": "t02",
       "pr": null,
-      "reason": "build attempt 3 failed, with no retries left",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     },
     {
       "attempt": 1,
