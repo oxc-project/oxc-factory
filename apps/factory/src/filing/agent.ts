@@ -6,7 +6,7 @@
  * - the key → issue map, the truth of what a report's key already filed (`keyed()`, `filed()`);
  * - the day's ledger: its counts, the issues that took a comment or a reopen, and every report
  *   the cap kept (`ledger()`);
- * - the boards the sweep watches, by direction issue (`boards()`, `putBoard()`);
+ * - the boards the sweep watches, by direction issue (`boards()`, `putBoard()`, `removeBoard()`);
  * - the key's pending open, which makes an open safe on a step retry and with two callers, and
  *   the issue's pending comment or reopen, which does the same for a repeat (`decide()`);
  * - the records the later tasks keep, by name: the red main (t05), the queue's commands (t12)
@@ -173,6 +173,14 @@ export class FilingAgent extends DurableObject<Env> {
   /** Records the board the sweep watches: its revision and its approved sha. */
   async putBoard(board: BoardRecord): Promise<void> {
     await this.ctx.storage.put(`${BOARD_PREFIX}${board.issue}`, board);
+  }
+
+  /**
+   * Stops watching the board of direction issue `issue`: the advance calls it once the board is
+   * done or its issue is closed. Removing a board the sweep does not watch changes nothing.
+   */
+  async removeBoard(issue: number): Promise<void> {
+    await this.ctx.storage.delete(`${BOARD_PREFIX}${issue}`);
   }
 
   /** A record a later task keeps by name: the red main (t05), the queue's commands (t12). */

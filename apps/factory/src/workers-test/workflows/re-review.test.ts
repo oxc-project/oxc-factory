@@ -12,8 +12,20 @@
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+import { filingAgent } from "../../agents.ts";
 import { buildBranch } from "../../branches.ts";
+import { SELF_FILED_LABEL } from "../../filing/labels.ts";
+import { incompleteReviewReport, reportKey } from "../../filing/report.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { APPROVAL_FILE, BOARD_FILE, validatePlan } from "../../plan/board.ts";
@@ -53,6 +65,8 @@ const DELETED_HEAD = "5".repeat(40);
 const COMMENTED_HEAD = "6".repeat(40);
 const LOST_HEAD = "7".repeat(40);
 const LOST_TWICE_HEAD = "8".repeat(40);
+const FILED_HEAD = "9".repeat(40);
+const FILING_FAILED_HEAD = "b".repeat(40);
 
 /** The review that recorded its verdict on `ROUND_HEAD`. */
 const ROUND_REVIEW_RUN = `review-${PR}-build-111111111111`;
@@ -281,6 +295,42 @@ async function seedVerdict(): Promise<void> {
  */
 function trigger(headSha: string): ReviewTrigger {
   return { pr: PR, kind: "build", deliveryId: `build-${headSha.slice(0, 12)}` };
+}
+
+/**
+ * Turns `agents.self_filing` on for the repository: a commit on top of the default branch's head
+ * `head` that adds the config file, which the filing step reads there. Returns the new head.
+ */
+async function turnOnSelfFiling(head: string): Promise<string> {
+  const github = fakeGitHub();
+  const configured = await github.seedCommit({
+    message: "Turn self filing on",
+    parents: [head],
+    files: {
+      "AGENTS.md": "# Agents\n",
+      ".agents/environment.json": JSON.stringify({
+        setup: "vp install",
+        agents: { self_filing: true },
+      }),
+      ".agents/skills/review/SKILL.md": "---\nname: review\ndescription: review\n---\nReview.\n",
+      "docs/a.md": "A note.\n",
+    },
+  });
+  github.seedBranch("main", configured);
+  await runInDurableObject(filingAgent(env, REPO), async (_agent, state) => {
+    await state.storage.deleteAll();
+  });
+  return configured;
+}
+
+/** The issues the factory filed itself, as the fake holds them. */
+function selfFiled(): number[] {
+  const numbers: number[] = [];
+  for (let number = 1; number < 100; number++) {
+    const issue = fakeGitHub().issue(number);
+    if (issue?.labels.some((label) => label.name === SELF_FILED_LABEL)) numbers.push(number);
+  }
+  return numbers;
 }
 
 /** Mocks the hand-back, whose `advance` would start a plan run that outlives this test. */
@@ -732,5 +782,71 @@ describe("a re-review of a fix round's head", () => {
       agent.verdict(LOST_TWICE_HEAD),
     );
     expect(recorded).toBeNull();
+  }, 120_000);
+
+  it("files a review that posted nothing once, through the filing helper", async () => {
+    const head = await turnOnSelfFiling(await seedRepository(FILED_HEAD, [], FILED_HEAD));
+    await seedApprovedBoard(FILED_HEAD);
+    fakeSandbox()
+      .scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: FILED_HEAD },
+      })
+      .also([{ command: "vp run ready", answer: { stops: true }, times: 2 }]);
+    fakeModel().answer(...lostTurn, ...lostTurn);
+
+    const params = trigger(FILED_HEAD);
+    const run = await start(params, mockOutside);
+    await run.waitForStatus("complete");
+
+    // The note, and one self-filed issue the filing object maps the report's key to.
+    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("is incomplete");
+    const filed = selfFiled();
+    expect(filed).toHaveLength(1);
+    const report = incompleteReviewReport({
+      repo: REPO,
+      pr: PR,
+      rev: FILED_HEAD,
+      run: reviewRunId(params),
+    });
+    expect(await filingAgent(env, REPO).keyed(reportKey(report))).toEqual({
+      repo: REPO,
+      issue: filed[0],
+    });
+  }, 120_000);
+
+  it("logs a filing error, and the review still posts its note", async () => {
+    const warnings: unknown[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry);
+    });
+    try {
+      const head = await turnOnSelfFiling(
+        await seedRepository(FILING_FAILED_HEAD, [], FILING_FAILED_HEAD),
+      );
+      await seedApprovedBoard(FILING_FAILED_HEAD);
+      fakeSandbox()
+        .scriptPrepare({
+          headSha: head,
+          revisions: { [`refs/remotes/origin/pull/${PR}`]: FILING_FAILED_HEAD },
+        })
+        .also([{ command: "vp run ready", answer: { stops: true }, times: 2 }]);
+      fakeModel().answer(...lostTurn, ...lostTurn);
+      // GitHub refuses the create.
+      fakeGitHub().failNext("POST", `/repos/${REPO}/issues`);
+
+      const run = await start(trigger(FILING_FAILED_HEAD), mockOutside);
+      await run.waitForStatus("complete");
+
+      expect(await run.output()).toMatchObject({ status: "incomplete" });
+      const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+      expect(notes).toHaveLength(1);
+      expect(selfFiled()).toEqual([]);
+      expect(JSON.stringify(warnings)).toContain("filing-failed");
+    } finally {
+      warn.mockRestore();
+    }
   }, 120_000);
 });

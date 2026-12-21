@@ -1,13 +1,16 @@
 import type { Disposition } from "../run-queue.ts";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { planAgent } from "../agents.ts";
+import { filingAgent, planAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip } from "../changes.ts";
+import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
+import { planFailureReport, type Report } from "../filing/report.ts";
+import { fileReport } from "../filing/step.ts";
 import { fixCommandProblem, fixRefusalBody } from "../fix-command.ts";
 import {
   appCredentials,
@@ -37,11 +40,13 @@ import {
   buildPull,
   closedOutFact,
   carriedStatus,
+  failureReports,
   fixRequestFact,
   mayRemoveStop,
   personMergeFact,
   previousBoard,
   pullFacts,
+  registryChange,
   replanCheck,
   resumeFact,
   stopFact,
@@ -208,7 +213,11 @@ export type PlanResult =
 
 /** What an advance's main step found, and did to `status.json`. */
 type Advanced =
-  | { kind: "skip"; reason: string }
+  /**
+   * `closed`: the advance skipped a closed issue (a person's close, or any close but the merge of
+   * the board's last pull request), so the board leaves the registry (`#registry()`).
+   */
+  | { kind: "skip"; reason: string; closed?: boolean }
   | { kind: "problem"; reason: string; details: string[] }
   | {
       kind: "ok";
@@ -228,6 +237,11 @@ type Advanced =
        * from a result recorded before this field existed.
        */
       closedBy?: number | null;
+      /**
+       * The failures this advance files (`failureReports()`): the tasks it moved into `failed`
+       * or `needs-person` on a failure q2 names. Absent from a result recorded before it existed.
+       */
+      filings?: Report[];
     };
 
 /**
@@ -481,6 +495,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   #planning = false;
 
   /**
+   * The default branch's head this run's prepare step read, which a planner failure's report
+   * names (`planFailureReport()`); null until prepare ran. Set from the step's result, so a replay
+   * sets the same.
+   */
+  #headSha: string | null = null;
+
+  /**
    * The repository this run works on, `owner/repo`: the agent's own, since one agent serves one
    * repository. Read at the start of `run()`, before any step, from the agent that started the
    * run; a read, so a replay reads the same.
@@ -515,6 +536,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const runId = event.instanceId;
     this.#repository = await this.agent.repository();
     this.#planning = false;
+    this.#headSha = null;
     let result: PlanResult;
     let failed: FailureCause | null = null;
     // Every step's rejection this invocation saw, by error: a step that fails after one the run
@@ -606,6 +628,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         failed &&
         (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks")
       ) {
+        const cause: FailureCause = failed;
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
             const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -632,6 +655,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               notice.marker,
               notice.body,
             );
+            // A failure in the planner's own steps is reported once, from the run's own failure
+            // record (`planFailureReport()`); any other step's files nothing. After the notice,
+            // and best effort: a filing error is logged, and the notice stands.
+            const report =
+              this.#headSha === null
+                ? null
+                : planFailureReport({
+                    repo: this.#repository,
+                    issue: trigger.issue,
+                    rev: this.#headSha,
+                    run: runId,
+                    cause,
+                  });
+            if (report !== null) {
+              await this.#file({ github, botLogin }, runId, "mark-failed", [report]);
+            }
           });
         } catch {
           // Best effort; the run's own error is the one to report.
@@ -893,6 +932,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const { headSha } = await step.do("prepare", PREPARE_STEP, () =>
       prepareSandbox(this.agent, this.#creds, repo, runId),
     );
+    this.#headSha = headSha;
 
     const policy = await step.do("read-policy", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
@@ -2741,6 +2781,126 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * Files `reports` through the one filing helper (`fileReport()`), inside the caller's own
+   * `step.do` named `stepName`, with the client that step connected: the repository's config
+   * decides, read here (`readRepositoryConfig()`), so a repository with `agents.self_filing` off
+   * files nothing. Best effort (§12): each report's error is logged and the next goes on, so
+   * filing never fails the step that calls it. Returns the issue each report is on, in the order
+   * of `reports`: null for one that filed nothing or failed.
+   */
+  async #file(
+    app: { github: Octokit; botLogin: string },
+    runId: string,
+    stepName: string,
+    reports: readonly Report[],
+  ): Promise<(number | null)[]> {
+    let config;
+    try {
+      config = await readRepositoryConfig(app.github, this.#repository, runId);
+    } catch (error) {
+      log("filing-failed", { runId, step: stepName, ...describeError(error) }, "warn");
+      return reports.map(() => null);
+    }
+    const issues: (number | null)[] = [];
+    for (const report of reports) {
+      try {
+        const filed = await fileReport({
+          env: this.env,
+          github: app.github,
+          botLogin: app.botLogin,
+          report,
+          config,
+          caps: deploymentCaps(this.env),
+          caller: { run: runId, step: stepName },
+          website: websiteUrl(this.env.WEBSITE_URL),
+        });
+        issues.push(filed.issue);
+      } catch (error) {
+        log(
+          "filing-failed",
+          { runId, step: stepName, kind: report.kind, ...describeError(error) },
+          "warn",
+        );
+        issues.push(null);
+      }
+    }
+    return issues;
+  }
+
+  /**
+   * The advance's filing step (§12): files the failures of the tasks this advance moved into
+   * `failed` or `needs-person` (`failureReports()`), through `#file()`, in its own `step.do`.
+   * Only when there is one to file, so an advance that gives up on no task runs no such step; a
+   * step that cannot connect is logged, and the advance goes on.
+   */
+  async #fileFailures(step: ThinkWorkflowStep, runId: string, reports: readonly Report[]) {
+    if (reports.length === 0) return;
+    await step
+      .do("advance-file", async () => {
+        let app;
+        try {
+          app = await connectApp(this.#creds, this.#repo);
+        } catch (error) {
+          log("filing-failed", { runId, step: "advance-file", ...describeError(error) }, "warn");
+          return null;
+        }
+        const issues = await this.#file(app, runId, "advance-file", reports);
+        log("advance-filed", {
+          runId,
+          reports: reports.map((report, index) => ({
+            kind: report.kind,
+            ...(report.kind === "build" ? { task: report.task, why: report.why.kind } : {}),
+            issue: issues[index] ?? null,
+          })),
+        });
+        return issues;
+      })
+      .catch(() => {
+        // Best effort: the step logs its own errors, and the advance goes on.
+      });
+  }
+
+  /**
+   * The advance's registry step (§4): puts the board in the filing object's registry, the boards
+   * the sweep watches, with its revision (the board branch's revisions at the advance's tip) and
+   * approved sha, or removes it once the board is done or its issue is closed (`registryChange()`).
+   * Every advance does it, so a board approved before the registry existed is registered by its
+   * next advance. An advance that skipped an open issue, or put its board on hold, changes nothing.
+   * Best effort (§12): an error is logged, and the advance goes on.
+   */
+  async #registry(step: ThinkWorkflowStep, runId: string, issue: number, advanced: Advanced) {
+    if (advanced.kind === "problem" || (advanced.kind === "skip" && advanced.closed !== true)) {
+      return;
+    }
+    await step
+      .do("advance-registry", async () => {
+        try {
+          let revision = 0;
+          if (advanced.kind === "ok" && advanced.status.state !== "done") {
+            const { github } = await connectApp(this.#creds, this.#repo);
+            revision = (await readHistory(github, this.#repo, issue, advanced.tip)).commits.length;
+          }
+          const change = registryChange({
+            issue,
+            state: advanced.kind === "ok" ? advanced.status.state : "done",
+            closed: advanced.kind === "skip",
+            revision,
+            approved: advanced.kind === "ok" ? advanced.approvedSha : "",
+          });
+          const filing = filingAgent(this.env, this.#repository);
+          if (change.kind === "put") await filing.putBoard(change.board);
+          else await filing.removeBoard(change.issue);
+          log("advance-registry", { runId, issue, change });
+        } catch (error) {
+          log("advance-registry-failed", { runId, issue, ...describeError(error) }, "warn");
+        }
+      })
+      .catch(() => {
+        // Best effort: the step logs its own errors, and the advance goes on.
+      });
+  }
+
+  /**
    * The builder the scheduler hands builds and fix rounds to (`createBuilder()`), or null while the
    * Worker binds no build agent. Row 7 of the spec's §8 binds it; until then the scheduler starts
    * nothing and records nothing (`#advance()`), so an approved board stays as M1 left it, instead
@@ -2809,15 +2969,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const advanced: Advanced = await step.do("advance", GITHUB_RETRY, async () => {
       log("advance-start", { runId, repo, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const skip = (reason: string) => {
+      const skip = (reason: string, closedIssue = false) => {
         log("advance", { runId, issue, skipped: reason });
-        return { kind: "skip" as const, reason };
+        return { kind: "skip" as const, reason, ...(closedIssue ? { closed: true } : {}) };
       };
       // A closed issue is never put on hold: it is skipped, unless its board's last pull request
       // closed it, which only a board that passes the checks can show.
       let closed = false;
       const problem = (reason: string, details: string[] = []) => {
-        if (closed) return skip("the issue is not open");
+        if (closed) return skip("the issue is not open", true);
         log("advance-problem", { runId, issue, reason, details }, "warn");
         return { kind: "problem" as const, reason, details };
       };
@@ -2858,9 +3018,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       let closedBy: number | null = null;
       if (closed) {
         const closing = status === null ? null : closingPull(status);
-        if (closing === null) return skip("the issue is not open");
+        if (closing === null) return skip("the issue is not open", true);
         closedBy = await readClosingPull(github, this.#repo, issue);
-        if (closedBy !== closing.pr) return skip("the issue is not open");
+        if (closedBy !== closing.pr) return skip("the issue is not open", true);
         log("advance-closed-by-board", { runId, issue, pr: closedBy });
       }
       let carried = false;
@@ -3040,6 +3200,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (schedule.status.state === "done" && status?.state !== "done") {
         log("board-done", { runId, issue, tip });
       }
+      // Only a task this advance gave up on files, never an attempt it retries (§12).
+      const filings = failureReports({
+        repo,
+        issue,
+        board: read.approvedSha,
+        before: status,
+        after: schedule.status,
+        tasks,
+      });
       return {
         kind: "ok" as const,
         board,
@@ -3057,9 +3226,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         stop,
         closing: schedule.closing,
         closedBy,
+        filings,
       };
     });
 
+    await this.#registry(step, runId, issue, advanced);
     if (advanced.kind === "skip") return { status: "skipped", reason: advanced.reason };
     if (advanced.kind === "problem") {
       const comment = await step.do("advance-problem", GITHUB_RETRY, async () => {
@@ -3077,6 +3248,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return { status: "on-hold", reason: advanced.reason, comment };
     }
 
+    await this.#fileFailures(step, runId, advanced.filings ?? []);
     // The status names each attempt before it starts, so a dispatch lost here is sent again by
     // the next advance, and a repeat starts nothing new.
     const builds = advanced.actions.filter(

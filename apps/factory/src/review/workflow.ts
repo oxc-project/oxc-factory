@@ -14,6 +14,10 @@ import {
 } from "../github.ts";
 import { planAgent, rebaseQueueAgent, servesRepository } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
+import { websiteUrl } from "../build/progress.ts";
+import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
+import { incompleteReviewReport } from "../filing/report.ts";
+import { fileReport } from "../filing/step.ts";
 import {
   fixCommandProblem,
   fixRefusalBody,
@@ -509,6 +513,36 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             renderIncomplete(runId, pr.headSha, trigger.kind === "rebase"),
           );
           log("review-incomplete", { runId, pr: pr.number, headSha: pr.headSha, url }, "error");
+          // Reported once, through the one filing helper, after the note: the repository's config
+          // decides, so one with `agents.self_filing` off files nothing. Best effort (§12): an
+          // error is logged, and the note stands.
+          try {
+            const config = await readRepositoryConfig(github, repo, runId);
+            const filed = await fileReport({
+              env: this.env,
+              github,
+              botLogin,
+              report: incompleteReviewReport({
+                repo,
+                pr: pr.number,
+                rev: pr.headSha,
+                run: runId,
+              }),
+              config,
+              caps: deploymentCaps(this.env),
+              caller: { run: runId, step: "post-incomplete" },
+              website: websiteUrl(this.env.WEBSITE_URL),
+            });
+            if (filed.decision !== null) {
+              log("review-incomplete-filed", { runId, pr: pr.number, issue: filed.issue });
+            }
+          } catch (error) {
+            log(
+              "filing-failed",
+              { runId, step: "post-incomplete", ...describeError(error) },
+              "warn",
+            );
+          }
           log("run-end", { runId, status: "incomplete", reason: "the review's sandbox stopped" });
           return url;
         });

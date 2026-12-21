@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import type { RunOutcome } from "../plan/schedule.ts";
+import type { TaskStatus } from "../plan/status.ts";
 import type { RecordedVerdict } from "../review/planned.ts";
-import { createBuilder } from "./builder.ts";
-import type { BuildTrigger } from "./trigger.ts";
+import { createBuilder, failureOf } from "./builder.ts";
+import type { FailureWhy, RunProgress, TaskProgress } from "./progress.ts";
+import { currentRunId, type BuildTrigger } from "./trigger.ts";
 
 // The agents package imports the Workers runtime, which these Node tests do not run in: the
 // scheduler's hand-over only needs a stub for the named agent it asks the namespace for.
@@ -167,5 +170,191 @@ describe("Builder.review", () => {
     const builder = createBuilder(env, REPO)!;
     expect(await builder.review(42, "t02", 7, HEAD)).toEqual({ verdict: "pending", counts: null });
     expect(heads).toEqual([HEAD]);
+  });
+});
+
+describe("Builder.outcome", () => {
+  const APPROVED_AT = "2026-01-01T00:00:00Z";
+  const ERROR: FailureWhy = { kind: "error", step: "implement", timeout: false };
+  const task: TaskStatus = {
+    id: "t01",
+    state: "building",
+    attempt: 2,
+    failures: 1,
+    fix_rounds: 0,
+    conflict_rounds: 0,
+    fix_cause: null,
+    pr: null,
+    head: null,
+    reason: null,
+  };
+  const runId = currentRunId(42, BOARD, task);
+  const legacyRunId = currentRunId(42, undefined, task);
+
+  /** One run of the task's progress record, ended as `end` says. */
+  function run(id: string, end: RunProgress["end"]): RunProgress {
+    return {
+      runId: id,
+      attempt: 2,
+      round: null,
+      cause: null,
+      startedAt: 1,
+      stage: "implementing",
+      stageAt: 1,
+      updatedAt: 2,
+      end,
+      endedAt: end === null ? null : 2,
+    };
+  }
+
+  /**
+   * A Worker's env whose build agent answers `outcome` for the run, and `progress` (or throws
+   * `unread`) for its progress record; it records the run ids it was asked about.
+   */
+  function outcomeEnv(
+    outcome: RunOutcome,
+    progress: TaskProgress | null,
+    unread: Error | null = null,
+  ) {
+    const asked: string[][] = [];
+    let reads = 0;
+    const stub = {
+      __unsafe_ensureInitialized: async () => {},
+      outcome: async (current: string, _board: string, legacy: string) => {
+        asked.push([current, legacy]);
+        return outcome;
+      },
+      readProgress: async () => {
+        reads += 1;
+        if (unread) throw unread;
+        return progress;
+      },
+    };
+    const env = {
+      BUILD_AGENT: { idFromName: (name: string) => name, get: () => stub },
+    } as unknown as Env;
+    return { env, asked, reads: () => reads };
+  }
+
+  const record = (...runs: RunProgress[]): TaskProgress => ({
+    approvedSha: BOARD,
+    title: "Task t01",
+    commentId: null,
+    runs,
+  });
+
+  it("carries the typed failure the run recorded in the task's progress record", async () => {
+    const { env, asked } = outcomeEnv(
+      { kind: "failed", ms: 10, retry: true },
+      record(
+        run("build-42-t01-older-a1", {
+          kind: "failed",
+          retry: true,
+          why: { kind: "gate", exitCode: 1 },
+        }),
+        run(runId, { kind: "failed", retry: true, why: ERROR }),
+      ),
+    );
+    const outcome = await createBuilder(env, REPO)!.outcome(42, BOARD, task, APPROVED_AT);
+    expect(outcome).toEqual({ kind: "failed", ms: 10, retry: true, why: ERROR });
+    expect(asked).toEqual([[runId, legacyRunId]]);
+  });
+
+  it("reads the same attempt's legacy run when the run under its new id recorded none", async () => {
+    const { env } = outcomeEnv(
+      { kind: "failed", ms: 10, retry: false },
+      record(run(legacyRunId, { kind: "failed", retry: false, why: { kind: "sandbox-lost" } })),
+    );
+    expect(await createBuilder(env, REPO)!.outcome(42, BOARD, task, APPROVED_AT)).toEqual({
+      kind: "failed",
+      ms: 10,
+      retry: false,
+      why: { kind: "sandbox-lost" },
+    });
+  });
+
+  it("keeps the base the run's outcome names, optional until a run records one", async () => {
+    const base = "e".repeat(40);
+    const { env } = outcomeEnv(
+      { kind: "failed", ms: 10, retry: true, base },
+      record(run(runId, { kind: "failed", retry: true, why: ERROR })),
+    );
+    expect(await createBuilder(env, REPO)!.outcome(42, BOARD, task, APPROVED_AT)).toEqual({
+      kind: "failed",
+      ms: 10,
+      retry: true,
+      why: ERROR,
+      base,
+    });
+  });
+
+  it("carries no failure kind when the record holds none, and reads none for a run that did not fail", async () => {
+    const none = outcomeEnv({ kind: "failed", ms: 10, retry: true }, record(run(runId, null)));
+    expect(await createBuilder(none.env, REPO)!.outcome(42, BOARD, task, APPROVED_AT)).toEqual({
+      kind: "failed",
+      ms: 10,
+      retry: true,
+    });
+    const succeeded = outcomeEnv({ kind: "succeeded", ms: 10 }, null);
+    expect(await createBuilder(succeeded.env, REPO)!.outcome(42, BOARD, task, APPROVED_AT)).toEqual(
+      { kind: "succeeded", ms: 10 },
+    );
+    expect(succeeded.reads()).toBe(0);
+  });
+
+  it("logs a progress record it cannot read, and still hands the outcome", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { env } = outcomeEnv(
+      { kind: "failed", ms: 10, retry: true },
+      null,
+      new Error("storage is gone"),
+    );
+    expect(await createBuilder(env, REPO)!.outcome(42, BOARD, task, APPROVED_AT)).toEqual({
+      kind: "failed",
+      ms: 10,
+      retry: true,
+    });
+    expect(JSON.stringify(warn.mock.calls)).toContain("build-failure-unread");
+    warn.mockRestore();
+  });
+});
+
+describe("failureOf", () => {
+  it("reads the first named run that ended failed, and nothing from a run still going", () => {
+    const why: FailureWhy = { kind: "no-report", turns: 2 };
+    const progress: TaskProgress = {
+      title: "Task t01",
+      commentId: null,
+      runs: [
+        {
+          runId: "a",
+          attempt: 1,
+          round: null,
+          cause: null,
+          startedAt: 1,
+          stage: null,
+          stageAt: 1,
+          updatedAt: 1,
+          end: { kind: "superseded" },
+          endedAt: 1,
+        },
+        {
+          runId: "b",
+          attempt: 1,
+          round: null,
+          cause: null,
+          startedAt: 1,
+          stage: null,
+          stageAt: 1,
+          updatedAt: 1,
+          end: { kind: "failed", retry: true, why },
+          endedAt: 1,
+        },
+      ],
+    };
+    expect(failureOf(progress, ["a", "b"])).toEqual(why);
+    expect(failureOf(progress, ["a"])).toBeNull();
+    expect(failureOf(progress, ["c"])).toBeNull();
+    expect(failureOf(null, ["b"])).toBeNull();
   });
 });

@@ -6,6 +6,7 @@
  * only delays work, and the caps below are enforced here. The scheduler (the plan agent's
  * `advance` run) gathers the facts and does the actions in steps.
  */
+import type { FailureWhy } from "../build/progress.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import type { FindingCounts } from "../review/planned.ts";
 import type { Board } from "./board.ts";
@@ -61,12 +62,18 @@ export const STATUS_CAPS = {
  * `retry: false` is one a retry cannot change: an area or policy violation, or an invalid policy.
  * `drafted`: the run of a draft task posted its diff on the issue, instead of opening a pull
  * request.
+ *
+ * A failure also carries what the run recorded of it, when it did (`Builder.outcome()`): `why`,
+ * the typed failure from the task's progress record (`FailureWhy`), which the advance files from
+ * (`failureReports()`), and `base`, the commit the run was based on. Both are optional: a run that
+ * ended without a record has neither, and no run records its base until t06 does. Neither decides
+ * anything here.
  */
 export type RunOutcome =
   | { kind: "none" }
   | { kind: "running" }
   | { kind: "succeeded"; ms: number; drafted?: boolean }
-  | { kind: "failed"; ms: number; retry: boolean };
+  | { kind: "failed"; ms: number; retry: boolean; why?: FailureWhy; base?: string };
 
 /** The task's pull request from `factory/build-<n>-<id>`, read live. */
 export interface PullFacts {
