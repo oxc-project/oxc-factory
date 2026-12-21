@@ -58,6 +58,7 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
+import { BOARD_FILE } from "../plan/board.ts";
 import { planBranch } from "../plan/branch.ts";
 import { STATUS_FILE } from "../plan/status.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
@@ -66,9 +67,11 @@ import { GITHUB_RETRY } from "../steps.ts";
 import { brokenEnvironmentReport, environmentFailureNames } from "./env.ts";
 import { sweepMainRead } from "./record.ts";
 import {
+  bumpBoard,
   endedStatus,
   isStuck,
   mergeStuck,
+  ownStuckIssue,
   runEnded,
   runningTasks,
   stuckKey,
@@ -397,8 +400,10 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   /**
    * The runs of the repository's boards that are stuck: each board in the filing object's
    * registry, its `status.json` at the branch's tip, and every building or fixing task's run, read
-   * from the build agent's progress record and the run's Workflow status. A board with no branch,
-   * or a file that does not name its tasks, is left alone: the sweep reports no run on a guess.
+   * from the build agent's progress record and the run's Workflow status. The tip's `board.json`
+   * says whether the board is a bump board's, whose implement phase may take longer. A board with
+   * no branch, or a file that does not name its tasks, is left alone: the sweep reports no run on
+   * a guess.
    */
   async #readStuck(repo: string, runId: string, tick: number): Promise<StuckRun[]> {
     const ref = parseRepo(repo);
@@ -409,13 +414,14 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       const tip = await boardTip(github, ref, board.issue);
       if (tip === null) continue;
       const status = await fileAt(github, ref, STATUS_FILE, tip);
+      const bump = bumpBoard(await fileAt(github, ref, BOARD_FILE, tip));
       for (const run of runningTasks(status, board.issue)) {
         const progress = await (
           await buildAgent(this.env, repo, run.issue, run.task)
         ).readProgress();
         const record = progress?.runs.find((one) => one.runId === run.run) ?? null;
         const live = await this.#liveStatus(run.run);
-        if (!isStuck({ run: record, live, now: tick, config })) continue;
+        if (!isStuck({ run: record, live, now: tick, config, bump })) continue;
         stuck.push(run);
       }
     }
@@ -489,7 +495,10 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * Closes the stuck-run issues whose run has ended (§6): each entry of the object's record, read
    * against the task's progress and the run's Workflow status, closed as completed where the key
    * recorded an issue, and dropped from the record. A run still mid-stage stays for the next
-   * sweep.
+   * sweep. An issue that is the board's own direction issue is left open and dropped: the
+   * no-chains rule put the report there as a comment (a bump board's direction issue is the
+   * weekly upgrade issue the App filed itself), and closing it would close the board
+   * (`ownStuckIssue()`).
    */
   async #closeStuck(repo: string, runId: string, step: WorkflowStep): Promise<number[]> {
     const name = `sweep-stuck-close:${repo}`;
@@ -510,6 +519,16 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
           }
           const keyed = await filing.keyed(stuckKey(repo, run));
           if (keyed === null) continue;
+          if (!ownStuckIssue(keyed, repo, run)) {
+            log("sweep-stuck-close-skipped", {
+              runId,
+              repo,
+              issue: keyed.issue,
+              task: run.task,
+              run: run.run,
+            });
+            continue;
+          }
           await closeIssue(this.env, keyed.repo, keyed.issue);
           closed.push(keyed.issue);
         }

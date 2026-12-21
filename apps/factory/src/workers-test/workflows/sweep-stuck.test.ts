@@ -134,14 +134,31 @@ async function pushHead(config: string): Promise<string> {
   return head;
 }
 
-/** The board's branch, `factory/plan-7`, carrying `status.json` at its tip. */
-async function seedBoard(): Promise<void> {
+/**
+ * The board's branch, `factory/plan-7`, carrying `status.json` at its tip, and `board.json` when
+ * the test gives one: its `source` is what the sweep judges the run's implement turn by.
+ */
+async function seedBoard(board?: string): Promise<void> {
   const github = fakeGitHub();
-  const tip = await github.seedCommit({
-    message: "The board",
-    files: { "status.json": statusText() },
-  });
+  const files: Record<string, string> = { "status.json": statusText() };
+  if (board !== undefined) files["board.json"] = board;
+  const tip = await github.seedCommit({ message: "The board", files });
   github.seedBranch(`factory/plan-${BOARD}`, tip);
+}
+
+/** A `board.json` whose `source` is `source`: a bump board's is the weekly upgrade's. */
+function boardText(source: "bump" | "implement"): string {
+  return JSON.stringify({ repo: REPO, issue: BOARD, source });
+}
+
+/** The direction issue as the App filed it: the weekly upgrade issue a bump board is planned on. */
+function seedAppIssue(): void {
+  fakeGitHub().seedIssue({
+    number: BOARD,
+    title: "Upgrade the dependencies",
+    user: "oxc-factory[bot]",
+    labels: [SELF_FILED_LABEL],
+  });
 }
 
 /** The run `task` is in, as the build agent records it: in `stage` since `stageAt`. */
@@ -284,5 +301,55 @@ describe("the sweep's stuck runs in workerd", () => {
       expect(closed.stateReason).toBe("completed");
     }
     expect(await filing().getRecord("stuck")).toEqual([]);
+  });
+
+  it("leaves a bump board's own direction issue open once the run has ended", async () => {
+    // A bump board's direction issue is the weekly upgrade issue the App filed itself, so the
+    // no-chains rule comments the stuck report there instead of filing an issue of its own. That
+    // issue is the board's: the sweep must never close it, or the board stops.
+    await seedRepository(configText(5));
+    seedAppIssue();
+    await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
+    await seedBoard(boardText("bump"));
+    await seedProgress(BUILDING, running(BUILDING));
+
+    const first = swept(await sweep(TICK));
+    expect(first.stuck).toEqual({ filed: [BOARD], closed: [] });
+    // The report is a comment on the direction issue: the factory created no issue.
+    expect(created()).toBe(0);
+    const direction = fakeGitHub().issue(BOARD)!;
+    expect(direction.state).toBe("open");
+    expect(direction.comments).toHaveLength(1);
+    // The object's record still holds the run, so the sweep can judge it once it has ended.
+    expect(await filing().getRecord("stuck")).toEqual([
+      { issue: BOARD, task: BUILDING, run: runOf(BUILDING) },
+    ]);
+
+    // The run ends: the sweep closes nothing, and the board's direction issue stays open.
+    await seedProgress(
+      BUILDING,
+      running(BUILDING, { end: { kind: "pr-opened", pr: 5 }, endedAt: TICK + HOUR }),
+    );
+    const ended = swept(await sweep(TICK + 2 * HOUR));
+    expect(ended.stuck).toEqual({ filed: [], closed: [] });
+    expect(fakeGitHub().issue(BOARD)!.state).toBe("open");
+    expect(await filing().getRecord("stuck")).toEqual([]);
+  });
+
+  it("gives a bump board's run its three hours, so a healthy weekly upgrade is not stuck", async () => {
+    await seedRepository(configText(5));
+    await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
+    await seedBoard(boardText("bump"));
+    // Two and a half hours into the implement turn: past a build's limit, inside a bump's.
+    await seedProgress(BUILDING, running(BUILDING, { stageAt: TICK - 2 * HOUR - 30 * MINUTE }));
+
+    const inside = swept(await sweep(TICK));
+    expect(inside.stuck).toEqual({ filed: [], closed: [] });
+    expect(created()).toBe(0);
+
+    // The same run an hour later is past the bump's three hours, and is reported.
+    const past = swept(await sweep(TICK + HOUR));
+    expect(past.stuck.filed).toHaveLength(1);
+    expect(created()).toBe(1);
   });
 });

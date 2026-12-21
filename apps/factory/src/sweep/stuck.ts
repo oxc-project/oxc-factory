@@ -8,19 +8,25 @@
  *
  * A stage's limit is its step's real timeout, plus the back-off a prompt turn may wait on a
  * transient model error before it resumes (`TRANSIENT_BACKOFF_MS`): a turn sleeping out a rate
- * limit is still that turn, so the wait is part of its stage's time. A run that waits for a slot
- * behind the build Workflow's concurrency limit has not started a stage, so its record is no
- * evidence either; nor is a run that has ended.
+ * limit is still that turn, so the wait is part of its stage's time. The implement phase's limit
+ * is the board's own (`implementStepMs()`): a bump board's weekly upgrade may take three hours
+ * where a build may take two, so the sweep reads the board's `board.json` for its source. A run
+ * that waits for a slot behind the build Workflow's concurrency limit has not started a stage, so
+ * its record is no evidence either; nor is a run that has ended.
+ *
+ * The issue a stuck run files is the factory's own, so the sweep closes it once the run has ended
+ * — unless the no-chains rule put the report on the board's direction issue itself, which is a
+ * bump board's weekly upgrade issue: that one stays open (`ownStuckIssue()`).
  *
  * Pure: no Durable Object, no I/O, so it is unit-tested; the sweep's steps read the status file,
  * the agent's record and the Workflow's status.
  */
-import { SELF_REVIEW_TURN_MS } from "../build/budget.ts";
+import { implementStepMs, SELF_REVIEW_TURN_MS } from "../build/budget.ts";
 import type { ProgressStage, RunProgress, TaskProgress } from "../build/progress.ts";
 import { buildRunId } from "../build/trigger.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { reportKey, stuckRunReport } from "../filing/report.ts";
-import { BUILD_STEP_MS, FIX_STEP_MS } from "../plan/schedule.ts";
+import type { FixCause } from "../plan/schedule.ts";
 import { RUNNING_STATES, TASK_STATES, type TaskState, type TaskStatus } from "../plan/status.ts";
 import { TRANSIENT_BACKOFF_MS } from "../turn-error.ts";
 
@@ -49,24 +55,35 @@ export const GATE_TURN_LIMIT_MS = 60 * 60 * 1000;
 export const GITHUB_STEP_LIMIT_MS = 6 * 5 * 60_000 + (10 + 20 + 40 + 80 + 160) * 1000;
 
 /**
- * The limit of every stage of a build run: each stage's own step timeout, and the transient
- * back-off. A fix round's check is its own (`checks.fix`) and its implement turn the shorter
- * `FIX_STEP_MS`; a build attempt's are the full check (`checks.full`) and `BUILD_STEP_MS`.
- * `preparing` is the sandbox's environment build (`build_timeout_ms`) and the start it waits for
- * (`sandbox.start_timeout_ms`), `self-reviewing` the self-review turn and the check after it, and
- * `opening-pr` and `drafting` one GitHub-writing step each.
+ * The limit of every stage of a build run, for a run whose fix cause is `cause` (null for a build
+ * attempt): each stage's own step timeout, and the transient back-off.
+ *
+ * `implementing` is the implement phase's own limit, `implementStepMs()` as the build Workflow
+ * gives it: a bump task's implement turn and its conflict rebuild get `BUMP_STEP_MS`, a review's
+ * or a writer's round `FIX_STEP_MS`, and any other build `BUILD_STEP_MS`. A fix round's check is
+ * its own (`checks.fix`) and a build attempt's the full check (`checks.full`). `preparing` is the
+ * sandbox's environment build (`build_timeout_ms`) and the start it waits for
+ * (`sandbox.start_timeout_ms`): the environment's usual path, which a `prepare` step that retries
+ * (`PREPARE_STEP` in `../steps.ts`) can outlast, so such a run is reported late rather than early.
+ * `self-reviewing` is the self-review turn and the check after it; `opening-pr` spans two
+ * GitHub-writing steps (`pull-request`, then the best-effort `request-review`), and `drafting` one.
  */
-export function stageLimits(config: StuckConfig, fix: boolean): StageLimits {
-  const check = fix ? config.checks.fix.timeout_ms : config.checks.full.timeout_ms;
+export function stageLimits(
+  config: StuckConfig,
+  cause: FixCause | null,
+  /** The board is a bump board's (`source: "bump"`), whose implement phase is longer. */
+  bump = false,
+): StageLimits {
+  const check = cause === null ? config.checks.full.timeout_ms : config.checks.fix.timeout_ms;
   const wait = TRANSIENT_WAIT_MS;
   return {
     preparing: config.build_timeout_ms + config.sandbox.start_timeout_ms + wait,
-    implementing: (fix ? FIX_STEP_MS : BUILD_STEP_MS) + wait,
+    implementing: implementStepMs(cause, bump) + wait,
     verifying: check + wait,
     "fixing-gate": GATE_TURN_LIMIT_MS + wait,
     "verifying-again": check + wait,
     "self-reviewing": SELF_REVIEW_TURN_MS + check + wait,
-    "opening-pr": GITHUB_STEP_LIMIT_MS + wait,
+    "opening-pr": 2 * GITHUB_STEP_LIMIT_MS + wait,
     drafting: GITHUB_STEP_LIMIT_MS + wait,
   };
 }
@@ -101,6 +118,11 @@ export interface StuckAsk {
   now: number;
   /** The repository's settings the limits come from. */
   config: StuckConfig;
+  /**
+   * The run's board is a bump board's (`source: "bump"`, `bumpBoard()`): the weekly dependency
+   * upgrade's implement turn and its conflict rebuild are longer than a build's.
+   */
+  bump?: boolean;
 }
 
 /**
@@ -115,7 +137,17 @@ export function isStuck(ask: StuckAsk): boolean {
   if (run === null || run.end !== null) return false;
   if (live !== null && NOT_RUNNING.has(live)) return false;
   const stage = run.stage ?? "preparing";
-  return now - run.stageAt > stageLimits(ask.config, run.cause !== null)[stage];
+  return now - run.stageAt > stageLimits(ask.config, run.cause, ask.bump ?? false)[stage];
+}
+
+/**
+ * Whether a board branch's `board.json` says the board is a bump board's (`source: "bump"`): the
+ * weekly dependency upgrade's one task, whose implement turn and conflict rebuild get
+ * `BUMP_STEP_MS` (`implementStepMs()`). A branch with no board file, or text that is not a board,
+ * says no: the sweep judges such a run by the ordinary limit rather than guess.
+ */
+export function bumpBoard(board: string | null): boolean {
+  return jsonObject(board)?.source === "bump";
 }
 
 /** A run in flight, as the sweep names it: its board's direction issue, its task, and its id. */
@@ -214,6 +246,23 @@ function isTaskState(value: string): value is TaskState {
 /** A non-negative integer from `value`, or null. */
 function countOf(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Whether the issue a stuck run's key recorded is one the factory opened for that run, so the
+ * sweep may close it. It is not, when the issue is the board's own direction issue: the no-chains
+ * rule (`chainIssue()` in `../filing/report.ts`) puts the report on that issue as a comment when
+ * the App wrote it — a bump board's direction issue is the weekly upgrade issue the App filed
+ * itself — and closing it would close the board, which drops it from the registry and stops its
+ * task's fix rounds. `repo` is the repository whose board holds the run, so an issue of that
+ * number in another repository is the factory's own.
+ */
+export function ownStuckIssue(
+  keyed: { repo: string; issue: number },
+  repo: string,
+  run: StuckRun,
+): boolean {
+  return keyed.repo !== repo || keyed.issue !== run.issue;
 }
 
 /** The key of the `stuck` report for `run` in `repo`, as `reportKey()` names it. */

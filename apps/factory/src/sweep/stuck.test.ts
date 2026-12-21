@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
+import { BUMP_STEP_MS } from "../build/budget.ts";
 import { PROGRESS_STAGES, type RunProgress, type TaskProgress } from "../build/progress.ts";
 import { UNKNOWN_RUN_MS } from "../build/outcome.ts";
 import { BUILD_STEP_MS, FIX_STEP_MS } from "../plan/schedule.ts";
 import { TRANSIENT_BACKOFF_MS } from "../turn-error.ts";
 import {
+  bumpBoard,
   endedStatus,
+  GITHUB_STEP_LIMIT_MS,
   isStuck,
   mergeStuck,
+  ownStuckIssue,
   runEnded,
   runningTasks,
   stageLimits,
@@ -54,15 +58,20 @@ function run(overrides: Partial<RunProgress> = {}): RunProgress {
   };
 }
 
-/** `isStuck()` of `record`, at `now`, with the Workflow saying `live`. */
-function stuck(record: RunProgress | null, now: number, live: string | null = "running"): boolean {
-  return isStuck({ run: record, live, now, config: CONFIG });
+/** `isStuck()` of `record`, at `now`, with the Workflow saying `live`, on a board `bump` says. */
+function stuck(
+  record: RunProgress | null,
+  now: number,
+  live: string | null = "running",
+  bump = false,
+): boolean {
+  return isStuck({ run: record, live, now, config: CONFIG, bump });
 }
 
 describe("a build stage's limit", () => {
   it("gives every stage in PROGRESS_STAGES a limit, for a build and for a fix round", () => {
-    const build = stageLimits(CONFIG, false);
-    const fix = stageLimits(CONFIG, true);
+    const build = stageLimits(CONFIG, null);
+    const fix = stageLimits(CONFIG, "review");
     for (const stage of PROGRESS_STAGES) {
       expect(build[stage]).toBeGreaterThan(0);
       expect(fix[stage]).toBeGreaterThan(0);
@@ -74,8 +83,8 @@ describe("a build stage's limit", () => {
   });
 
   it("takes each stage's limit from its own step's timeout, plus the transient back-off", () => {
-    const build = stageLimits(CONFIG, false);
-    const fix = stageLimits(CONFIG, true);
+    const build = stageLimits(CONFIG, null);
+    const fix = stageLimits(CONFIG, "review");
     const wait = TRANSIENT_BACKOFF_MS.reduce((total, one) => total + one, 0);
     expect(TRANSIENT_WAIT_MS).toBe(wait);
     expect(build.preparing).toBe(CONFIG.build_timeout_ms + CONFIG.sandbox.start_timeout_ms + wait);
@@ -87,14 +96,56 @@ describe("a build stage's limit", () => {
     // The stages the first plan missed have limits of their own, none of them another's.
     expect(build["fixing-gate"]).toBe(HOUR + wait);
     expect(build["self-reviewing"]).toBe(45 * MINUTE + CONFIG.checks.full.timeout_ms + wait);
-    expect(build["opening-pr"]).toBeGreaterThan(30 * MINUTE);
-    expect(build.drafting).toBe(build["opening-pr"]);
+    // `opening-pr` spans two GitHub-writing steps, `drafting` one.
+    expect(build.drafting).toBe(GITHUB_STEP_LIMIT_MS + wait);
+    expect(build["opening-pr"]).toBe(2 * GITHUB_STEP_LIMIT_MS + wait);
+  });
+});
+
+describe("a bump board's limit", () => {
+  it("gives the implement turn and the conflict rebuild three hours, as the build does", () => {
+    const bump = stageLimits(CONFIG, null, true);
+    const rebuild = stageLimits(CONFIG, "conflict", true);
+    expect(bump.implementing).toBe(BUMP_STEP_MS + TRANSIENT_WAIT_MS);
+    expect(rebuild.implementing).toBe(BUMP_STEP_MS + TRANSIENT_WAIT_MS);
+    // The same run on an ordinary board is past its own shorter limit.
+    expect(rebuild.implementing).toBeGreaterThan(stageLimits(CONFIG, "conflict").implementing);
+    // A review's or a writer's round changes what is already there, on any board: a fix's limit.
+    expect(stageLimits(CONFIG, "review", true).implementing).toBe(FIX_STEP_MS + TRANSIENT_WAIT_MS);
+    // Every other stage is the board's own: only the implement phase changes.
+    for (const stage of PROGRESS_STAGES) {
+      if (stage === "implementing") continue;
+      expect(bump[stage]).toBe(stageLimits(CONFIG, null)[stage]);
+    }
+  });
+
+  it("does not report a bump run inside its three hours", () => {
+    const limit = stageLimits(CONFIG, null, true).implementing;
+    expect(stuck(run(), 2 * HOUR + 30 * MINUTE, "running", true)).toBe(false);
+    expect(stuck(run(), limit - 1, "running", true)).toBe(false);
+    expect(stuck(run(), limit + 1, "running", true)).toBe(true);
+    // A build attempt of the same age is past its own limit, which is what a bump board's run
+    // must not be judged by.
+    expect(stuck(run(), 2 * HOUR + 30 * MINUTE)).toBe(true);
+  });
+});
+
+describe("the board a run builds", () => {
+  it("reads a bump board's source from its board.json, and nothing else", () => {
+    expect(bumpBoard(JSON.stringify({ repo: REPO, issue: ISSUE, source: "bump" }))).toBe(true);
+    expect(bumpBoard(JSON.stringify({ repo: REPO, issue: ISSUE, source: "implement" }))).toBe(
+      false,
+    );
+    expect(bumpBoard(JSON.stringify({ repo: REPO, issue: ISSUE }))).toBe(false);
+    expect(bumpBoard("not json")).toBe(false);
+    expect(bumpBoard("[]")).toBe(false);
+    expect(bumpBoard(null)).toBe(false);
   });
 });
 
 describe("isStuck", () => {
   it("reports a run past its stage's limit, and not one inside it", () => {
-    const limit = stageLimits(CONFIG, false).implementing;
+    const limit = stageLimits(CONFIG, null).implementing;
     expect(stuck(run(), limit + 1)).toBe(true);
     expect(stuck(run(), limit - 1)).toBe(false);
     expect(stuck(run(), limit)).toBe(false);
@@ -110,14 +161,14 @@ describe("isStuck", () => {
 
   it("judges every stage by its own limit, the ones the first plan missed too", () => {
     for (const stage of PROGRESS_STAGES) {
-      const limit = stageLimits(CONFIG, false)[stage];
+      const limit = stageLimits(CONFIG, null)[stage];
       expect(stuck(run({ stage }), limit - 1)).toBe(false);
       expect(stuck(run({ stage }), limit + 1)).toBe(true);
     }
   });
 
   it("reports nothing for a run that ended, has no record, or waits for a slot", () => {
-    const past = stageLimits(CONFIG, false).implementing + HOUR;
+    const past = stageLimits(CONFIG, null).implementing + HOUR;
     expect(stuck(null, past)).toBe(false);
     expect(
       stuck(
@@ -198,6 +249,18 @@ describe("the tasks a sweep judges", () => {
       runningTasks(status([{ id: "t01", state: "building", attempt: "2", fix_rounds: 0 }]), ISSUE),
     ).toEqual([]);
     expect(runningTasks(status([{ id: "t01", state: "someday", attempt: 1 }]), ISSUE)).toEqual([]);
+  });
+});
+
+describe("the issue a stuck run's key names", () => {
+  const RUNNING: StuckRun = { issue: ISSUE, task: "t01", run: RUN };
+
+  it("closes only an issue the factory opened for the run", () => {
+    expect(ownStuckIssue({ repo: REPO, issue: 99 }, REPO, RUNNING)).toBe(true);
+    // The board's own direction issue, which the no-chains rule commented on: never closed.
+    expect(ownStuckIssue({ repo: REPO, issue: ISSUE }, REPO, RUNNING)).toBe(false);
+    // An issue of that number in another repository is the factory's own.
+    expect(ownStuckIssue({ repo: "oxc-project/other", issue: ISSUE }, REPO, RUNNING)).toBe(true);
   });
 });
 
