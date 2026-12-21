@@ -1,7 +1,7 @@
 {
   "board_sha": "163fd93d2aefde1b7600ca209699318517c57d44",
   "budget_ms": 43200000,
-  "handled_resume": 40110547965,
+  "handled_resume": 40156456648,
   "measures": {
     "findings": {
       "blocking": 3,
@@ -98,6 +98,7 @@
       "stale": {
         "paths": [
           "apps/factory/src/workers-test/fakes/github.ts",
+          "apps/factory/src/workers-test/fakes/runs.test.ts",
           "apps/factory/src/workers-test/runner/handshake.test.ts",
           "apps/factory/src/workers-test/runner/prepare.test.ts",
           "apps/factory/src/workers-test/runner/sandbox.test.ts",
@@ -111,6 +112,8 @@
           "apps/factory/src/workers-test/workflows/plan.test.ts",
           "apps/factory/src/workers-test/workflows/re-review.test.ts",
           "apps/factory/src/workers-test/workflows/rebase.test.ts",
+          "apps/factory/src/workers-test/workflows/repositories.test.ts",
+          "apps/factory/src/workers-test/workflows/second.test.ts",
           "apps/factory/src/workers-test/workflows/sibling-merge.test.ts"
         ],
         "pr": null
@@ -145,7 +148,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 1,
+      "attempt": 2,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 1,
@@ -155,8 +158,8 @@
       "head": null,
       "id": "t07",
       "pr": null,
-      "reason": "build attempt 1 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "state": "building"
     }
   ],
   "version": 1
