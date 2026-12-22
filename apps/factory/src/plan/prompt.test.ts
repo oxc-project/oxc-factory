@@ -14,9 +14,11 @@ import {
   fixAmendPrompt,
   fixCarryPrompt,
   fixQuestionsPrompt,
+  outcomeTag,
   planPrompt,
   previousPlanText,
   questionsPrompt,
+  renderDirection,
   SYSTEM_PROMPT,
 } from "./prompt.ts";
 
@@ -128,6 +130,81 @@ describe("previousPlanText", () => {
   });
 });
 
+/** A direction whose three writer comments carry ids, as a read from GitHub does. */
+const TAGGED_DIRECTION = {
+  ...DIRECTION,
+  comments: [
+    {
+      id: 12,
+      author: "bob",
+      createdAt: "2026-12-04T00:00:00Z",
+      body: "Use a merge label and a merge queue instead of the scan.",
+    },
+    { id: 13, author: "bob", createdAt: "2026-12-05T00:00:00Z", body: "Drop the docs." },
+    { id: 14, author: "bob", createdAt: "2026-12-06T00:00:00Z", body: "Keep the test small." },
+  ],
+};
+
+/** A previous board's comment record: what it did with the first two comments, not the third. */
+const COMMENT_RECORD = {
+  comments: [
+    {
+      id: 12,
+      by: "bob",
+      sha256: "e".repeat(64),
+      outcome: { kind: "applied", tasks: ["t01"], direction: false },
+    },
+    {
+      id: 13,
+      by: "bob",
+      sha256: "f".repeat(64),
+      outcome: { kind: "declined", reason: "The plan keeps the scan." },
+    },
+  ],
+  comments_read_through: 13,
+};
+
+describe("renderDirection", () => {
+  it("tags every comment with the outcome the previous board recorded, old and new", () => {
+    const rendered = renderDirection(TAGGED_DIRECTION, JSON.stringify(COMMENT_RECORD));
+    expect(rendered).toContain('id="12" author="bob" created="2026-12-04T00:00:00Z"');
+    expect(rendered).toContain('outcome="applied (t01)"');
+    expect(rendered).toContain('outcome="declined (The plan keeps the scan.)"');
+    // A comment the board records nothing of is one the next plan has to read.
+    expect(rendered).toContain('id="14"');
+    expect(rendered).toContain('outcome="not read yet"');
+  });
+
+  it("tags every comment not read yet when no board records them", () => {
+    const rendered = renderDirection(TAGGED_DIRECTION);
+    expect(rendered).not.toContain('outcome="applied');
+    expect(occurrences(rendered, 'outcome="not read yet"')).toBe(3);
+  });
+
+  it("reads a board that records no comment, and text that is no board, as recording none", () => {
+    expect(renderDirection(TAGGED_DIRECTION, JSON.stringify(BOARD))).toContain(
+      'outcome="not read yet"',
+    );
+    expect(renderDirection(TAGGED_DIRECTION, "not json")).toContain('outcome="not read yet"');
+  });
+
+  it("says what an outcome of each kind was, in the factory's own words", () => {
+    expect(outcomeTag(undefined)).toBe("not read yet");
+    expect(outcomeTag({ kind: "applied", tasks: ["t01", "t02"], direction: false })).toBe(
+      "applied (t01, t02)",
+    );
+    expect(outcomeTag({ kind: "applied", tasks: [], direction: true })).toBe(
+      "applied (the direction)",
+    );
+    expect(outcomeTag({ kind: "applied", tasks: [], direction: false })).toBe(
+      "applied (no change)",
+    );
+    expect(outcomeTag({ kind: "not read", reason: "It quotes the whole status comment" })).toBe(
+      "not read (It quotes the whole status comment)",
+    );
+  });
+});
+
 /** The plan prompt's input, over #43's board: q1 unanswered, q2 answered, q0 settled. */
 const PROMPT_INPUT = {
   repo: "o/r",
@@ -188,6 +265,16 @@ describe("planPrompt", () => {
     const prompt = planPrompt(PROMPT_INPUT);
     expect(prompt).not.toContain("approved by");
     expect(prompt).not.toContain('"by": "carol"');
+  });
+
+  it("asks for one outcome per writer comment the previous plan has not recorded", () => {
+    const prompt = planPrompt(PROMPT_INPUT);
+    expect(prompt).toContain(
+      "Return one outcome in `comments` for each writer comment the previous plan has not recorded",
+    );
+    expect(prompt).toContain("every comment above the previous board's `comments_read_through`");
+    expect(prompt).toContain("every comment on a first plan");
+    expect(prompt).toContain("or `direction: true` when it changed what the plan is for");
   });
 
   it("tells the planner to decide an unanswered question again", () => {

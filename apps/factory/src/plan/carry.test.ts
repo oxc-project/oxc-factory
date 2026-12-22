@@ -1425,6 +1425,19 @@ describe("the comment record a carry publishes", () => {
     ).toMatchObject({ ok: true });
   });
 
+  it("keeps the mark below a plain comment the carry read and gave no outcome", () => {
+    // A plain comment (13) the run read above the old mark, before nothing else: the carry gives
+    // the feedback's comment its outcome, and the mark stops just below the plain comment.
+    const before = board(TASKS, { comments_read_through: 10 });
+    const plain: ReadComment = { id: 13, by: "alice", sha256: "a".repeat(64) };
+    const after = merged(before, { read_through: 20, comments: [READ, plain] });
+    expect(after.comments?.map((entry) => entry.id)).toEqual([FEEDBACK.comment]);
+    expect(after.comments_read_through).toBe(12);
+    expect(
+      checkBoard(JSON.stringify(after), { repo: after.repo, issue: after.issue }, NO_POLICY),
+    ).toMatchObject({ ok: true });
+  });
+
   it("keeps the previous board's records, and its settled list", () => {
     const settled = [entry(question("q2"), answered(question("q2")))];
     const before = previous({ settled });

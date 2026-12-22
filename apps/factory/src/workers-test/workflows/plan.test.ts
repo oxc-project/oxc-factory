@@ -735,13 +735,16 @@ function scriptCarry(answer: unknown = CARRY_CHANGES): void {
   ]);
 }
 
-/** The whole plan's two turns: the questions round asks nothing, then the plan itself. */
-function scriptFullPlan(): void {
+/**
+ * The whole plan's two turns: the questions round asks nothing, then the plan itself — `plan`
+ * unless a test gives the planner another output, as one with a comment's outcome does.
+ */
+function scriptFullPlan(plan: unknown = PLAN): void {
   fakeModel().answers([
     { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
     {
       when: "Read the code you need, then return the plan.",
-      toolCalls: [{ name: "think_final_answer", args: PLAN }],
+      toolCalls: [{ name: "think_final_answer", args: plan }],
     },
   ]);
 }
@@ -2439,7 +2442,12 @@ describe("the plan Workflow", () => {
     });
     older.updatedAt = "2030-06-01T00:00:00Z";
     const feedback = seedFeedback();
-    scriptFullPlan();
+    // No plan recorded the older comment, and the answer run gives it no outcome, so its mark
+    // stays below it: the re-plan says what it did with it.
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: older.id, outcome: "declined", reason: "The docs stay short." }],
+    });
     const asked = fakeModel().requests.length;
     const run = await startPlan(feedbackTrigger("delivery-47", feedback));
     expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
@@ -2491,9 +2499,13 @@ describe("the plan Workflow", () => {
   it("plans the whole board when plan: run is added after a writer's feedback", async () => {
     await publishCarryBoard("delivery-48");
     // Feedback no run has recorded: the label plans the whole board, as it always has.
-    seedFeedback();
+    const feedback = seedFeedback();
     fakeGitHub().labelIssue(ISSUE, "plan: run", { actor: "maintainer" });
-    scriptFullPlan();
+    // The board records no comment, so the planner gives the writer's comment an outcome.
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: feedback.id, outcome: "applied", tasks: ["t01"], direction: false }],
+    });
     const asked = fakeModel().requests.length;
     const run = await startPlan(planTrigger("delivery-49"));
     expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
@@ -2503,14 +2515,214 @@ describe("the plan Workflow", () => {
     const turns = fakeModel().requests.slice(asked);
     expect(turns).toHaveLength(2);
     expect(turns[0]?.lastUserText).toContain(DESIGN_TEST);
-    const board = boardAt(published.sha) as { tasks: { id: string }[]; carry?: unknown };
+    const board = boardAt(published.sha) as {
+      tasks: { id: string }[];
+      carry?: unknown;
+      comments?: { id: number; by: string; sha256: string; outcome: unknown }[];
+      comments_read_through?: number;
+    };
     expect(board.carry).toBeUndefined();
     expect(board.tasks.map((task) => task.id)).toEqual(["t01"]);
+    // The board records the comment it read, with its author, its body's hash and its outcome,
+    // and the mark moves to the last comment the run read.
+    expect(board.comments).toEqual([
+      {
+        id: feedback.id,
+        by: "maintainer",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        outcome: { kind: "applied", tasks: ["t01"], direction: false },
+      },
+    ]);
+    expect(board.comments_read_through).toBe(feedback.id);
     const labels =
       fakeGitHub()
         .issue(ISSUE)
         ?.labels.map((label) => label.name) ?? [];
     expect(labels).not.toContain("plan: run");
+    await run.dispose();
+  }, 120_000);
+
+  it("refuses an answer run past the comment limit, and records nothing", async () => {
+    const before = await publishCarryBoard("delivery-100");
+    // Two plain comments past the limit a run reads, and a quote-reply the run would record: it
+    // refuses rather than read a cut, so nothing is recorded and no revision is written.
+    fakeGitHub().seedComment(ISSUE, { body: "x".repeat(65_000), user: "maintainer" });
+    fakeGitHub().seedComment(ISSUE, { body: "y".repeat(65_000), user: "maintainer" });
+    const feedback = seedFeedback();
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-101", feedback));
+    await run.waitForStatus("complete");
+    const output = (await run.output()) as { status: string; reason: string; comment: string };
+    expect(output.status).toBe("refused");
+    expect(output.reason).toContain("over the 120,000 a run reads");
+    // The comment says why in the factory's own words, and names each comment that does not fit
+    // by its id, its author and its length — never its text.
+    const refusal = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("over the 120,000 a run reads"));
+    expect(refusal?.body).toContain("refuses rather than plan on a cut");
+    expect(refusal?.body).toContain("comment ");
+    expect(refusal?.body).toContain("characters");
+    expect(refusal?.body).not.toContain("xxxxx");
+    // Nothing was recorded: the branch is still the board the run read, with no comment record.
+    expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(before);
+    expect(boardAt(before).comments).toBeUndefined();
+    await run.dispose();
+  }, 120_000);
+
+  it("records each quote-reply's outcome, and the next full re-plan gives a plain comment its own", async () => {
+    await publishCarryBoard("delivery-102");
+    const feedback = seedFeedback();
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-103", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    // The revision the run records holds the feedback's outcome, with its author and its body's
+    // hash, and the mark stops at it: a comment it gave no outcome stays above it.
+    const board = boardAt(recorded) as {
+      comments?: { id: number; by: string; sha256: string; outcome: unknown }[];
+      comments_read_through?: number;
+    };
+    expect(board.comments).toEqual([
+      {
+        id: feedback.id,
+        by: "maintainer",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        outcome: { kind: "applied", tasks: ["t01"], direction: false },
+      },
+    ]);
+    expect(board.comments_read_through).toBe(feedback.id);
+    // The carry publishes the same record.
+    const carried = boardAt(published.sha) as typeof board;
+    expect(carried.comments).toEqual(board.comments);
+    expect(carried.comments_read_through).toBe(feedback.id);
+
+    // A plain comment after the board was planned is no quote-reply, so no run has given it an
+    // outcome yet: it blocks the carry, and the label's full re-plan records its outcome beside
+    // the one the answer run recorded.
+    const plain = fakeGitHub().seedComment(ISSUE, {
+      body: "Please keep the docs short.",
+      user: "maintainer",
+      createdAt: "2030-06-01T00:00:00Z",
+    });
+    expect(plain.id).toBeGreaterThan(feedback.id);
+    fakeGitHub().labelIssue(ISSUE, "plan: run", { actor: "maintainer" });
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: plain.id, outcome: "declined", reason: "The docs stay short." }],
+    });
+    const again = await startPlan(planTrigger("delivery-104"));
+    await again.waitForStatus("complete");
+    const replanned = (await again.output()) as { status: string; sha: string };
+    expect(replanned.status).toBe("published");
+    const next = boardAt(replanned.sha) as typeof board;
+    expect(next.comments?.map((comment) => comment.id)).toEqual([feedback.id, plain.id]);
+    expect(next.comments?.[1]?.outcome).toEqual({
+      kind: "declined",
+      reason: "The docs stay short.",
+    });
+    expect(next.comments_read_through).toBe(plain.id);
+    await run.dispose();
+    await again.dispose();
+  }, 120_000);
+
+  it("keeps the mark below a plain comment that comes before a recorded quote-reply", async () => {
+    await publishCarryBoard("delivery-107");
+    // A plain comment, then a quote-reply: the answer run gives the quote-reply its outcome and
+    // none to the plain comment, so the mark stops just below the plain comment instead of
+    // jumping it with the quote-reply's id.
+    const plain = fakeGitHub().seedComment(ISSUE, {
+      body: "Please keep the docs short.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    const feedback = seedFeedback(
+      "> Task t01: Add the page\nMake it smaller.",
+      "2030-01-02T00:00:00Z",
+    );
+    expect(feedback.id).toBeGreaterThan(plain.id);
+    // The plain comment blocks the carry, so the run plans the whole board, and the plan's check
+    // wants the plain comment's outcome: the planner gives it one.
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: plain.id, outcome: "declined", reason: "The docs stay short." }],
+    });
+    const asked = fakeModel().requests.length;
+    const run = await startPlan(feedbackTrigger("delivery-108", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+
+    const board = boardAt(recorded) as {
+      comments?: { id: number; outcome: unknown }[];
+      comments_read_through?: number;
+    };
+    expect(board.comments?.map((comment) => comment.id)).toEqual([feedback.id]);
+    expect(board.comments_read_through).toBe(plain.id - 1);
+    // The planner read the plain comment as one no plan has recorded, beside the quote-reply's
+    // recorded outcome.
+    const plan = fakeModel()
+      .requests.slice(asked)
+      .find((turn) => turn.lastUserText.includes("Read the code you need, then return the plan."));
+    expect(plan?.lastUserText).toContain(`<comment id="${plain.id}"`);
+    expect(plan?.lastUserText).toMatch(
+      new RegExp(`<comment id="${plain.id}"[^>]*outcome="not read yet">`),
+    );
+    expect(plan?.lastUserText).toMatch(
+      new RegExp(`<comment id="${feedback.id}"[^>]*outcome="applied \\(t01\\)">`),
+    );
+    // The full re-plan records the plain comment's outcome, keeps the quote-reply's, and moves
+    // the mark past both.
+    const next = boardAt(published.sha) as typeof board;
+    expect(next.comments?.map((comment) => comment.id)).toEqual([plain.id, feedback.id]);
+    expect(next.comments?.[0]?.outcome).toEqual({
+      kind: "declined",
+      reason: "The docs stay short.",
+    });
+    expect(next.comments_read_through).toBe(feedback.id);
+    await run.dispose();
+  }, 120_000);
+
+  it("records a quote-reply the answer run skips as not read, with the factory's reason", async () => {
+    await publishCarryBoard("delivery-105");
+    const feedback = seedFeedback();
+    // A quote-reply of a task the board does not have: the run reads it and records nothing, and
+    // its note says why in the factory's own words.
+    const unknown = fakeGitHub().seedComment(ISSUE, {
+      body: "> Task t09: No such task\nDo something else.",
+      user: "maintainer",
+      createdAt: "2030-01-03T00:00:00Z",
+    });
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-106", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    await run.waitForStatus("complete");
+    const board = boardAt(recorded) as {
+      comments?: { id: number; outcome: unknown }[];
+      comments_read_through?: number;
+    };
+    expect(board.comments).toEqual([
+      {
+        id: feedback.id,
+        outcome: { kind: "applied", tasks: ["t01"], direction: false },
+        by: "maintainer",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+      {
+        id: unknown.id,
+        outcome: {
+          kind: "not read",
+          reason: expect.stringContaining("the board has no such task"),
+        },
+        by: "maintainer",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    ]);
+    // The mark moves over both: the run gave each of them an outcome.
+    expect(board.comments_read_through).toBe(unknown.id);
     await run.dispose();
   }, 120_000);
 

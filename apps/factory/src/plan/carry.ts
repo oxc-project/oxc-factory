@@ -23,6 +23,7 @@ import {
   MAX_TASKS,
   amendEntrySchema,
   buildBy,
+  commentReadMark,
   issueText,
   mayOverlap,
   mergeComments,
@@ -488,20 +489,27 @@ export function appliedCommentRecords(
 
 /**
  * The comment mark the merged board holds: the highest of the previous board's, the run's read
- * point and the feedback's own comments. A carry run reads the quote-replies its feedback comes
- * from, so the mark moves past them; a board whose records sit above its mark is one
- * `checkBoard()` refuses. An amend passes neither a read point nor feedback, so the mark stays as
- * it was, and undefined when the previous board had none.
+ * point and the feedback's own comments, but never over a comment the run read that the merged
+ * record gives no outcome (`commentReadMark()`). A carry run reads the quote-replies its feedback
+ * comes from, so the mark moves past them; a plain comment the carry did not plan stays above it,
+ * and the next full re-plan gives it its outcome. An amend passes neither a read point nor
+ * feedback, so the mark stays as it was, and undefined when the previous board had none.
  */
 function commentMark(
   previous: number | undefined,
-  readThrough: number | undefined,
+  read: CommentRead | undefined,
   feedback: readonly BoardFeedback[],
+  records: readonly BoardComment[],
 ): number | undefined {
-  const marks = [previous, readThrough, ...feedback.map((item) => item.comment)].filter(
+  const marks = [read?.read_through, ...feedback.map((item) => item.comment)].filter(
     (id): id is number => id !== undefined,
   );
-  return marks.length === 0 ? undefined : Math.max(...marks);
+  return commentReadMark({
+    previous,
+    through: marks.length === 0 ? undefined : Math.max(...marks),
+    read: read?.comments ?? [],
+    records,
+  });
 }
 
 /**
@@ -558,7 +566,7 @@ function built(task: CarryTask, policy: RepoPolicy): BoardTask {
  * feedback. It also holds the carry record (`carryRecord()`), for the renders that show what
  * changed, and the comment record: the previous board's records with one `applied` entry per
  * feedback comment (`appliedCommentRecords()`), and `comments_read_through` moved to the run's
- * read point, so no record sits above the mark (`checkBoard()`).
+ * read point, but never over a comment it read and gave no outcome (`commentMark()`).
  *
  * A declaration of a broader change merges nothing: the run comments instead.
  */
@@ -590,7 +598,7 @@ export function mergeCarry(input: CarryMergeInput): Board {
     previous.comments,
     appliedCommentRecords(feedback, input.comments?.comments ?? previous.comments ?? [], record),
   );
-  const mark = commentMark(previous.comments_read_through, input.comments?.read_through, feedback);
+  const mark = commentMark(previous.comments_read_through, input.comments, feedback, comments);
   return {
     version: 1,
     repo: previous.repo,

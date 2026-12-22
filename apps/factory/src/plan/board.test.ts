@@ -19,6 +19,7 @@ import {
   checkApprovedBoard,
   checkBoard,
   commentOutcomeProblem,
+  commentReadMark,
   commentRecords,
   mergeComments,
   mayOverlap,
@@ -965,6 +966,37 @@ describe("the comment record", () => {
     expect(next.map((entry) => entry.id)).not.toContain(4);
   });
 
+  it("moves the mark only over the comments a run gave an outcome", () => {
+    const read: ReadComment[] = [8, 10, 11, 13].map((id) => ({ id, by: "writer", sha256: HASH }));
+    // Every comment above the previous mark has an outcome: the mark moves as far as the run read.
+    expect(
+      commentReadMark({
+        previous: 8,
+        through: 13,
+        read,
+        records: [comment(10), comment(11), comment(13)],
+      }),
+    ).toBe(13);
+    // A plain comment (10) before a recorded quote-reply (11): the mark stops just below the plain
+    // comment, and the quote-reply's record sits above it.
+    expect(
+      commentReadMark({ previous: 8, through: 13, read, records: [comment(11), comment(13)] }),
+    ).toBe(9);
+    // The lowest comment with no outcome wins, whatever order the run read them in.
+    expect(
+      commentReadMark({ previous: 8, through: 13, read: [...read].reverse(), records: [] }),
+    ).toBe(9);
+    // A comment at or below the previous mark never pulls it back.
+    expect(commentReadMark({ previous: 10, through: 13, read, records: [comment(11)] })).toBe(12);
+    // No previous mark: a plain first comment keeps the mark just below it.
+    expect(commentReadMark({ previous: undefined, through: 13, read, records: [] })).toBe(7);
+    // A run that read nothing keeps the previous mark, and leaves none where there was none.
+    expect(commentReadMark({ previous: 8, through: undefined, read: [], records: [] })).toBe(8);
+    expect(
+      commentReadMark({ previous: undefined, through: undefined, read: [], records: [] }),
+    ).toBeUndefined();
+  });
+
   it("keeps every outcome of more than 8 comments, which the status comment shows only the newest of", () => {
     const twelve = Array.from({ length: 12 }, (_, index) => comment(index + 1));
     expect(mergeComments(undefined, twelve)).toEqual(twelve);
@@ -1293,9 +1325,13 @@ describe("checkBoard", () => {
     expect(
       checkBoard(JSON.stringify({ ...board(), comments: [first] }), expected, NO_POLICY),
     ).toEqual({ ok: false, errors: [expect.stringContaining("comments_read_through is absent")] });
-    expect(
-      checkBoard(JSON.stringify({ ...kept, comments_read_through: 5 }), expected, NO_POLICY),
-    ).toEqual({ ok: false, errors: [expect.stringContaining("comments_read_through is 5")] });
+    // A record may sit above the mark: a run that gave comment 6 its outcome while comment 5 waits
+    // for one keeps the mark below comment 5 (`commentReadMark()`).
+    const waiting = { ...kept, comments_read_through: 4 };
+    expect(checkBoard(JSON.stringify(waiting), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: waiting,
+    });
     // Each entry is its shape: the author, the body hash, and an outcome that holds together.
     const long = {
       ...kept,

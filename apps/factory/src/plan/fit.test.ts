@@ -1205,6 +1205,29 @@ describe("comment outcomes", () => {
     ).toBe(false);
   });
 
+  it("asks the next re-plan for a plain comment's outcome when a later quote-reply was recorded", () => {
+    // An answer run read a plain comment (12) and a quote-reply (14), recorded only the
+    // quote-reply, and kept the mark just below the plain comment.
+    const reply: BoardComment = {
+      ...read[1]!,
+      outcome: { kind: "applied", tasks: ["t01"], direction: false },
+    };
+    const answered = { previous: { comments: [reply], comments_read_through: 11 }, comments: read };
+    const result = checked(plan(["brief"]), answered);
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining("comment 12: the plan gives it no outcome"),
+    ]);
+    expect(
+      checked(
+        plan(["brief"], {
+          comments: [{ comment: 12, outcome: "declined", reason: "The plan keeps it" }],
+        }),
+        answered,
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
   it("refuses an outcome that does not hold together, or two for one comment", () => {
     const result = checked(
       plan(["brief"], {
