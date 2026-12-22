@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
 import {
+  MAX_ANSWER_CHARS,
   MAX_BOARD_COMMENTS,
   MAX_COMMENT_REASON_CHARS,
   MAX_DESIGN_QUESTIONS,
+  MAX_PICK_FOLLOWS_CHARS,
+  MAX_PICK_REASON_CHARS,
+  MAX_PICK_VALUE_CHARS,
   MAX_PLAN_BYTES,
   MAX_QUESTION_ROUNDS,
   MAX_SETTLED,
@@ -25,6 +29,7 @@ import {
   questionsOutputSchema,
   settledAnswerErrors,
   shortcutBoardErrors,
+  thousands,
   carriedQuestionsRound,
   plannedFor,
   questionsRoundOf,
@@ -650,6 +655,100 @@ describe("question kinds and tasks", () => {
   });
 });
 
+describe("a plan's picks", () => {
+  type PickOutput = NonNullable<PlanOutput["picks"]>[number];
+
+  /** One value the planner picked for an open ask it could not ask about, as it returns it. */
+  function pick(id: string, change: Partial<PickOutput> = {}): PickOutput {
+    return {
+      id,
+      task: "t01",
+      value: "8 retries",
+      follows: "How many retries does a build get?",
+      reason: "The brief asked for a cap and named none.",
+      ...change,
+    };
+  }
+
+  const tasks = () => [task("t01", ["apps/website/"])];
+
+  it("accepts a pick that names a task of the plan, and keeps it on the plan", () => {
+    const result = validatePlan(plan(tasks(), { picks: [pick("p1")] }), NO_POLICY);
+    expect(result).toEqual({
+      ok: true,
+      plan: {
+        summary: "A plan.",
+        out_of_scope: [],
+        questions: [],
+        picks: [pick("p1")],
+        tasks: [{ ...task("t01", ["apps/website/"]), build: "factory", merge: "person" }],
+      },
+    });
+  });
+
+  it("refuses a value, a follows and a reason over their caps, and passes one at the cap", () => {
+    const over = (change: Partial<PickOutput>) =>
+      errors(plan(tasks(), { picks: [pick("p1", change)] }));
+    expect(over({ value: "x".repeat(MAX_PICK_VALUE_CHARS + 1) })).toEqual([
+      `p1's value is ${MAX_PICK_VALUE_CHARS + 1} characters; the limit is ${MAX_PICK_VALUE_CHARS}`,
+    ]);
+    expect(over({ follows: "x".repeat(MAX_PICK_FOLLOWS_CHARS + 1) })).toEqual([
+      `p1's follows is ${MAX_PICK_FOLLOWS_CHARS + 1} characters; the limit is ${MAX_PICK_FOLLOWS_CHARS}`,
+    ]);
+    expect(over({ reason: "x".repeat(MAX_PICK_REASON_CHARS + 1) })).toEqual([
+      `p1's reason is ${MAX_PICK_REASON_CHARS + 1} characters; the limit is ${MAX_PICK_REASON_CHARS}`,
+    ]);
+    expect(over({ value: "x".repeat(MAX_PICK_VALUE_CHARS) })).toEqual([]);
+  });
+
+  it("refuses a repeated id, a pick that names no task, and a pick that carries an answer", () => {
+    expect(
+      errors(plan(tasks(), { picks: [pick("p1"), pick("p2"), pick("p1", { task: "t01" })] })),
+    ).toEqual(["p1: the id is used twice"]);
+    expect(errors(plan(tasks(), { picks: [pick("p1", { task: "t09" })] }))).toEqual([
+      "p1: names t09, which is not a task",
+    ]);
+    // A pick's answer is a writer's: the plan fills none.
+    const answered = {
+      ...plan(tasks()),
+      picks: [
+        {
+          ...pick("p1"),
+          answer: { text: "8", by: "alice", at: "2026-12-04T01:00:00Z", comment: 12 },
+        },
+      ],
+    };
+    expect(errors(answered)).toEqual([
+      "p1: carries an answer, but a pick is answered by a writer, not by the plan",
+    ]);
+  });
+
+  it("holds as many picks as the plan fits, with no count cap of its own", () => {
+    const many = Array.from({ length: 40 }, (_, index) => pick(`p${index + 1}`));
+    expect(errors(plan(tasks(), { picks: many }))).toEqual([]);
+    // The plan's byte cap is the only bound: the picks share it.
+    const long = Array.from({ length: 130 }, (_, index) =>
+      pick(`p${index + 1}`, {
+        value: "v".repeat(MAX_PICK_VALUE_CHARS),
+        follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
+        reason: "r".repeat(MAX_PICK_REASON_CHARS),
+      }),
+    );
+    const result = validatePlan(plan(tasks(), { picks: long }), NO_POLICY);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining(`bytes of JSON, over ${thousands(MAX_PLAN_BYTES)}`),
+    ]);
+  });
+
+  it("carries each cap in the planner's schema, so the planner reads it", () => {
+    const fields = planOutputSchema.shape.picks.unwrap().element;
+    expect(fields.shape.value.description).toContain(String(MAX_PICK_VALUE_CHARS));
+    expect(fields.shape.follows.description).toContain(String(MAX_PICK_FOLLOWS_CHARS));
+    expect(fields.shape.reason.description).toContain(String(MAX_PICK_REASON_CHARS));
+    expect(fields.shape.id.description).toContain("p1");
+  });
+});
+
 describe("plannedFor", () => {
   it("names the direction a board was planned for", () => {
     const board = JSON.stringify({ direction: { sha256: "abc" } });
@@ -980,6 +1079,30 @@ describe("checkBoard", () => {
       answers: recommendedAnswers(result.plan.questions, "2026-12-04T00:00:00Z"),
       replan: false,
       answers_read_through: 0,
+    };
+  }
+
+  /** One pick, as the plan run stamps it when it publishes the board. */
+  function pickOf(id: string, change: Record<string, unknown> = {}) {
+    return {
+      id,
+      task: "t01",
+      value: "8 retries",
+      follows: "How many retries does a build get?",
+      reason: "The brief asked for a cap and named none.",
+      asked_at: "2026-12-04T00:00:00Z",
+      ...change,
+    };
+  }
+
+  /** The answer a writer gave a pick, as the answer run fills it. */
+  function answerOf(change: Record<string, unknown> = {}) {
+    return {
+      text: "8",
+      by: "alice",
+      at: "2026-12-04T01:00:00Z",
+      comment: 12,
+      ...change,
     };
   }
 
@@ -1398,6 +1521,91 @@ describe("checkBoard", () => {
     });
   });
 
+  describe("a picks list", () => {
+    const checked = (committed: unknown) =>
+      checkBoard(JSON.stringify(committed), expected, NO_POLICY);
+
+    it("keeps a board's picks, each with when it was asked", () => {
+      const committed = { ...board(), picks: [pickOf("p1"), pickOf("p2", { task: "t02" })] };
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("passes a board with no picks, as every board did before the list", () => {
+      const committed = board();
+      expect(JSON.parse(JSON.stringify(committed)).picks).toBeUndefined();
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("keeps a plan's picks as the plan run publishes them, before it stamps asked_at", () => {
+      // The plan run publishes the plan's own picks as they are, so a board takes one before the
+      // run stamps its asked_at.
+      const pick = {
+        id: "p1",
+        task: "t01",
+        value: "8 retries",
+        follows: "How many retries does a build get?",
+        reason: "The brief asked for a cap and named none.",
+      };
+      const committed = { ...board(), picks: [pick] };
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("keeps an answered pick whose task the board no longer holds", () => {
+      const committed = {
+        ...board(),
+        picks: [pickOf("p1", { task: "t09", answer: answerOf() })],
+      };
+      expect(checked(committed)).toEqual({ ok: true, board: committed });
+    });
+
+    it("refuses an unanswered pick that names no task of the board", () => {
+      expect(checked({ ...board(), picks: [pickOf("p1", { task: "t09" })] })).toEqual({
+        ok: false,
+        errors: ["p1: names t09, which is not a task"],
+      });
+    });
+
+    it("refuses a pick over a cap, and an id used twice", () => {
+      const over = pickOf("p1", {
+        task: "t09",
+        answer: answerOf(),
+        value: "x".repeat(MAX_PICK_VALUE_CHARS + 1),
+      });
+      expect(checked({ ...board(), picks: [over] })).toEqual({
+        ok: false,
+        errors: [
+          `board.json: p1's value is ${MAX_PICK_VALUE_CHARS + 1} characters; the limit is ${MAX_PICK_VALUE_CHARS}`,
+        ],
+      });
+      const twice = [
+        pickOf("p1", { task: "t09", answer: answerOf() }),
+        pickOf("p1", { task: "t09", answer: answerOf() }),
+      ];
+      expect(checked({ ...board(), picks: twice })).toEqual({
+        ok: false,
+        errors: ["board.json: picks.1: the id p1 is used twice"],
+      });
+    });
+
+    it("refuses a pick whose asked_at is not a time, or with an answer that is not its shape", () => {
+      const wrongTime = pickOf("p1", { task: "t09", answer: answerOf(), asked_at: "not a time" });
+      expect(checked({ ...board(), picks: [wrongTime] })).toEqual({
+        ok: false,
+        errors: [expect.stringContaining("p1's asked_at")],
+      });
+      const long = pickOf("p1", {
+        task: "t09",
+        answer: answerOf({ text: "x".repeat(MAX_ANSWER_CHARS + 1) }),
+      });
+      expect(checked({ ...board(), picks: [long] })).toEqual({
+        ok: false,
+        errors: [
+          `board.json: p1's answer.text is ${thousands(MAX_ANSWER_CHARS + 1)} characters; the limit is ${thousands(MAX_ANSWER_CHARS)}`,
+        ],
+      });
+    });
+  });
+
   describe("checkApprovedBoard", () => {
     const approvedSha = "c".repeat(40);
     const approved = { ...expected, approvedSha };
@@ -1558,6 +1766,20 @@ describe("checkBoard", () => {
       ).toEqual({
         ok: true,
         board: { ...questionsRevision(), comments, comments_read_through: 4 },
+      });
+    });
+
+    it("keeps the answered picks the carry-settled step copies onto it, and no unanswered one", () => {
+      const answered = pickOf("p1", { task: "t09", answer: answerOf() });
+      expect(check((json) => (json.picks = [answered]))).toEqual({
+        ok: true,
+        board: { ...questionsRevision(), picks: [answered] },
+      });
+      expect(check((json) => (json.picks = [pickOf("p1")]))).toEqual({
+        ok: false,
+        errors: [
+          "board.json: picks.0: a questions revision holds only the answered picks the carry-settled step copies onto it",
+        ],
       });
     });
 
