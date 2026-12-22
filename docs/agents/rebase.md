@@ -87,7 +87,7 @@ How it merges follows the repository's own configuration, read live on every run
 
 ## Using it on a repository
 
-1. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.rebase` on. Without the file, or with an invalid one, every agent is off there. The deployment's `REBASE_AGENT`, `REBASE_QUEUE_AGENT` and `REBASE_WORKFLOW` bindings serve every repository.
+1. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.rebase` on. Without the file, or with an invalid one, every agent is off there. The deployment's `REBASE_AGENT`, `REBASE_QUEUE_AGENT` and `REBASE_WORKFLOW` bindings serve every repository.
 2. Commit a skill at `.agents/skills/rebase/SKILL.md`. [This repository's skill](../../.agents/skills/rebase/SKILL.md) is an example. Without one, the factory's default stands in, which says less about your repository.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage and review, so the repository's pull request events reach the factory.
    - It forwards pull request comments that contain `/merge` from `issue_comment`. That runs from the default branch for every pull request, conflicted ones too, and needs no Actions policy.

@@ -27,7 +27,12 @@ export interface FactoryBinding {
 }
 
 /** Why the factory does not serve a repository. */
-export type NotServedReason = "owner" | "not-installed" | "no-config" | "invalid-config";
+export type NotServedReason =
+  | "owner"
+  | "private"
+  | "not-installed"
+  | "no-config"
+  | "invalid-config";
 
 /** Whether the factory serves a repository, and its config when it does. */
 export type Served =
@@ -55,11 +60,12 @@ export function ownedByFactory(env: FactoryBinding, fullName: string): boolean {
 /**
  * `fullName` as the factory names the repository's agents and queues: `FACTORY_REPO`'s own
  * spelling for the factory's repository, so the names its Durable Objects had under the old list
- * bindings stay the same, and the name GitHub gave otherwise.
+ * bindings stay the same, and lower case otherwise, so a webhook delivery and a `POST /triage`
+ * that spells the repository differently reach the same agent (GitHub ignores the case).
  */
 export function canonicalRepository(env: FactoryBinding, fullName: string): string {
   const own = factoryRepository(env);
-  return own.toLowerCase() === fullName.toLowerCase() ? own : fullName;
+  return own.toLowerCase() === fullName.toLowerCase() ? own : fullName.toLowerCase();
 }
 
 /** What the config read says of a repository the factory's owner owns. */
@@ -85,8 +91,9 @@ export async function readServed(
 /**
  * Whether the factory serves the repository a webhook delivery names, read on a contents:read
  * token for that repository alone, made here and revoked after the read. A repository the App is
- * not installed on is not served; any other failed read throws, so the delivery fails and is
- * delivered again, and it never reads as served or as not served.
+ * not installed on is not served; any other failed read throws, so the delivery fails where a
+ * person sees it (nothing retries it on its own: a person re-runs the relay job or redelivers it),
+ * and it never reads as served or as not served.
  */
 export async function readDeliveryServed(
   env: Env,
@@ -105,7 +112,11 @@ export async function readDeliveryServed(
     throw error;
   }
   try {
-    return servedOf(await readConfig(new Octokit({ auth: token.token }), repository, deliveryId));
+    const github = new Octokit({ auth: token.token });
+    // A private repository is never served: its runs' reports show on the public website.
+    const { data } = await github.rest.repos.get(parseRepo(repository));
+    if (data.private) return { served: false, reason: "private" };
+    return servedOf(await readConfig(github, repository, deliveryId));
   } finally {
     await token.revoke().catch((error: unknown) => {
       log("config-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
@@ -132,6 +143,7 @@ export async function agentServes(
 interface Installed {
   full_name: string;
   archived?: boolean;
+  private?: boolean;
 }
 
 /** How many repositories one page of the installation's list holds: GitHub's largest page. */
@@ -169,7 +181,14 @@ export async function listServedRepositories(
     })) as unknown as Installed[];
     const served: string[] = [];
     const left: { repo: string; reason: NotServedReason | "archived" | "agent-off" }[] = [];
+    // A private repository is never served: its runs' reports and logs show on the public
+    // website. It is counted, never named, and its config is never read.
+    let privateRepos = 0;
     for (const repo of installed) {
+      if (repo.private === true) {
+        privateRepos += 1;
+        continue;
+      }
       const repository = canonicalRepository(env, repo.full_name);
       if (repo.archived === true) {
         left.push({ repo: repository, reason: "archived" });
@@ -181,7 +200,14 @@ export async function listServedRepositories(
         left.push({ repo: repository, reason: "agent-off" });
       } else served.push(repository);
     }
-    log("served-repositories", { runId, agent, installed: installed.length, served, left });
+    log("served-repositories", {
+      runId,
+      agent,
+      installed: installed.length,
+      private: privateRepos,
+      served,
+      left,
+    });
     return served;
   } finally {
     await github.rest.apps.revokeInstallationAccessToken().catch((error: unknown) => {

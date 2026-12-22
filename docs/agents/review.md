@@ -121,7 +121,7 @@ A `/review` comment from a maintainer runs the review again. Runs queue per pull
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](../../.agents/skills/review/SKILL.md) is an example.
-2. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.review` on. Without the file, or with an invalid one, every agent is off there.
+2. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.review` on. Without the file, or with an invalid one, every agent is off there.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards these events and never checks out their code:
    - `pull_request` events for pull requests whose head is in the repository itself;
    - their `/review`, `/fix` and `/merge` comments, through `issue_comment`.

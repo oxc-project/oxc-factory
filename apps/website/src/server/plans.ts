@@ -16,6 +16,9 @@ const USER_AGENT = "oxc-factory-website";
 async function branchTip(repo: string, branch: string): Promise<string | null> {
   const url = `https://github.com/${repo}.git/info/refs?service=git-upload-pack`;
   const response = await fetch(url, { headers: { "user-agent": USER_AGENT } });
+  // A repository that does not exist, or a private one, asks for credentials (401) or is not
+  // found (404): it has no board this page can show, as a missing branch has none.
+  if (response.status === 401 || response.status === 404) return null;
   if (!response.ok) throw new Error(`GitHub refs for ${repo}: HTTP ${response.status}`);
   // pkt-line lengths count bytes, so decode one character per byte.
   const text = new TextDecoder("latin1").decode(await response.arrayBuffer());

@@ -356,7 +356,7 @@ The `bump` trigger is the factory's own hand-off, like a bug's: its event is its
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/plan/SKILL.md`. [This repository's skill](../../.agents/skills/plan/SKILL.md) is an example.
-2. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.plan` on. Without the file, or with an invalid one, every agent is off there.
+2. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.plan` on. Without the file, or with an invalid one, every agent is off there.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. Optionally, add an issue form like [this repository's](../../.github/ISSUE_TEMPLATE/direction.yml) for writing directions.
 4. To build approved boards, set up the [build](build.md) agent too.
 5. Create the `plan: run`, `plan: stop` and `implement: run` labels once (triage creates `implement: run` too). The relay forwards `issue_comment.edited` too, for ticks in the status comment. The first plan run creates `plan: ready`, `plan: approved`, `plan: planning` and `plan: building`. An issue form must not apply a `plan:` or `implement:` label: GitHub applies the labels of a form for any author, so anyone could opt an issue out of triage.

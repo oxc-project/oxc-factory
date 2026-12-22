@@ -85,9 +85,10 @@ describe("the repositories the factory serves", () => {
     expect(ownedByFactory(env, "OXC-Project/anything")).toBe(true);
     expect(ownedByFactory(env, "someone/oxc-factory")).toBe(false);
     expect(ownedByFactory(env, "oxc-project-fork/oxc")).toBe(false);
-    // The factory's own keeps FACTORY_REPO's spelling, so its queues keep their names.
+    // The factory's own keeps FACTORY_REPO's spelling, so its queues keep their names; any other
+    // is lower case, so a delivery and a `POST /triage` that spell it differently reach one agent.
     expect(canonicalRepository(env, "OXC-PROJECT/OXC-FACTORY")).toBe(REPO);
-    expect(canonicalRepository(env, "oxc-project/Oxc")).toBe("oxc-project/Oxc");
+    expect(canonicalRepository(env, "oxc-project/Oxc")).toBe("oxc-project/oxc");
   });
 
   it("serves a repository with a valid config, and none of another owner's, unread", async () => {
@@ -137,6 +138,12 @@ describe("the repositories the factory serves", () => {
       served: false,
       reason: "not-installed",
     });
+    // A private repository of the owner is never served, whatever its config.
+    fakeGitHub().seedInstalledRepository("oxc-project/secret", { private: true });
+    expect(await readDeliveryServed(env, "oxc-project/secret", "test")).toEqual({
+      served: false,
+      reason: "private",
+    });
   });
 
   it("throws on a GitHub failure instead of reading it as served or not served", async () => {
@@ -174,6 +181,8 @@ describe("the repositories the factory serves", () => {
     // that the list takes two pages.
     github.seedInstalledRepository(SECOND_REPO);
     github.seedInstalledRepository("oxc-project/old", { archived: true });
+    // A private one is never served, never read and never named: its runs would show publicly.
+    github.seedInstalledRepository("oxc-project/secret", { private: true });
     for (let n = 0; n < INSTALLED_PAGE; n++) github.seedInstalledRepository(`someone/repo-${n}`);
 
     expect(await listServedRepositories(env, "plan", "list")).toEqual([REPO]);
@@ -184,7 +193,16 @@ describe("the repositories the factory serves", () => {
     // The listing's token was revoked.
     expect(github.tokens).toEqual([]);
     const listed = logs.find((entry) => entry.event === "served-repositories");
-    expect(listed).toMatchObject({ runId: "list", agent: "plan", installed: INSTALLED_PAGE + 3 });
+    expect(listed).toMatchObject({
+      runId: "list",
+      agent: "plan",
+      installed: INSTALLED_PAGE + 4,
+      private: 1,
+    });
+    expect(JSON.stringify(listed)).not.toContain("secret");
+    expect(github.requests.some((request) => request.url.includes("/oxc-project/secret"))).toBe(
+      false,
+    );
     const left = listed?.left as { repo: string; reason: string }[];
     expect(left).toContainEqual({ repo: SECOND_REPO, reason: "no-config" });
     expect(left).toContainEqual({ repo: "oxc-project/old", reason: "archived" });

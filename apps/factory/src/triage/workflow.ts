@@ -55,6 +55,9 @@ import {
 } from "./report.ts";
 import { rerunRefusal, type Trigger } from "./webhook.ts";
 
+/** Why a run ends at once: the repository turns triage off, or is no longer served. */
+const TRIAGE_OFF = "the repository turns triage off or is not served";
+
 export type TriageResult =
   | { status: "skipped"; reason: string }
   | {
@@ -220,14 +223,20 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const config = await readRepositoryConfig(github, repo, runId);
       const rules = labelRules(config.labels);
       const skillPath = triageSkillPath(config.triage.skill);
+      // A repository that turns triage off, or is no longer served (its config went missing or
+      // invalid after the delivery was queued), gets no run at all: the webhook checked the switch
+      // when the delivery came, and this checks it again when the run starts.
+      const triage = agentEnabled(config, "triage");
       log("config", {
         runId,
+        triage,
         shadow: config.triage.shadow,
         plan: agentEnabled(config, "plan"),
         skillPath,
         rules,
       });
       return {
+        triage,
         shadow: config.triage.shadow,
         plan: agentEnabled(config, "plan"),
         rerun: config.triage.rerun,
@@ -238,6 +247,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     });
     // A local, so the rest of the run reads the answer the step gave on a replay too. A run that
     // began before `triage.skill` existed replays a step result without `skillPath`: the default.
+    // A run whose read-config ran before the switch was read replays without it: on, as then.
+    if (config.triage === false) {
+      this.#shadow = true;
+      await step.do("triage-off", async () => {
+        log("run-end", { runId, status: "skipped", reason: TRIAGE_OFF });
+      });
+      return { status: "skipped", reason: TRIAGE_OFF };
+    }
     const shadow = config.shadow;
     const skillPath = config.skillPath ?? SKILL_PATH;
     this.#shadow = shadow;
@@ -545,7 +562,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
   async #shadowAt(runId: string): Promise<boolean> {
     if (this.#shadow !== null) return this.#shadow;
     const { github } = await connectApp(this.#creds, this.#repo);
-    return (await readRepositoryConfig(github, this.#repository, runId)).triage.shadow;
+    const config = await readRepositoryConfig(github, this.#repository, runId);
+    // A repository that turns triage off, or is not served, gets nothing written either.
+    return config.triage.shadow || !agentEnabled(config, "triage");
   }
 
   /**

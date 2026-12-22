@@ -50,7 +50,7 @@ export interface User {
 export interface WebhookPayload {
   action?: string;
   sender?: User;
-  repository?: { full_name?: string };
+  repository?: { full_name?: string; private?: boolean };
   /** Issue events, and comments on issues and pull requests. */
   issue?: {
     number: number;

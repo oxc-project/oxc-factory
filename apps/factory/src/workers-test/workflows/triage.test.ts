@@ -996,6 +996,46 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
+  it("ends at once, writing nothing, when the repository's config is gone by the time it runs", async () => {
+    // The webhook saw a served repository and queued the run; by the time the run starts, the
+    // config is missing (or invalid), so every agent is off. The run must not triage, and must
+    // not write a comment, a label or a failure note.
+    const github = fakeGitHub();
+    github.seedNoConfig();
+    const issueNumber = 86;
+    github.seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-off" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "skipped" });
+      const issue = fakeGitHub().issue(issueNumber)!;
+      expect(issue.labels).toEqual([]);
+      expect(issue.comments).toEqual([]);
+      expect(fakeModel().requests).toHaveLength(0);
+      expect(
+        fakeGitHub().requests.filter(
+          (request) =>
+            request.method !== "GET" &&
+            !request.url.endsWith("/access_tokens") &&
+            !request.url.endsWith("/installation/token"),
+        ),
+      ).toEqual([]);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
   it("writes nothing when a shadow run cannot read its config", async () => {
     // The repository keeps triage in shadow mode, and its config read fails: the run cannot know
     // the switch from that step, so the failure path reads it again, and writes nothing either
