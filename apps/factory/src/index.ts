@@ -51,7 +51,12 @@ import {
   type RerunRules,
   type Trigger,
 } from "./triage/webhook.ts";
-import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
+import {
+  isForkPullRequest,
+  isValidDeliveryId,
+  verifySignature,
+  type WebhookPayload,
+} from "./webhook.ts";
 
 export { BuildAgent } from "./build/agent.ts";
 export { BuildWorkflow } from "./build/workflow.ts";
@@ -369,6 +374,12 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     });
     return Response.json({ disposition: "ignored", reason: NOT_SERVED.private }, { status: 202 });
   }
+  // The App delivers a fork's pull request events too; the factory acts on none by itself.
+  if (isForkPullRequest(event, payload)) {
+    const reason = "a fork's pull request";
+    log("webhook-ignored", { githubEvent: event, action: payload.action, deliveryId, reason });
+    return Response.json({ disposition: "ignored", reason }, { status: 202 });
+  }
   const repository = canonicalRepository(env, fullName);
   try {
     return await routeDelivery(env, event, payload, repository, deliveryId);
@@ -570,8 +581,8 @@ async function routeDelivery(
 
 export default {
   /**
-   * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
-   *   FACTORY_WEBHOOK_SECRET).
+   * - `POST /webhook`: the GitHub App's issue, comment and pull request deliveries (signed with
+   *   FACTORY_WEBHOOK_SECRET, the App's webhook secret).
    * - `POST /run`, `POST /triage`: manual runs, with
    *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/run` starts the weekly dependency upgrade
    *   now, as the cron does, in each repository the factory serves with it on: it files the

@@ -5,7 +5,7 @@ name: Deploy website
 # (`id-token: write`) and `void deploy` exchanges it for a short-lived deploy token scoped to that
 # project. Void Cloud accepts it only from this workflow file on `main` (`void github connect
 # oxc-factory --executor github_actions --workflow .github/workflows/void-deploy.yml`). The
-# project's one secret, `CLOUDFLARE_READ_TOKEN`, lives on Void Cloud (`void secret put`), not here.
+# website holds no secret: its run pages read the agents app's public `/api/runs`.
 
 on:
   push:
