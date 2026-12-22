@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 395,
+  "direction": {
+    "title": "A report the factory can't use is asked for again, instead of ending the run",
+    "sha256": "37e056f917e90a286c14a4304904d96e9cfb07924713ac7075fe42e6956013a5",
+    "updated_at": "2026-12-22T11:42:16Z"
+  },
+  "base_sha": "f263566adfb940ce3c305257547d1d1b5e0e28ba",
+  "plan_run": "plan-395-actions-51048566858",
+  "planned_at": "2026-12-22T11:55:55.761Z",
+  "summary": "Today a turn that ends with a report its schema refuses, or with no report, ends the whole run: every failed triage run lately ended that way, and a failed triage or plan waits for a person to start it over. Instead, triage, review, rebase and the planner ask for the report again in the same conversation — at most twice per phase, 20 minutes each — and the prompt and the log name the failing fields, taken from the factory's own schema. The planner gets up to three fix turns instead of one, then fails as today. The build's and captain's prompts name the fields too; the docs follow.",
+  "questions": [],
+  "out_of_scope": [
+    "Changing the limits or the schemas: a field that keeps failing once the log names it is made simpler in its own change.",
+    "Reviews that never started or failed for another reason: #256.",
+    "Reporting failed runs: #381.",
+    "Runs cancelled after five minutes: #388 fixes those. The direction orders this board's work after that issue's t02, which wires the existing turns through the same helper.",
+    "Asking again on any other ending: a cancelled turn, a timeout or a model error keeps today's handling.",
+    "The build's and captain's continuation counts and caps: only their prompts and logs gain the fields."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Move the schema-issue reader to a shared module and name values and limits",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/schema-issues.ts",
+        "apps/factory/src/schema-issues.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/schema-issues.ts",
+        "apps/factory/src/schema-issues.test.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts"
+      ],
+      "brief": "Move the planner's schema-issue reader into a shared module and make it name more of each issue.\n\nRead first: `readSchemaIssues()`, `readSchemaIssue()`, `maskedPath()`, `declaredKey()`, `walkable()`, the `SchemaIssue` type and `MAX_SCHEMA_PATHS` in `apps/factory/src/plan/report.ts` (about lines 1360–1560), with `schemaCause()` and `schemaIssueText()` that read them, and their tests in `apps/factory/src/plan/report.test.ts`.\n\nBuild a new shared module `apps/factory/src/schema-issues.ts` (one file, like the other shared modules in the code map) holding the moved code, and:\n- the cap rises from 3 paths to 20, keeping the count of the rest;\n- each named issue gains what the direction asks, read from the Zod issue and never from the report: an enum's allowed values (`values` on `invalid_value` and its neighbours), and a limit's number (`maximum`/`minimum` on `too_big`/`too_small`);\n- a small renderer that prompts and logs share: one line per failing field — the masked path, the expected type, the allowed values, the limit's number.\n\n`plan/report.ts` keeps `schemaCause()` but reads the moved module, so the planner's failure notice (`schemaIssueText()`, `plannerText()`) names allowed values and limits too. Keep the masking rule: an undeclared key the model chose shows as `?`, and no value from the report is ever shown.\n\nTests: unit tests beside the new module — masking (a declared key, an array index, an invented key), an enum's allowed values, a limit's number, the 20 cap with the rest counted. The moved tests keep passing in `plan/report.test.ts`, and the notice tests show values and limits.",
+      "done": [
+        "`apps/factory/src/schema-issues.ts` exists; `readSchemaIssues` no longer appears in `apps/factory/src/plan/report.ts`.",
+        "A unit test beside it shows a wrong enum's allowed values and a limit's number, with the path masked.",
+        "A unit test shows 20 named issues, with the 21st and later ones only counted.",
+        "`apps/factory/src/plan/report.test.ts` passes, and its failure notices name allowed values and limits.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Add the shared helper that asks for a report again",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/report-again.ts",
+        "apps/factory/src/report-again.test.ts",
+        "apps/factory/src/turn-prompt.ts"
+      ],
+      "changes": [
+        "apps/factory/src/report-again.ts",
+        "apps/factory/src/report-again.test.ts"
+      ],
+      "brief": "The shared helper that asks for a report again instead of ending the run.\n\nRead first: `promptTurn()` in `apps/factory/src/turn-prompt.ts` (#388's helper: import it, and prefer changing nothing there) and `turn-prompt.test.ts` for the fake-step pattern; `classifyTurnError()` and the `no-output` kind in `apps/factory/src/turn-error.ts`; how the build's `#turn()` in `apps/factory/src/build/workflow.ts` catches `ThinkPromptValidationError` and reads a no-output turn through `turnFailure(submissionId)`; t01's `schema-issues.ts` renderer.\n\nBuild a new shared module `apps/factory/src/report-again.ts` with a function that runs one prompt turn through `promptTurn()` and handles the two endings the direction names, in the same conversation:\n- a report that does not match the schema: `ThinkPromptValidationError`, whose `cause` is the Zod error. Read the issues with the shared reader against the schema the caller passes, log one warning naming the same fields, and send one more prompt that lists them and asks for the whole report again;\n- a turn with no report: `ThinkPromptError` whose submission the agent recorded as `TurnFailure` `no-output`. The prompt says to finish what is left, then report;\n- at most twice per phase: the caller holds the phase's counter, so a fix turn's asks count toward the same two as its base turn's. Each ask is a turn of its own, with a fixed step name (`<name>-ask-1`, `<name>-ask-2`) and a 20-minute timeout, through `promptTurn()`;\n- a hook that runs before each ask; when it says stop (review's lost-sandbox check), the turn's error is rethrown as it came;\n- when both asks are spent, the last error is rethrown as it came, so the run fails as today;\n- only these two endings: a cancelled turn, a timeout or a model error is rethrown untouched.\n\nNeither the prompt nor the log holds a value from the report: the fields come from the schema. The agent interface is structural, like `TurnPromptAgent`: `turnFailure()` and `cancelSubmission()`.\n\nTests: unit tests with a fake step and a fake agent, as `turn-prompt.test.ts` does: wrong field then good report; wrong field three times; no report then good report; no report three times; the before-ask hook stopping an ask; one counter shared by two calls of one phase; the fixed ask names and the 20-minute timeout.",
+      "done": [
+        "`apps/factory/src/report-again.ts` exists, with a unit test for each case: wrong field then good report; wrong field three times; no report then good report; no report three times.",
+        "A unit test shows the ask prompt names a wrong enum's allowed values and no value from the report, and the log warning names the same fields.",
+        "A unit test shows one phase's counter is shared by its fix turns, and that a before-ask hook stops an ask.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Triage: ask for the investigate report again",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "brief": "Triage's investigate turn asks for its report again instead of ending the run.\n\nRead first: the `investigate` prompt step in `apps/factory/src/triage/workflow.ts` (about line 375, `investigationSchema`), the failure path in `run()` (`record-failure`, `mark-failed`: `triage: failed` and one short comment), and t02's helper. The direction orders this issue after #388's t02, which wires the existing turns through `promptTurn()`; the asks go through it either way.\n\nBuild: the investigate turn goes through the shared helper. A report that does not match `investigationSchema`, or a turn with no report, is asked for again in the same conversation: at most twice (the run holds the phase's counter), 20 minutes each, fixed step names of their own. When both asks are spent the error is rethrown, and the run fails as today. No existing step name changes (`investigate`, `record-investigation`, `report`, ...); a cancelled turn, a timeout or a model error keeps today's handling.\n\nTests in `apps/factory/src/workers-test/workflows/triage.test.ts`, with the fake model scripting the turns: a wrong field first and a good report second — the run ends normally, with its comment and labels; a wrong field three times — the run fails as today (`triage: failed`, the same failure comment, no diagnosis); the same two for a turn that ends with no report; a wrong enum's ask prompt names its allowed values, and no value from the report reaches the prompt or the log; the failure log warning names the fields.",
+      "done": [
+        "A triage workflow test returns a wrong field first and a good report second, and the run ends normally, with its comment and labels.",
+        "Another returns a wrong field three times, and the run fails as today: `triage failed`, the same failure comment, no diagnosis.",
+        "The same two tests for a turn that ends with no report.",
+        "A test shows a wrong enum's ask prompt names its allowed values, and neither the prompt nor the log holds a value from the report.",
+        "The existing step names are unchanged and the ask turns have their own fixed names.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Rebase: ask for the rebase report again",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/workers-test/workflows/rebase.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/workers-test/workflows/rebase.test.ts"
+      ],
+      "brief": "Rebase's rebase turn asks for its report again instead of ending the run.\n\nRead first: the `rebase` prompt step in `apps/factory/src/rebase/workflow.ts` (about line 275, `rebaseSchema`), the failure path in `run()` (`record-failure`), and t02's helper.\n\nBuild: the rebase turn goes through the shared helper. A report that does not match `rebaseSchema`, or a turn with no report, is asked for again in the same conversation: at most twice (one counter for the rebase phase), 20 minutes each, fixed step names of their own. When both asks are spent the error is rethrown, and the entry ends as a failed run does today. No existing step name changes; other endings keep today's handling.\n\nTests in `apps/factory/src/workers-test/workflows/rebase.test.ts`: a wrong field first and a good report second — the run rebases, pushes and comments as a normal one; a wrong field three times — the run fails as today; the same two for a turn that ends with no report; a wrong enum's ask prompt names its allowed values, and no value from the report reaches the prompt or the log.",
+      "done": [
+        "A rebase workflow test returns a wrong field first and a good report second, and the run ends normally.",
+        "Another returns a wrong field three times, and the run fails as today.",
+        "The same two for a turn that ends with no report.",
+        "A test shows a wrong enum's ask prompt names its allowed values, and no value from the report reaches the prompt or the log.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Review: ask for the review report again after the lost-sandbox check",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/workers-test/workflows/re-review.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/workers-test/workflows/re-review.test.ts"
+      ],
+      "brief": "Review's turn asks for its report again, after the lost-sandbox check, and the report still passes every check a first one passes.\n\nRead first: `#reviewTurn()` in `apps/factory/src/review/workflow.ts` (about line 393: it catches only to run `sandboxLost()`), the retry loop in `#review()` (about line 551: `REVIEW_TURN_RETRIES`, `SANDBOX_LOST`, `credibleAssessment()`, the incomplete note and its filing), and t02's helper.\n\nBuild: `#reviewTurn` goes through the shared helper for the two endings the direction names, with the lost-sandbox check as the helper's before-ask hook: a lost sandbox returns `SANDBOX_LOST` to the existing retry, never an ask. Otherwise a report that does not match `reviewSchema`, or a turn with no report, is asked for again in the same conversation: at most twice for the review phase, the review turn and its retry sharing the two asks, 20 minutes each, fixed step names of their own. When both asks are spent the error is rethrown, and the run fails as today.\n\nA report returned this way passes every check a first report passes: `credibleAssessment()` still gates it, an empty assessment still goes to the existing retry, and after the retry the run posts the incomplete note as today. The step names `review` and `review-retry-1` stay; other endings keep today's handling.\n\nTests in `apps/factory/src/workers-test/workflows/re-review.test.ts`: a wrong field first and a good report second — the review is posted as today; a wrong field three times — the run fails as today; the same two for a turn with no report; a lost sandbox found before an ask goes to the retry, with no ask in the log; a report returned after an ask whose assessment says nothing still reaches the existing retry and the incomplete note.",
+      "done": [
+        "A review workflow test returns a wrong field first and a good report second, and the run reviews as today.",
+        "Another returns a wrong field three times, and the run fails as today.",
+        "The same two for a turn that ends with no report.",
+        "A test shows a lost sandbox is found before an ask, goes to the existing retry, and no ask runs.",
+        "A test shows a report returned after an ask still passes `credibleAssessment()`, an empty one reaching the existing retry and note.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Planner: ask again and three fix turns for the questions and the plan",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/filing/report.ts",
+        "apps/factory/src/filing/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "The planner asks for its report again, and gets up to three fix turns, for the questions round and the plan.\n\nRead first: in `apps/factory/src/plan/workflow.ts`, `#planFrom()` (the plan and its fix round at about lines 1709–1795: `plan`, `count-files`, `validate-plan`, `fix-plan`, `count-fixed-files`, `validate-fixed-plan`) and `#questionsRound()` (about lines 2049–2118: `questions`, `validate-questions`, `fix-questions`, `validate-fixed-questions`); in `apps/factory/src/plan/report.ts`: `PLANNER_STEPS`, `stepSchema()`, `failureDetail()`, `failureSummary()`, `renderPlanInvalid()`; `planFailureReport()` in `apps/factory/src/filing/report.ts` (it changes only if the set's shape does). The tasks run reuses these turns.\n\nBuild, for the questions round and the plan:\n1. Every turn goes through t02's helper. A report that does not match its schema (`questionsOutputSchema`, `planOutputSchema`), or a turn with no report, is asked for again in the same conversation: at most twice per phase, the base turn and its fix turns sharing the two asks (the run holds one counter per phase), 20 minutes each, each ask with its own fixed step name.\n2. Up to three fix turns instead of one. After `fix-plan` fails `checkPlan()`, two more fix turns run, each with its own fixed step names for the turn and its count and validate steps beside the existing ones, each prompted with the errors the last one left (`fixPlanPrompt(errors)`), stopping at the first one that passes. The questions round the same. No existing step name changes, and the schemas and their limits change not at all.\n3. `PLANNER_STEPS` gains the new fixed names (or a small mapper maps each new name to its base step), and `stepSchema()` maps them to their schema, so `failureDetail()` explains a failure on a new step and `planFailureReport()` files it as today; `failureSummary()`'s step checks cover the new validate steps. `renderPlanInvalid()` says the real number of tries instead of \"twice\".\n\nTests in `apps/factory/src/plan/report.test.ts` (the mapping; the notice names the real tries) and `apps/factory/src/workers-test/workflows/plan.test.ts`: a wrong field first and a good report second, for the questions round and for the plan — the run publishes as today; a wrong field three times — the run fails as today, its comment naming the real number of tries; the same two for a turn with no report; a plan still over one limit after the first fix turn (an outline or done item past 300 characters) is published once a later fix turn fixes it; a run that fails on a new step (`plan-ask-1`, `fix-plan-2`) still explains itself in its notice and files once.",
+      "done": [
+        "Planner workflow tests return a wrong field first and a good report second, for the questions round and the plan, and each run publishes as today.",
+        "Another returns a wrong field three times, and the run fails as today, its comment naming the real number of tries.",
+        "The same two for a turn that ends with no report.",
+        "A plan over one limit after the first fix turn (a done item past 300 characters) is published once a later fix turn fixes it.",
+        "A planner run that fails on a new step (`plan-ask-1` or `fix-plan-2`) still explains itself and is filed once.",
+        "No existing step name changed; `vp run ready` passes."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "Planner: ask again and three fix turns for the carry and amend",
+      "depends_on": [
+        "t06"
+      ],
+      "files": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/report.ts",
+        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts"
+      ],
+      "brief": "The same for the carry re-plan and the amend turns.\n\nRead first: in `apps/factory/src/plan/workflow.ts`: `#carry()` (about line 1818: `carry`, `fix-carry`) and `#carryResult()` (about line 1878: `validate-carry`, `validate-fixed-carry`, `attempt: 1 | 2`), `#amendTurn()` (about line 4024: `${prefix}-amend`, `${prefix}-fix-amend`) and `#amendResult()` (its `${prefix}-validate` and `${prefix}-validate-fixed` steps), and `renderAmendNote()` (about line 576, which renders `renderPlanInvalid()` for an invalid note). The amend step names are dynamic (`${prefix}-...`). Also t06's loop and step mapping.\n\nBuild:\n1. The carry and amend turns go through the shared helper as the plan does, one counter per phase: at most two asks per phase across the base turn and its fix turns, 20 minutes each, fixed ask names of their own.\n2. Up to three fix turns for the carry and for the amend, each with its own fixed step names beside the existing ones, each with the errors the last one left, stopping at the first one that passes. The invalid note (the carry's `renderPlanInvalid`, the amend's `renderAmendNote`) names the real number of tries.\n3. The amend step names are dynamic, so `PLANNER_STEPS` and `stepSchema()` map the new names to their base step by rule: an amend turn's failure keeps today's classification and filing, exactly as the base amend steps have it today.\n\nTests in `apps/factory/src/workers-test/workflows/plan.test.ts` (the carry) and `apps/factory/src/workers-test/workflows/amend.test.ts` (the amend): a wrong field first and a good report second — the carry re-plan and the amend land as today; a wrong field three times — the run ends as today (the carry's plan-invalid result, the amend's invalid note naming the real tries); the same two for a turn with no report; an amend whose first fix turn fails `checkCarry()` and whose second passes is written; an amend that fails on a new step is explained and filed as today.",
+      "done": [
+        "A carry test and an amend test each return a wrong field first and a good report second, and the run lands as today.",
+        "Another returns a wrong field three times, and each run ends as today: the carry's plan-invalid result, the amend's invalid note naming the real tries.",
+        "The same two for a turn that ends with no report.",
+        "An amend whose first fix turn fails `checkCarry()` and whose second passes is written, and an amend failing on a new step is explained and filed as today.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Name the fields in the build's and captain's continuation prompts",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/build.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/captain/prompt.ts",
+        "apps/factory/src/captain/prompt.test.ts"
+      ],
+      "brief": "The build's and the captain's continuation prompts name the fields.\n\nRead first: `#turn()` in `apps/factory/src/build/workflow.ts` (about lines 1640–1700: `ThinkPromptValidationError` → `INVALID_REPORT`, the `build-report-invalid` log), `afterImplementTurn()` in `apps/factory/src/build/budget.ts`, and `continuePrompt()` in `apps/factory/src/build/prompt.ts` (its `invalid` line); `#turn()` in `apps/factory/src/captain/workflow.ts` (about line 1516) and `unusablePrompt()` with `SHORTFALLS` there (about lines 240–290). Also t01's reader.\n\nBuild: the build's `invalid` continuation prompt and the captain's `invalid` continuation prompt list the failing fields from the shared reader, and the existing `build-report-invalid` and `captain-report-invalid` warnings name the same fields. The fields flow from the turn's error: the build's `#turn()` keeps what the Zod `cause` named until `afterImplementTurn()` decides a continuation, and the captain's `#turn()` returns them beside `shortfall: \"invalid\"`.\n\nThe counts and caps change not at all: the build's continuations (`MAX_CONTINUATIONS`) and the captain's rounds stay as they are, and the prompts' other lines stay. `unusablePrompt()` may move to `captain/prompt.ts` if that reads better, keeping its behavior. Neither prompt nor log holds a value from the report.\n\nTests: `apps/factory/src/build/prompt.test.ts` shows the `invalid` continuation names a wrong enum's allowed values and a limit's number; the captain's builder gets the same test beside it; a scripted run in `workers-test/workflows/build.test.ts` or `captain.test.ts` asserts the continuation prompt reached the model with the fields, where one covers continuations today.",
+      "done": [
+        "A unit test shows the build's `invalid` continuation prompt names the fields, a wrong enum's allowed values included.",
+        "A unit test shows the captain's `invalid` continuation prompt does the same.",
+        "A test shows the `build-report-invalid` and `captain-report-invalid` warnings name the same fields, and neither prompt nor log holds a value from the report.",
+        "The build's and captain's continuation counts and caps are unchanged.",
+        "`vp run ready` passes."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t09",
+      "title": "Docs: code map, agent pages and adding-agents",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07",
+        "t08"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/plan.md",
+        "docs/agents/triage.md",
+        "docs/agents/review.md",
+        "docs/agents/rebase.md",
+        "docs/agents/build.md",
+        "docs/agents/captain.md",
+        "docs/adding-agents.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/plan.md",
+        "docs/agents/triage.md",
+        "docs/agents/review.md",
+        "docs/agents/rebase.md",
+        "docs/adding-agents.md"
+      ],
+      "brief": "Bring the docs up to date, last, from the merged code.\n\nRead first: `docs/agents/plan.md` (the fix rounds, the amend's \"one fix round\", the plan run's steps), `docs/agents/triage.md`, `docs/agents/review.md`, `docs/agents/rebase.md` (each run's steps and failure behavior), `docs/adding-agents.md` section B step 2 (the workflow and its turn), and in `AGENTS.md` the code map entries for `src/triage/`, `src/review/`, `src/rebase/`, `src/plan/`, `src/build/`, `src/captain/` with the shared modules, plus the plan rules that say \"One fix round\" (the carry and amend sections).\n\nBuild:\n- `AGENTS.md`: the code map entries name the ask-again turns and the three fix turns; the new shared modules (`src/schema-issues.ts`, `src/report-again.ts`) get their entries; the plan rules no longer say one fix round, and say what a wrong report costs: two asks per phase, then today's failure.\n- `docs/agents/plan.md`: up to three fix turns, the ask-again described, and no \"one fix round\" remains.\n- `docs/agents/triage.md`, `review.md`, `rebase.md`: each names the ask-again for its turn and the failure that follows two spent asks.\n- `docs/agents/build.md` and `captain.md`: only where their text describes the continuation prompts, say they name the fields.\n- `docs/adding-agents.md` section B step 2: a new agent's turn goes through the shared helper, so it gets the ask-again and the field-naming by default.",
+      "done": [
+        "`grep -in \"one fix round\" AGENTS.md docs/agents/plan.md` finds nothing.",
+        "`docs/adding-agents.md` section B names the shared helper a new agent's turn goes through.",
+        "The AGENTS.md code map names the ask-again turns, the three fix turns and the two new shared modules.",
+        "The triage, review and rebase pages describe the ask-again and the failure after two spent asks.",
+        "`vp run ready` passes."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
