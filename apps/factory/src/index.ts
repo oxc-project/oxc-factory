@@ -151,6 +151,7 @@ function configUnavailable(): Response {
 /** The reason a not-served answer gives, by `NotServedReason`. */
 const NOT_SERVED: Record<NotServedReason, string> = {
   owner: "the factory serves only its own owner's repositories",
+  private: "the factory serves only public repositories",
   "not-installed": "the App is not installed on the repository",
   "no-config": "the repository has no .agents/environment.json",
   "invalid-config": "the repository's .agents/environment.json is invalid",
@@ -357,6 +358,16 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       reason: "owner",
     });
     return Response.json({ disposition: "ignored", reason: NOT_SERVED.owner }, { status: 202 });
+  }
+  // A private repository is never served: its runs' reports and logs show on the public website.
+  if (payload.repository?.private === true) {
+    log("webhook-not-served", {
+      githubEvent: event,
+      action: payload.action,
+      deliveryId,
+      reason: "private",
+    });
+    return Response.json({ disposition: "ignored", reason: NOT_SERVED.private }, { status: 202 });
   }
   const repository = canonicalRepository(env, fullName);
   try {
