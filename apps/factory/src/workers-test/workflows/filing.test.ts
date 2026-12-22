@@ -134,11 +134,12 @@ async function file(
   input: Partial<FilingStepInput> & { report: Report },
 ): Promise<FilingStepResult> {
   return await asStep(
-    async ({ github, botLogin }) =>
+    async ({ github, botLogin, ownLogins }) =>
       await fileReport({
         env,
         github,
         botLogin,
+        ownLogins,
         config: CONFIG,
         caps: caps(),
         caller: CALLER,

@@ -241,7 +241,7 @@ describe("the fake GitHub", () => {
         });
       const first = await write(null, '{"revision":1}');
       const second = await write(first, '{"revision":2}');
-      return { first, second, branch: await readBoardBranch(github, ref, 7, botLogin) };
+      return { first, second, branch: await readBoardBranch(github, ref, 7, [botLogin]) };
     });
 
     expect(read.branch).toMatchObject({

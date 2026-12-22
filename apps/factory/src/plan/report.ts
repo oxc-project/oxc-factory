@@ -3,6 +3,7 @@
  * parsed back. Agent text reaches GitHub only through `src/markdown.ts`.
  */
 import { z } from "zod";
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
@@ -1725,18 +1726,18 @@ export function amendMarker(issue: number, comment: number): string {
 
 /**
  * The `/plan` comments the factory has answered on `issue`: the ids its own notes name
- * (`amendMarker()`), read only from comments by `botLogin`, so no one else's text marks a comment
- * as handled.
+ * (`amendMarker()`), read only from the factory's own comments (`own`: the current App's or a
+ * former App's), so no one else's text marks a comment as handled.
  */
 export function notedAmends(
   comments: readonly { user?: { login: string } | null; body?: string | null }[],
-  botLogin: string,
+  own: OwnLogins,
   issue: number,
 ): Set<number> {
   const pattern = new RegExp(`<!-- oxc-factory:plan amend issue=${issue} comment=(\\d+) -->`);
   const noted = new Set<number>();
   for (const comment of comments) {
-    if (comment.user?.login !== botLogin) continue;
+    if (!isOwnLogin(own, comment.user?.login)) continue;
     const match = pattern.exec(comment.body ?? "");
     if (match) noted.add(Number(match[1]));
   }

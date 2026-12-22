@@ -3,6 +3,7 @@
  * (`PlanWorkflow`'s advance, through `Builder.dispatch()`) sends these, after it recorded the
  * attempt or fix round in `status.json`; the run checks that record again (`load-task`).
  */
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import type { BuildAction } from "../plan/advance.ts";
 import type { FixCause } from "../plan/schedule.ts";
 import type { TaskStatus } from "../plan/status.ts";
@@ -197,7 +198,7 @@ export interface FixPull {
 
 /**
  * Why fix round `trigger` cannot run on its pull request `pull`, read live: refused unless the
- * App (`botLogin`) opened it from the task's build branch `branch` in `repo`, so someone else's
+ * App (any of `ownLogins`, the current App or a former one) opened it from the task's build branch `branch` in `repo`, so someone else's
  * pull request is never checked out and installed in the build sandbox; superseded once it
  * closed or moved off the head the scheduler read. Null when the round may run. Pure, so it is
  * unit-tested.
@@ -205,14 +206,14 @@ export interface FixPull {
 export function fixPullProblem(
   pull: FixPull,
   trigger: Extract<LegacyBuildTrigger, { kind: "fix" }>,
-  expected: { branch: string; repo: string; botLogin: string },
+  expected: { branch: string; repo: string; ownLogins: OwnLogins },
 ): { kind: "refused" | "superseded"; reason: string } | null {
   const { pr, head } = trigger;
   const sameRepo = pull.head.repo?.full_name.toLowerCase() === expected.repo.toLowerCase();
   if (pull.head.ref !== expected.branch || !sameRepo) {
     return { kind: "refused", reason: `pull request #${pr} is not from ${expected.branch}` };
   }
-  if (pull.user?.login !== expected.botLogin) {
+  if (!isOwnLogin(expected.ownLogins, pull.user?.login)) {
     return { kind: "refused", reason: `pull request #${pr} is not the factory's own` };
   }
   if (pull.state !== "open" || pull.merged_at !== null) {

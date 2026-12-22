@@ -213,7 +213,11 @@ describe("fix rounds' live checks", () => {
     head: HEAD,
     board: BOARD,
   } as const;
-  const expected = { branch: "factory/build-42-t02", repo: "o/r", botLogin: "factory[bot]" };
+  const expected = {
+    branch: "factory/build-42-t02",
+    repo: "o/r",
+    ownLogins: ["factory[bot]"] as const,
+  };
   const pull: FixPull = {
     state: "open",
     merged_at: null,
@@ -246,6 +250,20 @@ describe("fix rounds' live checks", () => {
         reason: "pull request #7 is not the factory's own",
       });
     }
+  });
+
+  it("runs a round on a former App's pull request only while the deployment names that App", () => {
+    const former = { ...pull, user: { login: "old-factory[bot]" } };
+    // What a switch does today: the former App's open build pull request is no longer the factory's.
+    expect(fixPullProblem(former, fix, expected)).toEqual({
+      kind: "refused",
+      reason: "pull request #7 is not the factory's own",
+    });
+    const both = { ...expected, ownLogins: ["factory[bot]", "old-factory[bot]"] as const };
+    expect(fixPullProblem(former, fix, both)).toBeNull();
+    // Any other bot is still someone else.
+    const other = { ...pull, user: { login: "renovate[bot]" } };
+    expect(fixPullProblem(other, fix, both)?.kind).toBe("refused");
   });
 
   it("supersedes a round whose pull request closed, merged or moved", () => {

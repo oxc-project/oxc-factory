@@ -137,7 +137,7 @@ async function seedApprovedBoard(siblingHead: string): Promise<{ approvedSha: st
       files: { [BOARD_FILE]: board, [APPROVAL_FILE]: approvalText(approvedSha) },
       message: `Approve #${ISSUE}`,
     });
-    const read = await readApprovedBoard(github, ref, ISSUE, botLogin);
+    const read = await readApprovedBoard(github, ref, ISSUE, [botLogin]);
     if (read.kind !== "approved") {
       throw new Error(`The seeded board is not an approved one: ${JSON.stringify(read)}`);
     }

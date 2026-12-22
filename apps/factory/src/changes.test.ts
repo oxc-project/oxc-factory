@@ -138,7 +138,7 @@ describe("change pipeline", () => {
       committer: { login: "web-flow" },
       commit: signed,
     };
-    expect(foreignCommits([mine], 1, bot)).toEqual([]);
+    expect(foreignCommits([mine], 1, [bot])).toEqual([]);
     expect(
       foreignCommits(
         [
@@ -151,11 +151,27 @@ describe("change pipeline", () => {
           { ...mine, sha: "f", commit: {} },
         ],
         6,
-        bot,
+        [bot],
       ),
     ).toEqual(["b", "c", "d", "e", "f"]);
     // Commits GitHub did not list are never assumed to be the App's.
-    expect(foreignCommits([mine], 300, bot)).toEqual(["299 commits not listed"]);
+    expect(foreignCommits([mine], 300, [bot])).toEqual(["299 commits not listed"]);
+  });
+
+  it("counts a former App's commits as the App's only while the deployment names it", () => {
+    const signed = { verification: { verified: true } };
+    const commit = (sha: string, login: string) => ({
+      sha,
+      author: { login },
+      committer: { login: "web-flow" },
+      commit: signed,
+    });
+    const branch = [commit("a", "old-factory[bot]"), commit("b", "factory[bot]")];
+    // What a switch does today: the former App's commit is someone else's, so the branch is held.
+    expect(foreignCommits(branch, 2, ["factory[bot]"])).toEqual(["a"]);
+    expect(foreignCommits(branch, 2, ["factory[bot]", "old-factory[bot]"])).toEqual([]);
+    const other = [...branch, commit("c", "renovate[bot]")];
+    expect(foreignCommits(other, 3, ["factory[bot]", "old-factory[bot]"])).toEqual(["c"]);
   });
 
   it("tolerates a configured formatter bot's commits, but not a person's", () => {
@@ -172,11 +188,11 @@ describe("change pipeline", () => {
     const person = commit("c", "maintainer", "maintainer", false);
     // Forged as the formatter's, but committed by the person: still theirs.
     const forged = commit("d", formatter, "maintainer", false);
-    expect(foreignCommits([mine, formatted], 2, bot, [formatter])).toEqual([]);
-    expect(foreignCommits([mine, person], 2, bot, [formatter])).toEqual(["c"]);
-    expect(foreignCommits([mine, forged], 2, bot, [formatter])).toEqual(["d"]);
+    expect(foreignCommits([mine, formatted], 2, [bot], [formatter])).toEqual([]);
+    expect(foreignCommits([mine, person], 2, [bot], [formatter])).toEqual(["c"]);
+    expect(foreignCommits([mine, forged], 2, [bot], [formatter])).toEqual(["d"]);
     // Without the config, the formatter bot is as foreign as anyone else.
-    expect(foreignCommits([mine, formatted], 2, bot)).toEqual(["b"]);
+    expect(foreignCommits([mine, formatted], 2, [bot])).toEqual(["b"]);
   });
 
   it("does not count a merge of the default branch that GitHub made with nothing of its own", () => {
@@ -195,9 +211,9 @@ describe("change pipeline", () => {
       parents: [{ sha: "a" }, { sha: "main" }],
     };
     expect(baseMergeCandidates([mine, update])).toEqual([["m", "a", "main"]]);
-    expect(foreignCommits([mine, update], 2, bot, [], new Set(["m"]))).toEqual([]);
+    expect(foreignCommits([mine, update], 2, [bot], [], new Set(["m"]))).toEqual([]);
     // Not proven content-free: the conflict editor makes the same commit.
-    expect(foreignCommits([mine, update], 2, bot)).toEqual(["m"]);
+    expect(foreignCommits([mine, update], 2, [bot])).toEqual(["m"]);
     // A merge of another branch, one made outside GitHub, or an octopus merge still counts.
     const others = [
       mine,
@@ -208,7 +224,7 @@ describe("change pipeline", () => {
       { ...update, sha: "q", parents: [{ sha: "a" }, { sha: "main" }, { sha: "dev" }] },
     ];
     expect(baseMergeCandidates(others)).toEqual([]);
-    expect(foreignCommits(others, 6, bot, [], new Set(["n", "o", "p", "q"]))).toEqual([
+    expect(foreignCommits(others, 6, [bot], [], new Set(["n", "o", "p", "q"]))).toEqual([
       "x",
       "n",
       "o",
@@ -235,7 +251,11 @@ describe("change pipeline", () => {
 
   describe("branchState", () => {
     const repo = { owner: "o", repo: "r" };
-    const options = { branch: "factory/triage-1", base: "main", botLogin: "factory[bot]" };
+    const options = {
+      branch: "factory/triage-1",
+      base: "main",
+      ownLogins: ["factory[bot]"] as const,
+    };
     const notFound = () => Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
     // Only the calls branchState makes; anything else fails the test.
     const github = (
@@ -301,7 +321,7 @@ describe("change pipeline", () => {
       const commits = [
         {
           sha: mine,
-          author: { login: options.botLogin },
+          author: { login: options.ownLogins[0] },
           committer: { login: "web-flow" },
           commit: { verification: { verified: true } },
         },
@@ -425,13 +445,13 @@ describe("change pipeline", () => {
       committer: { login: "web-flow" },
       commit: { verification: { verified: true } },
     };
-    expect(withoutMerged([a, b], [person(b)], 1, bot)).toEqual([b]);
-    expect(withoutMerged([a, b], [person(b)], 2, bot)).toEqual([a, b]);
+    expect(withoutMerged([a, b], [person(b)], 1, [bot])).toEqual([b]);
+    expect(withoutMerged([a, b], [person(b)], 2, [bot])).toEqual([a, b]);
     // Commits beyond the first listing: those since the merge stay unless the App made them,
     // and the rest went in with the merge.
     const unlisted = [a, "3 commits not listed"];
-    expect(withoutMerged(unlisted, [person(b), app], 2, bot)).toEqual([b]);
-    expect(withoutMerged(unlisted, [], 0, bot)).toEqual([]);
+    expect(withoutMerged(unlisted, [person(b), app], 2, [bot])).toEqual([b]);
+    expect(withoutMerged(unlisted, [], 0, [bot])).toEqual([]);
   });
 });
 
@@ -443,15 +463,15 @@ describe("choosePullRequest", () => {
   });
 
   it("picks the App's own open pull request", () => {
-    expect(choosePullRequest([pull(1, bot)], bot)).toEqual({ kind: "ours", pull: pull(1, bot) });
+    expect(choosePullRequest([pull(1, bot)], [bot])).toEqual({ kind: "ours", pull: pull(1, bot) });
   });
 
   it("finds none when nothing is open", () => {
-    expect(choosePullRequest([], bot)).toEqual({ kind: "none" });
+    expect(choosePullRequest([], [bot])).toEqual({ kind: "none" });
   });
 
   it("refuses someone else's pull request", () => {
-    expect(choosePullRequest([pull(2, "octocat")], bot)).toEqual({
+    expect(choosePullRequest([pull(2, "octocat")], [bot])).toEqual({
       kind: "theirs",
       pull: pull(2, "octocat"),
     });
@@ -463,17 +483,29 @@ describe("choosePullRequest", () => {
       [pull(3, "octocat"), pull(1, bot)],
       [pull(1, bot), pull(3, "octocat")],
     ]) {
-      expect(choosePullRequest(open, bot)).toEqual({ kind: "theirs", pull: pull(3, "octocat") });
+      expect(choosePullRequest(open, [bot])).toEqual({ kind: "theirs", pull: pull(3, "octocat") });
     }
   });
 
   it("counts a pull request from a deleted account as someone else's", () => {
-    expect(choosePullRequest([pull(4, null)], bot).kind).toBe("theirs");
+    expect(choosePullRequest([pull(4, null)], [bot]).kind).toBe("theirs");
+  });
+
+  it("takes a former App's pull request as the App's only while the deployment names it", () => {
+    const former = pull(7, "old-factory[bot]");
+    expect(choosePullRequest([former], [bot]).kind).toBe("theirs");
+    expect(choosePullRequest([former], [bot, "old-factory[bot]"])).toEqual({
+      kind: "ours",
+      pull: former,
+    });
+    expect(choosePullRequest([pull(8, "renovate[bot]")], [bot, "old-factory[bot]"]).kind).toBe(
+      "theirs",
+    );
   });
 
   it("does not match the App's login by prefix or case", () => {
-    expect(choosePullRequest([pull(5, "oxc-factory")], bot).kind).toBe("theirs");
-    expect(choosePullRequest([pull(6, "OXC-factory[bot]")], bot).kind).toBe("theirs");
+    expect(choosePullRequest([pull(5, "oxc-factory")], [bot]).kind).toBe("theirs");
+    expect(choosePullRequest([pull(6, "OXC-factory[bot]")], [bot]).kind).toBe("theirs");
   });
 });
 
@@ -525,7 +557,7 @@ describe("openOrUpdatePullRequest", () => {
       base: "main",
       title: "t",
       body: "b",
-      botLogin: bot,
+      ownLogins: [bot],
       moveHead: async () => (calls.push("move"), move),
       restoreHead: async (m) => (calls.push(`restore ${m.from}`), restoreHead()),
     });

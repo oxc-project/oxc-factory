@@ -34,6 +34,7 @@
  * losing them.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
 import { buildAgent, filingAgent, planAgent } from "../agents.ts";
 import { websiteUrl } from "../build/progress.ts";
@@ -744,7 +745,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    */
   async #readIdle(repo: string, runId: string, tick: number): Promise<number[]> {
     const ref = parseRepo(repo);
-    const { github, botLogin } = await connectApp(appCredentials(this.env), ref);
+    const { github, ownLogins } = await connectApp(appCredentials(this.env), ref);
     const candidates = new Set<number>();
     for (const board of await filingAgent(this.env, repo).boards()) {
       const tip = await boardTip(github, ref, board.issue);
@@ -753,17 +754,20 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
         candidates.add(waiting.pr);
       }
     }
-    for (const pr of await this.#bumpPullRequests(github, ref, botLogin, runId)) candidates.add(pr);
+    for (const pr of await this.#bumpPullRequests(github, ref, ownLogins, runId)) {
+      candidates.add(pr);
+    }
     const idle: number[] = [];
     for (const pr of candidates) {
-      if (await this.#pullIsIdle(github, ref, botLogin, pr, tick)) idle.push(pr);
+      if (await this.#pullIsIdle(github, ref, ownLogins, pr, tick)) idle.push(pr);
     }
     log("sweep-idle", { runId, repo, candidates: candidates.size, idle: idle.length });
     return idle;
   }
 
   /**
-   * The App's open bump-deps pull requests that no path a person merges holds back. A planned
+   * The App's (or a former App's, `own`) open bump-deps pull requests that no path a person
+   * merges holds back. A planned
    * task's pull request comes from its board, never from this list. A policy the factory cannot
    * read leaves every bump-deps pull request to a person: the sweep files nothing rather than
    * guess what may merge without one.
@@ -771,7 +775,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   async #bumpPullRequests(
     github: Octokit,
     ref: RepoRef,
-    botLogin: string,
+    own: OwnLogins,
     runId: string,
   ): Promise<number[]> {
     const { commit } = await defaultBranchHead(github, ref);
@@ -791,7 +795,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     });
     const bump: number[] = [];
     for (const pull of pulls) {
-      if (pull.user?.login !== botLogin) continue;
+      if (!isOwnLogin(own, pull.user?.login)) continue;
       if (!pull.head.ref.startsWith(BUMP_DEPS_BRANCH)) continue;
       const files = await github.paginate(github.rest.pulls.listFiles, {
         ...ref,
@@ -806,23 +810,24 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * Whether pull request `pr` is idle at `tick`: the App's own, still open, and a day past the
+   * Whether pull request `pr` is idle at `tick`: the App's own (any of `own`), still open, and a
+   * day past the
    * last push, review or comment by a person (`idlePullRequest()`). Its clock starts at the App's
    * open when no person has touched it.
    */
   async #pullIsIdle(
     github: Octokit,
     ref: RepoRef,
-    botLogin: string,
+    own: OwnLogins,
     pr: number,
     tick: number,
   ): Promise<boolean> {
     const { data: pull } = await github.rest.pulls.get({ ...ref, pull_number: pr });
-    if (pull.state !== "open" || pull.user?.login !== botLogin) return false;
+    if (pull.state !== "open" || !isOwnLogin(own, pull.user?.login)) return false;
     const activity = await this.#pullActivity(github, ref, pr);
     return idlePullRequest({
       opened: Date.parse(pull.created_at),
-      last: lastHumanActivity(activity, botLogin),
+      last: lastHumanActivity(activity, own),
       now: tick,
     });
   }
@@ -994,12 +999,13 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     report: Report,
   ): Promise<number | null> {
     const ref: RepoRef = parseRepo(repo);
-    const { github, botLogin } = await connectApp(appCredentials(this.env), ref);
+    const { github, botLogin, ownLogins } = await connectApp(appCredentials(this.env), ref);
     const config: RepositoryConfig = await readRepositoryConfig(github, repo, runId);
     const filed = await fileReport({
       env: this.env,
       github,
       botLogin,
+      ownLogins,
       report,
       config,
       caps: deploymentCaps(this.env),

@@ -283,6 +283,15 @@ export default defineConfig({
        * a fixed reason (`sandboxRefusal()` in `src/environment.ts`).
        */
       FACTORY_SANDBOX_BACKENDS: bindings.text("container"),
+      /**
+       * The logins of GitHub Apps the factory acted as before `FACTORY_APP_ID`'s, comma
+       * separated (`oxc-captain[bot]`), whose board branches, pull requests and comments still
+       * count as the factory's own beside the current App's (`ownLogins()` in `src/github.ts`).
+       * The factory only reads and trusts them: it edits a comment only when the current App wrote
+       * it, and posts a new one in place of a former App's. Empty for none. Set it before
+       * switching Apps, and empty it once no open board or pull request of a former App remains.
+       */
+      FACTORY_FORMER_APP_LOGINS: bindings.text("oxc-captain[bot]"),
       // Secrets carry the same name as the GitHub Actions secrets they come from; see the
       // Configuration section of README.md.
       /** Cloudflare account that owns the AI Gateway; not necessarily the one this Worker runs in. */

@@ -47,49 +47,73 @@ describe("planBranch", () => {
 describe("boardHistoryProblem", () => {
   it("accepts a linear history of the App's commits from a root", () => {
     expect(
-      boardHistoryProblem([commit("c", ["b"]), commit("b", ["a"]), commit("a", [])], BOT, true),
+      boardHistoryProblem([commit("c", ["b"]), commit("b", ["a"]), commit("a", [])], [BOT], true),
     ).toBeNull();
-    expect(boardHistoryProblem([commit("a", [])], BOT, true)).toBeNull();
+    expect(boardHistoryProblem([commit("a", [])], [BOT], true)).toBeNull();
   });
 
   it("refuses another author, an unsigned commit or one a person committed", () => {
     expect(
       boardHistoryProblem(
         [commit("b", ["a"], { author: { login: "bob" } }), commit("a", [])],
-        BOT,
+        [BOT],
         true,
       ),
     ).toContain("b is not");
     expect(
       boardHistoryProblem(
         [commit("a", [], { commit: { verification: { verified: false } } })],
-        BOT,
+        [BOT],
         true,
       ),
     ).toContain("a is not");
     expect(
-      boardHistoryProblem([commit("a", [], { committer: { login: "bob" } })], BOT, true),
+      boardHistoryProblem([commit("a", [], { committer: { login: "bob" } })], [BOT], true),
     ).toContain("a is not");
-    expect(boardHistoryProblem([commit("a", [], { author: null })], BOT, true)).toContain(
+    expect(boardHistoryProblem([commit("a", [], { author: null })], [BOT], true)).toContain(
       "a is not",
     );
   });
 
   it("refuses merges, gaps and a root with a parent", () => {
-    expect(boardHistoryProblem([commit("c", ["b", "x"]), commit("b", [])], BOT, true)).toContain(
+    expect(boardHistoryProblem([commit("c", ["b", "x"]), commit("b", [])], [BOT], true)).toContain(
       "only parent",
     );
-    expect(boardHistoryProblem([commit("c", ["x"]), commit("b", [])], BOT, true)).toContain(
+    expect(boardHistoryProblem([commit("c", ["x"]), commit("b", [])], [BOT], true)).toContain(
       "only parent",
     );
     // A branch off the default branch: its oldest listed commit has a parent.
-    expect(boardHistoryProblem([commit("b", ["a"]), commit("a", ["main"])], BOT, true)).toContain(
+    expect(boardHistoryProblem([commit("b", ["a"]), commit("a", ["main"])], [BOT], true)).toContain(
       "has a parent",
     );
-    expect(boardHistoryProblem([commit("b", ["a"]), commit("a", ["z"])], BOT, false)).toContain(
+    expect(boardHistoryProblem([commit("b", ["a"]), commit("a", ["z"])], [BOT], false)).toContain(
       "more than",
     );
-    expect(boardHistoryProblem([], BOT, true)).not.toBeNull();
+    expect(boardHistoryProblem([], [BOT], true)).not.toBeNull();
+  });
+});
+
+describe("boardHistoryProblem after a switch of Apps", () => {
+  /** The App the deployment acts as after the switch, and the former App that wrote the board. */
+  const CURRENT = "oxc-factory[bot]";
+  const FORMER = "old-factory[bot]";
+  const author = { author: { login: FORMER } };
+  const history = [commit("b", ["a"], author), commit("a", [], author)];
+
+  it("refuses a former App's board when the deployment names only the current App", () => {
+    // What a switch does today: every board the former App wrote stops being the factory's.
+    expect(boardHistoryProblem(history, [CURRENT], true)).toContain("b is not");
+  });
+
+  it("accepts a former App's board, and one the current App wrote on since", () => {
+    expect(boardHistoryProblem(history, [CURRENT, FORMER], true)).toBeNull();
+    const since = [commit("c", ["b"], { author: { login: CURRENT } }), ...history];
+    expect(boardHistoryProblem(since, [CURRENT, FORMER], true)).toBeNull();
+  });
+
+  it("still refuses a commit of any bot the deployment does not name", () => {
+    const other = [commit("c", ["b"], { author: { login: "renovate[bot]" } }), ...history];
+    expect(boardHistoryProblem(other, [CURRENT, FORMER], true)).toContain("c is not");
   });
 });
 
@@ -260,7 +284,7 @@ describe("readHistory", () => {
     const { commits, complete } = await readHistory(github, ref, 42, tip);
     expect(complete).toBe(true);
     expect(commits).toHaveLength(MAX_REVISIONS);
-    expect(boardHistoryProblem(commits, BOT, complete)).toBeNull();
+    expect(boardHistoryProblem(commits, [BOT], complete)).toBeNull();
   });
 
   it("refuses a history one commit longer than MAX_REVISIONS", async () => {
@@ -268,7 +292,7 @@ describe("readHistory", () => {
     const { commits, complete } = await readHistory(github, ref, 42, tip);
     expect(complete).toBe(false);
     expect(commits).toHaveLength(MAX_REVISIONS);
-    expect(boardHistoryProblem(commits, BOT, complete)).toContain("more than");
+    expect(boardHistoryProblem(commits, [BOT], complete)).toContain("more than");
   });
 
   it("stops at the first short page", async () => {
@@ -551,7 +575,7 @@ describe("readApprovedBoard", () => {
 
   it("reads the approved board and the tip's, which are the same before an amend", async () => {
     const client = branchClient(approvedBranch([]));
-    expect(await readApprovedBoard(client, ref, BOARD_ISSUE, BOT)).toMatchObject({
+    expect(await readApprovedBoard(client, ref, BOARD_ISSUE, [BOT])).toMatchObject({
       kind: "approved",
       tip: APPROVAL_SHA,
       approvedSha: APPROVED_SHA,
@@ -573,7 +597,7 @@ describe("readApprovedBoard", () => {
       files: { "board.json": text, "approval.json": APPROVAL_TEXT, "status.json": status },
     };
     expect(
-      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, BOT),
+      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, [BOT]),
     ).toMatchObject({
       kind: "approved",
       tip: AMEND_SHA,
@@ -606,7 +630,7 @@ describe("readApprovedBoard", () => {
       };
     });
     expect(
-      await readApprovedBoard(branchClient(approvedBranch(tip)), ref, BOARD_ISSUE, BOT),
+      await readApprovedBoard(branchClient(approvedBranch(tip)), ref, BOARD_ISSUE, [BOT]),
     ).toMatchObject({ kind: "approved", tip: SECOND_AMEND_SHA, board: amended(second).text });
   });
 
@@ -637,12 +661,9 @@ describe("readApprovedBoard", () => {
         parents: [APPROVAL_SHA],
         files: { "board.json": text, "approval.json": APPROVAL_TEXT, "status.json": status },
       };
-      const read = await readApprovedBoard(
-        branchClient(approvedBranch([tip])),
-        ref,
-        BOARD_ISSUE,
+      const read = await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, [
         BOT,
-      );
+      ]);
       expect(read).toMatchObject({
         kind: "problem",
         problem: expect.stringContaining("is not the approved board plus its amends"),
@@ -660,7 +681,7 @@ describe("readApprovedBoard", () => {
       },
     };
     expect(
-      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, BOT),
+      await readApprovedBoard(branchClient(approvedBranch([tip])), ref, BOARD_ISSUE, [BOT]),
     ).toEqual({
       kind: "problem",
       tip: AMEND_SHA,
@@ -674,7 +695,7 @@ describe("readBoardBranch", () => {
 
   it("returns the previous board's approval record when the branch holds one", async () => {
     const client = branchClient(approvedBranch([]));
-    expect(await readBoardBranch(client, ref, BOARD_ISSUE, BOT)).toEqual({
+    expect(await readBoardBranch(client, ref, BOARD_ISSUE, [BOT])).toEqual({
       tip: APPROVAL_SHA,
       problem: null,
       board: APPROVED_TEXT,
@@ -693,7 +714,7 @@ describe("readBoardBranch", () => {
     const unapproved = branchClient([
       { sha: APPROVED_SHA, parents: [], files: { "board.json": APPROVED_TEXT } },
     ]);
-    expect(await readBoardBranch(unapproved, ref, BOARD_ISSUE, BOT)).toMatchObject({
+    expect(await readBoardBranch(unapproved, ref, BOARD_ISSUE, [BOT])).toMatchObject({
       tip: APPROVED_SHA,
       approved: false,
       approval: null,
@@ -706,7 +727,7 @@ describe("readBoardBranch", () => {
       },
       { sha: APPROVED_SHA, parents: [], files: { "board.json": APPROVED_TEXT } },
     ]);
-    expect(await readBoardBranch(unreadable, ref, BOARD_ISSUE, BOT)).toMatchObject({
+    expect(await readBoardBranch(unreadable, ref, BOARD_ISSUE, [BOT])).toMatchObject({
       tip: APPROVAL_SHA,
       approved: true,
       approval: null,

@@ -813,7 +813,7 @@ async function readBranchNow(): Promise<Awaited<ReturnType<typeof readApprovedBo
   return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
     const ref = parseRepo(REPO);
     const { github, botLogin } = await connectApp(appCredentials(env), ref);
-    return await readApprovedBoard(github, ref, ISSUE, botLogin);
+    return await readApprovedBoard(github, ref, ISSUE, [botLogin]);
   });
 }
 
@@ -3281,7 +3281,7 @@ async function seedApprovedBoard(task: TaskStatus): Promise<string> {
       },
       message: `Approve #${ISSUE}`,
     });
-    const read = await readApprovedBoard(github, ref, ISSUE, botLogin);
+    const read = await readApprovedBoard(github, ref, ISSUE, [botLogin]);
     if (read.kind !== "approved") throw new Error(`Not an approved board: ${JSON.stringify(read)}`);
     const status: BuildStatus = {
       version: 1,
@@ -3465,6 +3465,48 @@ describe("the plan Workflow's filing", () => {
     expect(await again.step("advance")).toMatchObject({ kind: "ok", filings: [] });
     await again.waitForStatus("complete");
     expect(createdIssues()).toHaveLength(1);
+  }, 120_000);
+
+  it("advances a board a former App wrote, and posts its own status comment beside the former App's", async () => {
+    // The board, its status and its status comment are the former App's, `oxc-captain[bot]`,
+    // which the deployment names in `FACTORY_FORMER_APP_LOGINS`; then the deployment switches.
+    const github = fakeGitHub().seedRepository({ appSlug: "oxc-captain" });
+    const task = taskStatus({ attempt: 2, failures: MAX_RETRIES });
+    const approvedSha = await seedApprovedBoard(task);
+    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, ERROR);
+    const former = github.seedComment(ISSUE, {
+      body: `${statusMarker(ISSUE)}\nThe former App's status.`,
+      user: "oxc-captain[bot]",
+    });
+    github.seedRepository({ appSlug: "oxc-factory" });
+
+    const run = await open(advanceTrigger("switch-1"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "failed" }] },
+    });
+    await run.waitForStatus("complete");
+    const statuses = github
+      .issue(ISSUE)!
+      .comments.filter((comment) => comment.body.includes(statusMarker(ISSUE)));
+    expect(statuses.map((comment) => comment.user.login)).toEqual([
+      "oxc-captain[bot]",
+      "oxc-factory[bot]",
+    ]);
+    expect(statuses[0]!.body).toBe(former.body);
+  }, 120_000);
+
+  it("leaves a board another App wrote alone, which the deployment does not name", async () => {
+    const github = fakeGitHub().seedRepository({ appSlug: "other-app" });
+    await seedApprovedBoard(taskStatus({ attempt: 2, failures: MAX_RETRIES }));
+    github.seedRepository({ appSlug: "oxc-factory" });
+
+    const run = await open(advanceTrigger("switch-2"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "problem",
+      details: [expect.stringContaining("is not a commit the factory made")],
+    });
+    await run.waitForStatus("complete");
   }, 120_000);
 
   it("files nothing on an attempt it retries", async () => {

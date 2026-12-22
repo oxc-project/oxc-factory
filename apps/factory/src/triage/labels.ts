@@ -2,6 +2,7 @@
  * The triage state labels. An issue carries at most one; the factory sets it at the start
  * and end of every run, re-reading the issue first, so a maintainer can change it any time.
  */
+import type { OwnLogins } from "../app-logins.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { FACTORY_LABEL_PREFIX } from "../filing/labels.ts";
 import type { LabelSpec } from "../github.ts";
@@ -264,11 +265,18 @@ export interface FastPathIssue {
  * Whether triage's fast path may build an issue without waiting for a writer's `plan: approved`.
  * Never an issue the App wrote: those are the factory's own reports, filed for a person to
  * decide. Never one carrying a `factory:` label either, whatever case the repository spells it
- * in. `botLogin` is the deployment's App login (`connectApp()`); without it, any bot's issue is
- * refused, so a caller with no login at hand still never builds the factory's own.
+ * in. `own` is the deployment's own App logins (`connectApp()`: the current App's and any former
+ * App's), so an issue a former App filed is refused too; a lone login is the current App's alone.
+ * Without it, any bot's issue is refused, so a caller with no login at hand still never builds the
+ * factory's own.
  */
-export function fastPathAllowed(issue: FastPathIssue, botLogin?: string): boolean {
+export function fastPathAllowed(issue: FastPathIssue, own?: string | OwnLogins): boolean {
   const author = issue.user?.login.toLowerCase();
-  if (botLogin === undefined ? isBot(issue.user) : author === botLogin.toLowerCase()) return false;
+  const logins = typeof own === "string" ? [own] : own;
+  const ownIssue =
+    logins === undefined
+      ? isBot(issue.user)
+      : logins.some((login) => login.toLowerCase() === author);
+  if (ownIssue) return false;
   return !labelNames(issue.labels ?? []).some(isFactoryLabel);
 }

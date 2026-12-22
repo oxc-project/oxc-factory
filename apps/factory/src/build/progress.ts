@@ -275,20 +275,25 @@ export function buildsTasks(body: string, issue: number): string[] {
 /**
  * The App's builds comment among `comments` on `issue`: the oldest, so when two runs created one
  * at once, every writer settles on the same one (`upsertBuildsComment()` deletes the other).
+ * Only comments of `logins`, the first login's when it has one: the writer, which edits, passes
+ * the current App's alone, and the status links pass every own login (`OwnLogins`).
  */
 export function buildsComment(
   comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  botLogin: string,
+  logins: readonly string[],
   issue: number,
 ): { id: number; body: string } | null {
-  let found: { id: number; body: string } | null = null;
-  for (const comment of comments) {
-    if (comment.user?.login !== botLogin) continue;
-    const body = comment.body ?? "";
-    if (!body.startsWith(buildsMarker(issue))) continue;
-    if (found === null || comment.id < found.id) found = { id: comment.id, body };
+  for (const login of logins) {
+    let found: { id: number; body: string } | null = null;
+    for (const comment of comments) {
+      if (comment.user?.login !== login) continue;
+      const body = comment.body ?? "";
+      if (!body.startsWith(buildsMarker(issue))) continue;
+      if (found === null || comment.id < found.id) found = { id: comment.id, body };
+    }
+    if (found !== null) return found;
   }
-  return found;
+  return null;
 }
 
 /** The task's id in a progress comment's marker, or null when `body` holds none for `issue`. */
@@ -301,22 +306,27 @@ export function progressTask(body: string, issue: number): string | null {
 
 /**
  * Where each task's build progress shows among `comments` on `issue`, by task id: the App's
- * (`botLogin`) builds comment for each task its sections show (`buildsComment()`), else, for a
- * task built before it, the newest per-task progress comment.
+ * builds comment for each task its sections show (`buildsComment()`), else, for a task built
+ * before it, the newest per-task progress comment. Every own login counts (`own`), the current
+ * App's first: after a switch of Apps, a task the current App's builds comment shows links there,
+ * and one only a former App's shows links to that.
  */
 export function progressComments(
   comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  botLogin: string,
+  own: readonly string[],
   issue: number,
 ): Map<string, number> {
   const found = new Map<string, number>();
   for (const comment of comments) {
-    if (comment.user?.login !== botLogin) continue;
+    if (!own.some((login) => login === comment.user?.login)) continue;
     const task = progressTask(comment.body ?? "", issue);
     if (task !== null && comment.id > (found.get(task) ?? -1)) found.set(task, comment.id);
   }
-  const builds = buildsComment(comments, botLogin, issue);
-  if (builds) for (const task of buildsTasks(builds.body, issue)) found.set(task, builds.id);
+  // The last login first, so the current App's builds comment wins a task both show.
+  for (const login of [...own].reverse()) {
+    const builds = buildsComment(comments, [login], issue);
+    if (builds) for (const task of buildsTasks(builds.body, issue)) found.set(task, builds.id);
+  }
   return found;
 }
 

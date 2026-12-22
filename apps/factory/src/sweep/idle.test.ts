@@ -37,7 +37,7 @@ describe("a pull request's last activity by a person", () => {
           { login: "other-person", at: NOW - HOUR },
           { login: "maintainer", at: NOW - 2 * HOUR },
         ],
-        BOT,
+        [BOT],
       ),
     ).toBe(NOW - HOUR);
   });
@@ -49,14 +49,14 @@ describe("a pull request's last activity by a person", () => {
           { login: "maintainer", at: NOW - 30 * HOUR },
           { login: BOT, at: NOW - HOUR },
         ],
-        BOT,
+        [BOT],
       ),
     ).toBe(NOW - 30 * HOUR);
   });
 
   it("is null when no person has touched it", () => {
-    expect(lastHumanActivity([{ login: BOT, at: NOW - HOUR }], BOT)).toBeNull();
-    expect(lastHumanActivity([], BOT)).toBeNull();
+    expect(lastHumanActivity([{ login: BOT, at: NOW - HOUR }], [BOT])).toBeNull();
+    expect(lastHumanActivity([], [BOT])).toBeNull();
   });
 });
 

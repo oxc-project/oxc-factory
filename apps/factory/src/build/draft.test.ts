@@ -46,7 +46,7 @@ describe("draftComments", () => {
         { id: 3, user: { login: "app[bot]" }, body: body("t02") },
         { id: 4, user: { login: "app[bot]" }, body: `${draftMarker(44, "t04")}` },
       ],
-      "app[bot]",
+      ["app[bot]"],
       43,
     );
     expect([...found]).toEqual([["t02", 3]]);

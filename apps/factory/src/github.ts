@@ -3,6 +3,7 @@
  * installation. Commits go through `src/changes.ts`.
  */
 import { App, Octokit as OctokitCore } from "octokit";
+import { formerAppLogins, ownLogins, type OwnLogins } from "./app-logins.ts";
 import { SANDBOX_BRANCH, SANDBOX_WORKFLOW_PATH } from "./runner/template.ts";
 import type { FileMode } from "./tools.ts";
 
@@ -28,11 +29,20 @@ export interface AppCredentials {
   appId: string;
   /** PKCS#8 PEM ("-----BEGIN PRIVATE KEY-----"); WebCrypto cannot read GitHub's PKCS#1 keys. */
   privateKey: string;
+  /**
+   * The logins of the Apps the factory acted as before this one (`FACTORY_FORMER_APP_LOGINS`),
+   * whose objects still count as the factory's own (`ownLogins()`). None when absent.
+   */
+  formerLogins?: readonly string[];
 }
 
 /** The App's credentials, from the Worker secrets. Read them inside the step that uses them. */
 export function appCredentials(env: Env): AppCredentials {
-  return { appId: env.FACTORY_APP_ID, privateKey: env.FACTORY_APP_PRIVATE_KEY };
+  return {
+    appId: env.FACTORY_APP_ID,
+    privateKey: env.FACTORY_APP_PRIVATE_KEY,
+    formerLogins: formerAppLogins(env.FACTORY_FORMER_APP_LOGINS),
+  };
 }
 
 // A type alias (not an interface) so it satisfies Octokit's index-signature parameter types.
@@ -50,8 +60,9 @@ export function parseRepo(fullName: string): RepoRef {
 }
 
 /**
- * Octokit authenticated as the App's installation on `ref`, and the login the App writes as
- * (`<slug>[bot]`), for telling the factory's own comments and commits from people's.
+ * Octokit authenticated as the App's installation on `ref`, the login the App writes as
+ * (`<slug>[bot]`), and every login whose objects are the factory's own (`ownLogins`: that login,
+ * then `creds.formerLogins`), for telling the factory's own comments and commits from people's.
  *
  * The installation token is minted here, in the caller's request, never through
  * `app.getInstallationOctokit()`: `@octokit/auth-app` shares one in-flight token request per
@@ -61,19 +72,27 @@ export function parseRepo(fullName: string): RepoRef {
  * call mints its own token, as each call's new `App` did before. It lasts an hour and is not
  * refreshed, so a client serves the step or the request that connected, not a longer one.
  */
-export async function connectApp(
-  creds: AppCredentials,
-  ref: RepoRef,
-): Promise<{ github: Octokit; botLogin: string }> {
+export async function connectApp(creds: AppCredentials, ref: RepoRef): Promise<AppConnection> {
   const app = new App({ appId: creds.appId, privateKey: creds.privateKey, Octokit });
   const { data: installation } = await app.octokit.rest.apps.getRepoInstallation(ref);
   const { data: token } = await app.octokit.rest.apps.createInstallationAccessToken({
     installation_id: installation.id,
   });
+  const botLogin = `${installation.app_slug}[bot]`;
   return {
     github: new Octokit({ auth: token.token }),
-    botLogin: `${installation.app_slug}[bot]`,
+    botLogin,
+    ownLogins: ownLogins(botLogin, creds.formerLogins),
   };
+}
+
+/** What `connectApp()` answers. */
+export interface AppConnection {
+  github: Octokit;
+  /** The current App's login, the one its writes carry: the only author whose comments it edits. */
+  botLogin: string;
+  /** Every login whose objects are the factory's own, `botLogin` first (`OwnLogins`). */
+  ownLogins: OwnLogins;
 }
 
 export interface ReadToken {

@@ -12,6 +12,7 @@
  * Pure: the sweep reads the pull request's activity and the policy, and passes them in, so this
  * module is unit-tested beside it.
  */
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { bumpKindOf } from "../review/bump.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
@@ -38,16 +39,17 @@ export interface PullActivity {
 /**
  * When a person last pushed to, reviewed or commented on the pull request, in epoch milliseconds;
  * null when no person has. The App's own writes never count: the factory's review comments on
- * every head, so counting them would leave no pull request idle. A login the factory could not
- * read counts as no person's, so an unreadable one files nothing on its own.
+ * every head, so counting them would leave no pull request idle. A former App's writes (`own`)
+ * are the factory's too. A login the factory could not read counts as no person's, so an
+ * unreadable one files nothing on its own.
  */
 export function lastHumanActivity(
   activity: readonly PullActivity[],
-  botLogin: string,
+  own: OwnLogins,
 ): number | null {
   let last: number | null = null;
   for (const one of activity) {
-    if (one.login === botLogin) continue;
+    if (isOwnLogin(own, one.login)) continue;
     if (last === null || one.at > last) last = one.at;
   }
   return last;

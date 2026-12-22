@@ -3,6 +3,7 @@
  * task's entry on its approved plan board for the merge rule. Called from inside workflow steps,
  * with an Octokit the step connected itself.
  */
+import type { OwnLogins } from "../app-logins.ts";
 import type { Octokit, RepoRef } from "../github.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
@@ -37,12 +38,12 @@ export async function readPlannedTask(
   repo: string,
   planned: { issue: number; task: string; pr: number },
   policy: ParsedPolicy,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<PlannedTask> {
   if (!policy.ok) {
     return { ok: false, reason: `the ${POLICY_PATH} it would be merged under is invalid` };
   }
-  const read = await readApprovedBoard(github, ref, planned.issue, botLogin);
+  const read = await readApprovedBoard(github, ref, planned.issue, own);
   if (read.kind === "missing" || read.kind === "unapproved") {
     return { ok: false, reason: `issue #${planned.issue} has no approved plan board` };
   }
@@ -80,9 +81,9 @@ export async function readReviewTask(
   github: Octokit,
   ref: RepoRef,
   planned: { issue: number; task: string },
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<ReviewTask | null> {
-  const read = await readApprovedBoard(github, ref, planned.issue, botLogin);
+  const read = await readApprovedBoard(github, ref, planned.issue, own);
   if (read.kind !== "approved") return null;
   return reviewTaskOf(read.board, planned.task);
 }

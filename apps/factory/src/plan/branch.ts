@@ -6,6 +6,7 @@
  * no pull request can merge it.
  */
 import { branchTip, isAppCommit, moveBranch, type ListedCommit } from "../changes.ts";
+import type { OwnLogins } from "../app-logins.ts";
 import { decodeBase64Utf8, type Octokit, type RepoRef } from "../github.ts";
 import type { RepoPolicy } from "../policy.ts";
 import {
@@ -35,18 +36,20 @@ const HISTORY_PAGE = 100;
 
 /**
  * Why the board branch's history, as GitHub lists it from the tip (`commits`, newest first), is
- * not the App's own board history, or null if it is: every commit is the App's (`isAppCommit`),
+ * not the App's own board history, or null if it is: every commit is the App's (`isAppCommit`, for
+ * any of `own`: a board a former App wrote, and the current App wrote on since, is still one),
  * each has the next one as its only parent, and the oldest has none. A history that may be
  * longer than the list (`complete` false) is refused.
  */
 export function boardHistoryProblem(
   commits: readonly ListedCommit[],
-  botLogin: string,
+  own: OwnLogins,
   complete: boolean,
 ): string | null {
   if (commits.length === 0) return "the branch lists no commits";
   for (const [index, commit] of commits.entries()) {
-    if (!isAppCommit(commit, botLogin)) return `${commit.sha} is not a commit the factory made`;
+    if (!own.some((login) => isAppCommit(commit, login)))
+      return `${commit.sha} is not a commit the factory made`;
     const parents = (commit.parents ?? []).map((parent) => parent.sha);
     const next = commits[index + 1];
     if (next) {
@@ -133,9 +136,9 @@ export async function readBoardBranch(
   github: Octokit,
   ref: RepoRef,
   issue: number,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<BoardBranch> {
-  const read = await readCheckedBranch(github, ref, issue, botLogin);
+  const read = await readCheckedBranch(github, ref, issue, own);
   if (read.tip === null || read.problem !== null) return read;
   const { tip, files } = read;
   const approvalBlob = files.get(APPROVAL_FILE);
@@ -154,7 +157,7 @@ async function readCheckedBranch(
   github: Octokit,
   ref: RepoRef,
   issue: number,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<
   | { tip: null }
   | { tip: string; problem: string }
@@ -163,7 +166,7 @@ async function readCheckedBranch(
   const tip = await branchTip(github, ref, planBranch(issue));
   if (tip === null) return { tip: null };
   const { commits, complete } = await readHistory(github, ref, issue, tip);
-  const problem = boardHistoryProblem(commits, botLogin, complete);
+  const problem = boardHistoryProblem(commits, own, complete);
   if (problem) return { tip, problem };
   return {
     tip,
@@ -262,9 +265,9 @@ export async function readApprovedBoard(
   github: Octokit,
   ref: RepoRef,
   issue: number,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<ApprovedBranchRead> {
-  const read = await readCheckedBranch(github, ref, issue, botLogin);
+  const read = await readCheckedBranch(github, ref, issue, own);
   if (read.tip === null) return { kind: "missing" };
   const { tip } = read;
   if (read.problem !== null) return { kind: "problem", tip, problem: read.problem };

@@ -538,7 +538,7 @@ async function seedApprovedBumpBoard(
     },
     message: `Approve #${issue}`,
   });
-  const read = await readApprovedBoard(github, ref, issue, botLogin);
+  const read = await readApprovedBoard(github, ref, issue, [botLogin]);
   if (read.kind !== "approved") {
     throw new Error(`The seeded bump board is not approved: ${JSON.stringify(read)}`);
   }
