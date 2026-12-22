@@ -40,7 +40,7 @@ export interface TurnMetrics {
   /** Tool calls that threw. A tool's own failure it returns as output (a command's exit code, a
    * fetch's HTTP status) is not one. */
   toolCallsThrown: number;
-  /** The skills this turn loaded with `load_skill`, by name, oldest first. */
+  /** The skills this turn loaded with `activate_skill`, by name, oldest first. */
   skillsLoaded: string[];
 }
 
@@ -98,7 +98,7 @@ export function addToolCall(metrics: TurnMetrics, succeeded: boolean): void {
   if (!succeeded) metrics.toolCallsThrown += 1;
 }
 
-/** Adds a skill the turn loaded with `load_skill`, for `skillsLoaded`. */
+/** Adds a skill the turn loaded with `activate_skill`, for `skillsLoaded`. */
 export function addSkillLoad(metrics: TurnMetrics, name: string): void {
   if (!metrics.skillsLoaded.includes(name)) metrics.skillsLoaded.push(name);
 }

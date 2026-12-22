@@ -26,7 +26,7 @@ import type { Authority } from "../run-queue-decision.ts";
 import { type Disposition, QueuedSandboxAgent } from "../run-queue.ts";
 import type { CommandResult } from "../sandbox-agent.ts";
 import { withGuides } from "../guides.ts";
-import { LOAD_SKILL_TOOL } from "../skills.ts";
+import { ACTIVATE_SKILL } from "../skills.ts";
 import { WORKSPACE, truncateTail } from "../tools.ts";
 import { mayAskCaptain } from "./command.ts";
 import { CAPTAIN_STEP_BUDGET, MAX_NOT_TAKEN } from "./limits.ts";
@@ -271,11 +271,11 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     return {
       ...base,
       maxSteps: CAPTAIN_STEP_BUDGET,
-      // `load_skill` is active on every turn, before a sandbox exists: the index the answer
-      // prompt lists is what a turn loads from, and the load answers from the agent's own store.
+      // `activate_skill` is active before a sandbox exists, since its skills come from the agent's
+      // own store. Think offers it only when the run has a skill to load.
       activeTools: [
         ...READ_TOOL_NAMES,
-        LOAD_SKILL_TOOL.name,
+        ACTIVATE_SKILL,
         ...(this.sandbox.running ? SANDBOX_TOOLS : []),
       ],
     };

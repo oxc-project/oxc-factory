@@ -267,9 +267,9 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         at: prepared.baseSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
 
     const report = await step.prompt("rebase", {
@@ -280,7 +280,6 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         baseSha: prepared.baseSha,
         state: pr.state,
         skill: skills.core,
-        index: skills.index,
         pr: { number: pr.number, author: pr.author, title: pr.title, body: pr.body },
       }),
       output: rebaseSchema,

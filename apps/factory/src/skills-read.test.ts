@@ -170,11 +170,8 @@ describe("readSkills", () => {
       text: skillText("build", "This repository's build skill."),
       source: "repo",
     });
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint", "notes"]);
-    for (const entry of read.index) expect(entry.source).toBe("repo");
-    expect(Object.keys(read.skills).sort()).toEqual(["lint", "notes"]);
-    expect(read.skills.lint?.body).toBe("# lint\n\nDo lint.");
-    expect(read.leftOut).toEqual([]);
+    expect(read.names).toEqual(["lint", "notes"]);
+    for (const file of read.skills) expect(file.source).toBe("repo");
 
     // One read of the core, the walk to `.agents/skills`, one recursive listing, and a blob per
     // extra the folder rule gives `build`: the core path's own blob, and `review/deep`, never.
@@ -188,7 +185,7 @@ describe("readSkills", () => {
     ]);
   });
 
-  it("logs the index with its names, sizes, sources and hashes, never a body", async () => {
+  it("logs the names, never a body", async () => {
     const { github } = stubGithub({
       extras: {
         "build/lint/SKILL.md": skillText("lint"),
@@ -196,7 +193,7 @@ describe("readSkills", () => {
       },
     });
 
-    const read = await readOver(github);
+    await readOver(github);
 
     const indexed = events("skills-indexed", logs.info);
     expect(indexed).toHaveLength(1);
@@ -205,10 +202,7 @@ describe("readSkills", () => {
       agent: "build",
       set: "build",
       names: ["lint", "notes"],
-      sources: ["repo", "repo"],
     });
-    expect(indexed[0]?.sizes).toEqual(read.index.map((entry) => entry.characters));
-    expect(indexed[0]?.hashes).toEqual(read.index.map((entry) => entry.hash));
     expect(JSON.stringify(indexed[0])).not.toContain("# lint");
     expect(logs.warn).toEqual([]);
   });
@@ -218,9 +212,8 @@ describe("readSkills", () => {
 
     const read = await readOver(github, { factory: BUNDLE });
 
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint", "notes"]);
-    for (const entry of read.index) expect(entry.source).toBe("factory");
-    expect(read.skills.build).toBeUndefined();
+    expect(read.names).toEqual(["lint", "notes"]);
+    for (const file of read.skills) expect(file.source).toBe("factory");
   });
 
   it("drops a skill with invalid front matter, with its reason, and logs it at warn", async () => {
@@ -228,22 +221,14 @@ describe("readSkills", () => {
 
     const read = await readOver(github);
 
-    expect(read.index).toEqual([]);
-    expect(read.leftOut).toEqual([
-      {
-        path: ".agents/skills/build/broken/SKILL.md",
-        name: "broken",
-        source: "repo",
-        reason: "bad front matter",
-      },
-    ]);
+    expect(read.names).toEqual([]);
     expect(events("extra-skill-invalid", logs.warn)).toEqual([
       {
         event: "extra-skill-invalid",
         runId: RUN_ID,
         agent: "build",
         path: ".agents/skills/build/broken/SKILL.md",
-        reason: "bad front matter",
+        reason: expect.any(String),
       },
     ]);
   });
@@ -253,9 +238,8 @@ describe("readSkills", () => {
 
     const read = await readOver(github);
 
-    expect(read.index).toEqual([]);
-    expect(read.skills).toEqual({});
-    expect(read.leftOut).toEqual([]);
+    expect(read.names).toEqual([]);
+    expect(read.skills).toEqual([]);
     expect(reads).toEqual([`content ${CORE}`, `tree ${SHA}`]);
   });
 
@@ -266,20 +250,15 @@ describe("readSkills", () => {
 
     const read = await readOver(github, { factory: BUNDLE });
 
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint", "notes"]);
-    const lint = read.index.find((entry) => entry.name === "lint");
-    expect(lint?.source).toBe("factory");
-    expect(read.skills.lint?.body).toBe("# lint\n\nDo lint.");
-    expect(read.leftOut).toEqual([
+    expect(read.names).toEqual(["lint", "notes"]);
+    expect(read.skills.map((file) => file.source)).toEqual(["factory", "factory"]);
+    expect(events("extra-skill-invalid", logs.warn)).toMatchObject([
       {
+        runId: RUN_ID,
+        agent: "build",
         path: ".agents/skills/shared/lint/SKILL.md",
-        name: "lint",
-        source: "repo",
         reason: "name clash",
       },
-    ]);
-    expect(events("extra-skill-invalid", logs.warn)).toMatchObject([
-      { runId: RUN_ID, agent: "build", reason: "name clash" },
     ]);
   });
 
@@ -293,14 +272,9 @@ describe("readSkills", () => {
 
     const read = await readOver(github);
 
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint"]);
-    expect(read.leftOut).toEqual([
-      {
-        path: ".agents/skills/build/big/SKILL.md",
-        name: "big",
-        source: "repo",
-        reason: "over the 32 KB body limit",
-      },
+    expect(read.names).toEqual(["lint"]);
+    expect(events("extra-skill-invalid", logs.warn)).toMatchObject([
+      { path: ".agents/skills/build/big/SKILL.md", reason: "over the 32 KB limit" },
     ]);
     expect(reads).not.toContain("blob blob-build/big/SKILL.md");
   });
@@ -314,9 +288,8 @@ describe("readSkills", () => {
     const read = await readOver(github, { factory: BUNDLE });
 
     expect(read.core.kind).toBe("file");
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint", "notes"]);
-    for (const entry of read.index) expect(entry.source).toBe("factory");
-    expect(read.leftOut).toEqual([]);
+    expect(read.names).toEqual(["lint", "notes"]);
+    for (const file of read.skills) expect(file.source).toBe("factory");
     expect(events("extra-skill-invalid", logs.warn)).toEqual([
       {
         event: "extra-skill-invalid",
@@ -494,8 +467,7 @@ describe("readSkills over oxc's own layout", () => {
     for (const agent of ["build", "review", "triage"] as const) {
       const { github, reads } = stubGithub({ extras: OXC });
       const read = await readOver(github, { ...CONFIG, agent, corePath: paths[agent] });
-      expect(read.index.map((entry) => entry.name)).toEqual(OFFERED);
-      expect(read.leftOut).toEqual([]);
+      expect(read.names).toEqual(OFFERED);
       expect(reads.filter((one) => one.startsWith("blob ")).sort()).toEqual(
         OFFERED.map((name) => `blob blob-${name}/SKILL.md`),
       );
@@ -505,10 +477,10 @@ describe("readSkills over oxc's own layout", () => {
 
   it("knows which skills have files of their own", async () => {
     const read = await readOver(stubGithub({ extras: OXC }).github, CONFIG);
-    const folders = Object.values(read.skills).flatMap((skill) => skill.folder ?? []);
-    expect(folders.sort()).toEqual([
-      ".agents/skills/migrate-oxlint",
-      ".agents/skills/oxc-playground-url",
+    const paths = read.skills.filter((file) => file.hasFiles).map((file) => file.path);
+    expect(paths).toEqual([
+      ".agents/skills/migrate-oxlint/SKILL.md",
+      ".agents/skills/oxc-playground-url/SKILL.md",
     ]);
   });
 });
@@ -537,7 +509,7 @@ describe("readSkills with a core skill in a folder of its own", () => {
       text: skillText("factory-triage", "The factory's own triage."),
       source: "repo",
     });
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint"]);
+    expect(read.names).toEqual(["lint"]);
   });
 
   it("does not fall back to the default skill when the named folder has no SKILL.md", async () => {

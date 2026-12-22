@@ -130,7 +130,7 @@ function coreDefaultLine(fields: Record<string, unknown>): string | null {
   return path ? `core skill: the factory's default stands in for ${path}` : null;
 }
 
-/** The `turn-end` event's `skillsLoaded`: the skills its turn loaded with `load_skill`. */
+/** The `turn-end` event's `skillsLoaded`: the skills its turn loaded with `activate_skill`. */
 function turnSkillsLine(fields: Record<string, unknown>): string | null {
   const names = items(fields.skillsLoaded)
     .map((value) => asString(value))

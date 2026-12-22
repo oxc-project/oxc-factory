@@ -25,7 +25,7 @@ import { captainRunId } from "../../captain/webhook.ts";
 import { triageRunId } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
-import { fakeModel } from "../fakes/model.ts";
+import { fakeModel, systemText } from "../fakes/model.ts";
 import { reset, setupFakes, teardownFakes, trackRun, type RunHandle } from "../fakes/runs.ts";
 import { terminateRun, waitForRunStatus } from "../queues/support.ts";
 import { post } from "../webhook/delivery.ts";
@@ -270,7 +270,7 @@ describe("the captain Workflow", () => {
     expect(record[0]).toMatchObject({ comment, author: "maintainer", findings: FINDINGS });
   });
 
-  it("lists an extra skill and answers load_skill on a turn with no sandbox", async () => {
+  it("lists an extra skill and answers activate_skill on a turn with no sandbox", async () => {
     // A commit on top of the head that adds a skill the captain may load.
     const withSkill = await fakeGitHub().seedCommit({
       message: "Add a skill the captain may load",
@@ -290,7 +290,7 @@ describe("the captain Workflow", () => {
       {
         when: question,
         times: 1,
-        toolCalls: [{ name: "load_skill", args: { name: "triage-history" } }],
+        toolCalls: [{ name: "activate_skill", args: { name: "triage-history" } }],
       },
       { when: question, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
     ]);
@@ -303,18 +303,15 @@ describe("the captain Workflow", () => {
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // The step read the core skill and the index of the extras, through the API.
-    const read = (await run.step("read-skills")) as { core: string; index: { name: string }[] };
+    const read = (await run.step("read-skills")) as { core: string };
     expect(read.core).toContain("Answer it.");
-    expect(read.index.map((entry) => entry.name)).toEqual(["triage-history"]);
 
     // The turn's prompt lists the extra below its skill, and never its path.
-    const asked = fakeModel().requests[0]?.lastUserText ?? "";
-    expect(asked).toContain(
-      "<skills>\n- triage-history: Find the commit that broke a command.\n</skills>",
-    );
-    expect(asked).not.toContain(".agents/skills/captain/triage-history");
+    const system = systemText(fakeModel().requests[0]);
+    expect(system).toContain("- triage-history: Find the commit that broke a command.");
+    expect(system).not.toContain(".agents/skills/captain/triage-history");
 
-    // The load answered with the skill's text, and no sandbox ever started: `load_skill` is
+    // The load answered with the skill's text, and no sandbox ever started: `activate_skill` is
     // active on the turn that has none.
     const toolResults = JSON.stringify(
       (fakeModel().requests[1]?.body.messages ?? []).filter((message) => message.role === "tool"),

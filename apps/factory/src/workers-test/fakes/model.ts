@@ -101,6 +101,14 @@ export function lastUserText(body: ModelRequestBody): string {
   return "";
 }
 
+/** The system text of `request`, which carries the catalog of the turn's skills. */
+export function systemText(request: ModelRequest | undefined): string {
+  return (request?.body.messages ?? [])
+    .filter((message) => message.role === "system")
+    .map((message) => messageText(message.content))
+    .join("\n");
+}
+
 /** One tool call of a streamed delta, in the OpenAI wire format. */
 interface DeltaToolCall {
   index: number;

@@ -563,7 +563,7 @@ describe("runChangeCase on a case's skills", () => {
       expected: { kind: "change", verdict: "approve", loads: ["workers-test"] },
     };
     const { model, requests } = recording([
-      callStep("load_skill", { name: "workers-test" }),
+      callStep("activate_skill", { name: "workers-test" }),
       buildReportStep(BUILD_REPORT),
       reviewStep(REVIEW),
     ]);
@@ -574,10 +574,7 @@ describe("runChangeCase on a case's skills", () => {
       reason: "",
     });
     expect(score.passed).toBe(true);
-    const prompt = requests[0]?.messages[0];
-    const text = prompt?.role === "user" ? prompt.text : "";
-    expect(text).toContain("<skills>");
-    expect(text).toContain(`- workers-test: ${CASE_SKILL.description}`);
+    expect(requests[0]?.system).toContain(`- workers-test: ${CASE_SKILL.description}`);
     const loaded = requests[1]?.messages.at(-1);
     expect(loaded?.role === "tool" ? loaded.result : "").toContain(CASE_SKILL.body);
   });
@@ -591,7 +588,7 @@ describe("runChangeCase on a case's skills", () => {
     const score = await runChangeCase(entry, {
       ...CHANGE_RUN,
       client: scripted([
-        callStep("load_skill", { name: "workers-test" }),
+        callStep("activate_skill", { name: "workers-test" }),
         buildReportStep(BUILD_REPORT),
         reviewStep(REVIEW),
       ]),

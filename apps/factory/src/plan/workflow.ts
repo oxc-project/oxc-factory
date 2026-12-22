@@ -51,7 +51,6 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
-import type { SkillIndexEntry } from "../skills.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
   advanceMainRead,
@@ -387,8 +386,6 @@ interface AmendSetup {
   root: string[];
   /** The plan skill's text, which the prompt carries. */
   skill: string;
-  /** The skills the planner may load with `load_skill`. */
-  index: readonly SkillIndexEntry[];
   /** The direction the board was planned for, as the planner sees it. */
   direction: Direction;
 }
@@ -898,8 +895,6 @@ interface CarryInput {
   direction: Direction;
   headSha: string;
   skill: string;
-  /** The extras `load_skill` answers from, as the carry prompt's `<skills>` block lists them. */
-  index: readonly SkillIndexEntry[];
   /** The previous board as the run read it: the board the feedback was written on. */
   previous: Board;
   /** That board as the branch holds it, as JSON text, which the prompt shows. */
@@ -1432,7 +1427,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
 
     // The agent's skills at the commit it already trusts: the core skill, pasted whole into the
-    // prompts, and the index of the extras `load_skill` answers from. The bodies go into the
+    // prompts whole, and the extras it may activate. Those go into the
     // agent's own store inside this step, so no later step carries them and the log keeps only the
     // core skill's size. `reset-conversation` runs before this, so nothing clears the store between
     // the read and the turns.
@@ -1447,9 +1442,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         at: headSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
 
     // A re-plan that only task feedback asks for carries the board: the planner returns just the
@@ -1473,7 +1468,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         direction,
         headSha,
         skill: skills.core,
-        index: skills.index,
         previous,
         previousBoard,
         boardTip: loaded.boardTip,
@@ -1494,7 +1488,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction,
       headSha,
       skill: skills.core,
-      index: skills.index,
       previousBoard,
       previous: history,
       approval,
@@ -1518,7 +1511,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo,
         headSha,
         skill: skills.core,
-        index: skills.index,
         direction,
         previousBoard,
         approval,
@@ -1620,7 +1612,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo: this.#repository,
         headSha: input.headSha,
         skill: input.skill,
-        index: input.index,
         direction: input.direction,
         previousBoard: input.previousBoard,
       }),
@@ -1826,8 +1817,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       direction: Direction;
       headSha: string;
       skill: string;
-      /** The extras `load_skill` answers from, as the questions prompt's `<skills>` block lists. */
-      index: readonly SkillIndexEntry[];
       previousBoard: string | null;
       /** The previous board, its writers' comments and its approval, when the run read one. */
       previous: PreviousQuestions | null;
@@ -1846,7 +1835,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo,
         headSha: input.headSha,
         skill: input.skill,
-        index: input.index,
         direction: input.direction,
         previousBoard: input.previousBoard,
         approval: input.approval,
@@ -3645,9 +3633,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         at: headSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
     // The direction the board was planned for, as the planner sees it: the issue and its writers'
     // comments, read live.
@@ -3662,7 +3650,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       policyProblem: !policy.ok,
       root,
       skill: skills.core,
-      index: skills.index,
       direction,
     };
   }
@@ -3697,7 +3684,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repo: this.#repository,
         headSha: setup.headSha,
         skill: setup.skill,
-        index: setup.index,
         direction: setup.direction,
         board: pending.boardText,
         command: pending.command,

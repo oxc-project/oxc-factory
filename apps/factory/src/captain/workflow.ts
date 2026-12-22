@@ -485,7 +485,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
 
     // The captain's skills at the commit its reads are at, through the API: its core skill, which
     // the factory's default stands in for when the repository has none, and the index of the
-    // extras `load_skill` answers from. The bodies go into the agent's own store inside this step,
+    // extras `activate_skill` answers from. The bodies go into the agent's own store inside this step,
     // so no later step carries them and the log keeps only names and sizes.
     //
     // No `prepare()` has run yet, so nothing has told the agent which run this is: the store is
@@ -502,7 +502,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         "captain",
         SKILL_PATH,
       );
-      // The set is the agent's snapshot name, never the core skill's path: `load_skill` falls
+      // The set is the agent's snapshot name, never the core skill's path: `activate_skill` falls
       // back to `sets[snapshotName]` on a turn that named no set.
       await this.agent.storeSkills(runId, "captain", read.skills);
       await storeGuidesAt(this.agent, github, this.#repo, config.headSha, runId);
@@ -512,9 +512,9 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         at: config.headSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
 
     // Everything else is data: the thread, what it links, and the factory's own record.
@@ -564,7 +564,6 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         linked: context.linked,
         record: context.record,
         skill: skills.core,
-        index: skills.index,
         steps: CAPTAIN_STEP_BUDGET,
       }),
     );

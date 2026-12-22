@@ -79,7 +79,7 @@ export function gatewayCredentials(
 
 /**
  * The tools a call may be offered, by name, with the agent's descriptions and schemas: the three
- * workspace tools and `load_skill`, which the harness answers from the case's skills. They have
+ * workspace tools and `activate_skill`, which the harness answers from the case's skills. They have
  * no `execute`: the harness runs each call in the clone, so the model's step ends with the call
  * rather than with a tool the client ran.
  */

@@ -11,7 +11,7 @@ Read [AGENTS.md](../AGENTS.md) first. Its Rules sections are the source of truth
 A skill tells an agent what to do on one repository. Each agent has one **core skill**, and it may also load **extra skills**:
 
 - The **core skill** is pasted whole into the agent's prompt. Its path is the one the agent's `prompt.ts` names `SKILL_PATH`: `.agents/skills/<agent>/SKILL.md`, and `.agents/skills/captain/answer/SKILL.md` for the captain. For example, the review agent's core skill is `.agents/skills/review/SKILL.md`.
-- An **extra skill** stays out of the prompt. The prompt lists its name and description in a `<skills>` block, and the agent calls `load_skill` for it when it fits the work. Three places hold extras:
+- An **extra skill** stays out of the prompt. Think lists its name and description at the end of the system prompt, and the agent calls Think's `activate_skill` for it when it fits the work. Three places hold extras:
   - `.agents/skills/<name>/SKILL.md` reaches every agent. This is the flat layout that common agent tools share, so the skills a repository already has work as they are;
   - `.agents/skills/<agent>/<name>/SKILL.md` reaches that agent only;
   - `.agents/skills/shared/<name>/SKILL.md` reaches every agent.
@@ -31,22 +31,17 @@ description: Write a Workers-runtime test in apps/factory/src/workers-test/. Use
 Read `AGENTS.md` first. ...
 ```
 
-The `name` must be the folder the skill sits in, and the `description` must be one line: it is what the index shows. The factory refuses a file with no front matter, no `name` or `description`, no body, or a `name` that does not match its folder. It reads only those two fields and leaves other front matter keys alone. A core skill is pasted whole into the prompt, front matter included, so only extras go through those checks. See the skills in this repository's [`.agents/skills/`](../.agents/skills/) for real examples.
+Think's parser (`parseSkill()` in `agents/skills`) reads the file, so any YAML the format allows works. It refuses a file with no front matter or no `description`. A file with no `name` gets its folder's, and a `name` that is not the folder's still loads. A skill with `disable-model-invocation: true` is not offered to an agent. A core skill is pasted whole into the prompt, front matter included, so only extras go through those checks. See the skills in this repository's [`.agents/skills/`](../.agents/skills/) for real examples.
 
 ### A skill with files beside it
 
-A skill's folder may hold scripts or reference files that its body names, as `scripts/decode.mjs`. `load_skill` gives the body alone, and then says which folder the other files are in. The agent uses the copy in its workspace. On a pull request that copy may be the pull request's own, so the agent runs or reads it as data, never as its instructions.
+A skill's folder may hold scripts or reference files that its body names, as `scripts/decode.mjs`. `activate_skill` gives the body, and says which folder the other files are in. The agent uses the copy in its workspace. On a pull request that copy may be the pull request's own, so the agent runs or reads it as data, never as its instructions.
 
 ### The limits
 
-An extra skill, and the index that lists it, are held to these limits:
+An agent is offered at most 30 extras, the factory's and the repository's together. One extra's file is at most 32 KB, and all of them together at most 256 KB, since one storage entry holds them. A file past a limit is left out, with the limit as its reason in the log, and the run goes on. The list cuts a description at 1,024 characters, the format's own limit.
 
-- at most 30 extras in one index, the factory's and the repository's together;
-- one extra's body at most 32 KB;
-- all the extras' bodies together at most 256 KB;
-- a description of at most 300 characters: the index cuts a longer one with an ellipsis.
-
-A file past one of the first three is left out of the index, with the limit as its reason, and the run goes on. One turn loads at most 8 skills: a ninth load gets a short note from `load_skill`, as a name that is not in the index does, and never an error, so a turn is never ended by a skill.
+There is no limit on how many skills a turn loads, but a second load of the same skill in a turn gets a short note instead of its text.
 
 ### Where a skill is read from
 
@@ -140,7 +135,7 @@ Paths below are under `apps/factory/` unless they start with `apps/website/`, `d
    - For a run with no queue, extend `SandboxAgent` (`src/sandbox-agent.ts`) directly, and start the Workflow with `this.runWorkflow(...)`.
    - Override `getSystemPrompt()` to return the prompt from `prompt.ts`.
 2. `workflow.ts`: the run, a `ThinkWorkflow<Agent, Trigger>` from `@cloudflare/think/workflows`. Start with a reset-conversation step, then prepare (`prepareSandbox()` in `src/steps.ts`), read-skills (`readSkillsAt()`: the core skill and the index of the extras; `storeGuidesAt()`: the `AGENTS.md` files, at the same commit), the agent's turn (`step.prompt`), the checks and writes, and cleanup.
-3. `prompt.ts`: `SYSTEM_PROMPT`, `SKILL_PATH` and the functions that build each step's prompt, the `<skills>` index included. The system prompt states `LOAD_SKILL_RULES` and `GUIDE_RULES`.
+3. `prompt.ts`: `SYSTEM_PROMPT`, `SKILL_PATH` and the functions that build each step's prompt. The system prompt states `SKILL_RULES` and `GUIDE_RULES`.
 4. `report.ts`: the output schema the agent's report tool must match, and the rendering of what reaches GitHub.
 5. `webhook.ts`, if GitHub events start it: `route()`, which returns `{ trigger }` or `{ ignore }`, the run id function, and the exported `*_LABEL`, `*_LABELS` or `*_COMMAND` values it routes on. Use the shared helpers in `src/webhook.ts` (`isBot()`, `labelNames()`, `hasLabel()`, `isValidDeliveryId()`).
 6. Unit tests beside each pure module, as `*.test.ts` (see step 7).

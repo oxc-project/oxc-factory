@@ -335,7 +335,7 @@ describe("createCompaction", () => {
 
 describe("a loaded skill", () => {
   /**
-   * A message that called `load_skill` for `name` and read `body`, beside a second tool call: the
+   * A message that called `activate_skill` for `name` and read `body`, beside a second tool call: the
    * sessions library keeps each tool call and its answer as one part of the message.
    */
   function loadedSkill(id: string, name: string, body: string): SessionMessage {
@@ -344,11 +344,11 @@ describe("a loaded skill", () => {
       role: "assistant",
       parts: [
         {
-          type: "tool-load_skill",
+          type: "tool-activate_skill",
           toolCallId: `call-${id}`,
           state: "output-available",
           input: { name },
-          output: `<skill name="${name}">\n${body}\n</skill>`,
+          output: `<skill_content name="${name}">\n${body}\n</skill_content>`,
         },
         {
           type: "tool-run_command",
@@ -378,16 +378,9 @@ describe("a loaded skill", () => {
     expect(isProtectedMessage(loadedSkill("m1", "lint", "SECRET SKILL BODY"))).toBe(false);
   });
 
-  it("registers the index's own tag, so a summary names it and never repeats it", () => {
-    expect(WRAPPED_TAGS).toContain("skills");
-    expect(wrappedTags(said("m", "user", "<skills>\n- lint: Run it.\n</skills>"))).toEqual([
-      "skills",
-    ]);
-  });
-
   it("tells the summarizer that a skill can be loaded again", () => {
     expect(summaryPrompt([said("m", "user", "Do the work.")])).toContain(
-      "can call `load_skill` again",
+      "can call `activate_skill` again",
     );
   });
 });
