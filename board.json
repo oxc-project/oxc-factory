@@ -5,11 +5,11 @@
   "direction": {
     "title": "The factory finds its own bugs in its telemetry, with Cloudflare's tools",
     "sha256": "61c0227a051ed1a7dea7adf00b19de5fdaedd677be042d009efc2a0ff051a504",
-    "updated_at": "2026-12-22T09:17:58Z"
+    "updated_at": "2026-12-22T12:36:30Z"
   },
-  "base_sha": "3531c7120ec61ba06dccb408c8d083cb45f8c67c",
-  "plan_run": "plan-381-actions-51020312501",
-  "planned_at": "2026-12-22T09:28:28.287Z",
+  "base_sha": "a2ffe39781985aa5918c8dbda4e341e5c0bd130b",
+  "plan_run": "plan-381-actions-51059096358",
+  "planned_at": "2026-12-22T12:47:03.494Z",
   "summary": "The factory reports its own recurring trouble. Part 1 turns Workers Issues on, tags every deploy with its commit, logs the factory's guard refusals as warnings, and keeps log()'s event name. Parts 2 and 3 give the hourly sweep a read-only Analytics SQL query over Workers Logs: the same error in three runs of one agent opens one issue, a failed run counting as the error `failed-run`, and the midnight run opens issues for rising warnings and slower, dearer turns. Everything files in the factory's own repository, whatever `agents.self_filing` says there, with the factory's own facts only.",
   "questions": [],
   "out_of_scope": [
@@ -118,15 +118,16 @@
         "apps/factory/src/filing/text.test.ts",
         "apps/factory/src/workers-test/workflows/filing.test.ts"
       ],
-      "brief": "Read `docs/agents/self-filing.md`, then `src/filing/report.ts` (`REPORT_KINDS`, `FILEABLE_REPORTS`, `reportKey()`, `filingRepo()`, `chainIssue()`), `decide.ts` (`filingDecision()`, `reopens()`, `REOPEN_WINDOW_MS` = 24 h), `group.ts` (`GROUPED_KINDS`), `agent.ts` (`keyed()`, `filed()`, `getRecord`/`putRecord`), `step.ts` (`fileReport()`, the one path) and `text.ts`. Every switch over the report kinds is exhaustive: adding kinds touches each.\n\nAdd the report kinds parts 2 and 3 file through, and their rules. All file in the factory's own repository, whatever `agents.self_filing` says there: these are the factory's own failures, so `fileReport()` and `filingDecision()` must not gate them on `filingEnabled()`, and they never join a cause group.\n\nKinds and keys:\n- a repeating error: the agent, the event, the runs it counts with their ids and start times; key on agent and event. A failed run is not a kind of its own: it is this kind with the fixed event `failed-run`, keyed on the agent alone, needing 3 different failed runs like any other error, and its issue lists each run's id, start time and other error event names;\n- a rising warning: the agent, the event, the day's runs and share, the share before; key on agent and event;\n- a worse turn measure: the agent, the measure (turn time, input tokens, share of failed model calls, share of tool calls that threw), both values, its models, the commits deployed in between; key on agent and measure.\n\nEvery field holds only the factory's own facts: event names, agents, models, counts, times, commits, run ids. Never a message, error or stack.\n\nRules:\n- Repeats, part 2: while the key's issue is open, write nothing, no comment and no reopen. Closed as completed, only runs that started after the close count, and it takes 3; within a day of the close (`REOPEN_WINDOW_MS`) the repeat reopens it, later it files a new one. Closed as not planned, never again. The report lists its runs with their times, and the step already reads the issue's live state, so the decision can count the runs after the close.\n- Repeats, part 3: after a close, only daily checks whose 24 hours began after it count, with part 3's own numbers: one check for a rising warning, two in a row for a worse measure. \"Takes 3\" is part 2's rule alone.\n- No double reports: `fileReport()` stores the id of the run every report of today's kinds names (`build`, `plan`, `review`, `stuck`, `command`) in the factory's own repository's filing object, one place for all repositories, whatever it decides — including when the report joins a group or waits. The new kinds never store runs: they would hide the runs a later check has to count. Each run id is its own storage entry with its time, not one shared list, because two runs can report at once. The filing object gets one method that writes an entry, and one that reads them all and deletes those older than 14 days.\n- The first check: a record marks that it has run and the issue it filed, and every error key it listed maps to that issue; after it closes, each error follows the repeat rule on its own.\n\nText: titles and bodies per kind. Export a validator for event names (lowercase letters, digits and hyphens, at most 64 characters) and a helper that writes a model not named in FACTORY_MODELS as \"another model\"; the caller passes the allowed models, parsed by `parseFactoryModels()` in `src/model.ts`.\n\nTests: unit tests beside each module — 2 and 3 units after a close, an open issue (nothing added), closed as completed with 2 and with 3 new runs, closed as not planned, 2 failed triage runs filing nothing and 3 filing one issue, two checks in a row after turning it on (the first files one issue, the second writes nothing), and the first check's single issue. A workers test in `apps/factory/src/workers-test/workflows/filing.test.ts` shows that a report about another repository, which joins a group, has its run stored in the factory repository's filing object.",
+      "brief": "Read `docs/agents/self-filing.md`, then `src/filing/report.ts` (`REPORT_KINDS`, `FILEABLE_REPORTS`, `reportKey()`, `FILING_REPO`, `filingRepo()`, `filesInTarget()`, `chainIssue()`), `decide.ts` (`filingDecision()`, `reopens()`, `REOPEN_WINDOW_MS` = 24 h), `group.ts` (`GROUPED_KINDS`), `agent.ts` (`keyed()`, `filed()`, `getRecord`/`putRecord`), `step.ts` (`fileReport()`, the one path) and `text.ts` (`reportTitle()`, `reportBody()`, which take `filedIn`). Every switch over the report kinds is exhaustive: adding kinds touches each.\n\nAdd the report kinds parts 2 and 3 file through, and their rules. They always file in the factory's own repository, whatever `agents.self_filing` says. #384 gives the mechanism: map each new kind to `factory` in `FILING_REPO`, so `filesInTarget()` is false for it and `filingDecision()` files it whatever the switch says — no new gate to write. `fileReport()` no longer returns early, so storing a run whatever the decision works as written. The new kinds are about the factory, so their `repo` is the factory's own repository, and their titles and bodies take `filedIn` as the texts' functions already do.\n\nThey never join a cause group (`GROUPED_KINDS` keeps today's kinds), and they never store runs (below).\n\nKinds and keys:\n- a repeating error: the agent, the event, the runs it counts with their ids and start times; key on agent and event. A failed run is not a kind of its own: it is this kind with the fixed event `failed-run`, keyed on the agent alone, needing 3 different failed runs like any other error, and its issue lists each run's id, start time and other error event names;\n- a rising warning: the agent, the event, the day's runs and share, the share before; key on agent and event;\n- a worse turn measure: the agent, the measure (turn time, input tokens, share of failed model calls, share of tool calls that threw), both values, its models, the commits deployed in between; key on agent and measure.\n\nAgent type: `RUN_AGENTS` lists the agents with a page on the website and has no `captain` — do not add one there. Give the new kinds their own type, exported from `src/filing/`: the agents the run-id prefix map names (`build`, `plan`, `review`, `rebase`, `triage`, `captain`, `weekly`, and the sweep's own `sweep`; today's map is `RUN_ID_PREFIXES` in `scripts/logs.ts`, which t05 moves into `src`), plus `worker` for \"the Worker\", a line with no run id. t05's prefix map and t07's checks map to it.\n\nBoth part-3 kinds carry the window start of each daily check they count (the UTC midnight each 24 hours began at); without it the decision cannot tell which checks began after a close.\n\nEvery field holds only the factory's own facts: event names, agents, models, counts, times, commits, run ids. Never a message, error or stack.\n\nRules:\n- Repeats, part 2: while the key's issue is open, write nothing — no comment and no reopen. Closed as completed, only runs that started after the close count, and it takes 3; within a day of the close (`REOPEN_WINDOW_MS`) the repeat reopens it, later it files a new one. Closed as not planned, never again. The report lists its runs with their start times, and the step already reads the issue's live state, so the decision can count the runs after the close.\n- Repeats, part 3: after a close, only daily checks whose 24 hours began after it count, with part 3's own numbers: one check for a rising warning, two in a row for a worse measure. \"Takes 3\" is part 2's rule alone.\n- No double reports: `fileReport()` stores the id of the run every report of today's kinds names (`build`, `plan`, `review`, `stuck`, `command`) in the factory's own repository's filing object — the `FACTORY_REPO` binding names it, one place for all repositories — whatever it decides, including when the report joins a group or waits. The new kinds never store runs: they would hide the runs a later check has to count. Each run id is its own storage entry with its time, not one shared list, because two runs can report at once. The filing object gets one method that writes an entry, and one that reads them all and deletes those older than 14 days.\n- The first check: a record marks that it has run and the issue it filed, and every error key it listed maps to that issue; after it closes, each error follows the repeat rule on its own.\n- List caps: an issue lists at most 30 runs and counts the rest, as `MAX_GROUP_ROWS` does; the first check's issue lists at most 30 errors and counts the rest, but every error's key still maps to that issue; a body stays under `MAX_GROUP_BODY_CHARS`.\n\nText: titles and bodies per kind. Export a validator for event names (lowercase letters, digits and hyphens, at most 64 characters) and a helper that writes a model not named in FACTORY_MODELS as \"another model\"; the caller passes the allowed models, parsed by `parseFactoryModels()` in `src/model.ts`.\n\nTests: unit tests beside each module — 2 and 3 runs after a close, an open issue (nothing added), closed as completed with 2 and with 3 new runs, closed as not planned, 2 failed triage runs filing nothing and 3 filing one issue, two checks in a row after turning it on (the first files one issue, the second writes nothing), the first check's single issue, the part-3 rules after a close, and 31 runs and 31 errors (30 listed, the rest counted, every error key still mapped, the body under `MAX_GROUP_BODY_CHARS`). A workers test in `apps/factory/src/workers-test/workflows/filing.test.ts` shows that a report about another repository, which joins a group, has its run stored in the factory repository's filing object.",
       "done": [
         "`vp run ready` passes.",
-        "Unit tests cover the repeat rule: an open issue gets nothing, closed as completed takes 3 runs started after the close (2 write nothing), within a day it reopens, later a new issue, closed as not planned never reports again.",
-        "Unit tests show a failed run is the repeating-error kind `failed-run`, keyed on the agent: 2 failed triage runs file nothing, 3 file one issue that lists each run's id, start time and other error event names.",
-        "The first check files one issue that lists every error it finds; a second check in a row writes nothing.",
+        "Unit tests cover the part-2 repeat rule: an open issue gets nothing; closed as completed takes 3 runs started after the close (2 write nothing); within a day it reopens, later a new issue; closed as not planned never reports again.",
+        "Unit tests show 2 failed triage runs file nothing and 3 file one `failed-run` issue listing each run's id, start time and other error event names.",
+        "Unit tests show the part-3 rules after a close: a check whose 24 hours began before it files nothing, one begun after it files a rising warning, and a worse measure needs two such checks in a row.",
+        "The first check files one issue that lists every error it finds, and a second check in a row writes nothing.",
+        "A test with 31 runs and 31 errors shows an issue lists at most 30 of each and counts the rest, every error's key still maps to the first check's issue, and the body stays under `MAX_GROUP_BODY_CHARS`.",
         "`fileReport()` stores the run id of every `build`, `plan`, `review`, `stuck` and `command` report whatever it decides; a workers test in `filing.test.ts` shows a report about another repository, which joins a group, has its run stored in the factory repository's filing object.",
-        "A test shows the new kinds file with `agents.self_filing` off and never store runs.",
-        "A test shows the texts write a model outside FACTORY_MODELS as \"another model\", drop an event name that is not lowercase letters, digits and hyphens (at most 64 characters), and carry no message, error or stack."
+        "A test shows the new kinds file with `agents.self_filing` off - mapped to `factory` in `FILING_REPO`, no new gate - never store runs; and the texts write a model outside FACTORY_MODELS as \"another model\", drop an invalid event name, and carry no message, error or stack."
       ],
       "size": "L",
       "build": "factory",
@@ -137,6 +138,7 @@
       "title": "Part 2: the sweep reads seven days of error lines and files them",
       "depends_on": [
         "t01",
+        "t03",
         "t04"
       ],
       "files": [
@@ -163,14 +165,14 @@
         "apps/factory/src/workers-test/fakes/analytics.ts",
         "apps/factory/src/workers-test/worker.ts"
       ],
-      "brief": "Read `src/sweep/workflow.ts` (the steps, `SweepParams.tick`, the `#file`/`#write`/`#failed` patterns), `scripts/logs.ts` (`RUN_ID_PREFIXES`), `docs/agents/self-filing.md`, and t04's kinds.\n\nOne map: move the run-id prefix map out of `apps/factory/scripts/logs.ts` into a small shared module under `src` (e.g. `run-prefixes.ts`), add `sweep-` to it (the sweep's own runs, `sweepRunId()`), and let the script import the same map. The sweep needs the agent a run id's prefix names.\n\nThe check runs once per sweep, not once per repository. A new module in `src/sweep/` (e.g. `errors.ts`) queries the Analytics SQL binding (t01) over the last seven days. Per q1: a literal `LIMIT 10000` on every query, and never one query per agent. Part 2 runs two queries over the seven days: error lines, and run starts.\n\nQuery rules: the table is `logs.workersLogs`, and the columns are `level`, `scriptName`, `requestId`, `timestamp`, `attributes['event']` and `attributes['runId']`; a missing attribute reads as `null`. Every query filters on this Worker's name (`scriptName`), takes its `timestamp` lower bound as a parameter, and ends in the literal `LIMIT`. No account id appears. The message, error and stack columns are never selected: they can carry a repository's text or a secret. `COUNT(DISTINCT)`, quantiles, `MIN` and `MAX` are refused on this table; `APPROX_MIN` works.\n\n- Query 1: error lines, grouped by event, run id and request id — without the request id, lines with no run id cannot be counted by request.\n- Query 2: every level's lines, grouped by run id, reading `APPROX_MIN(timestamp)`: an error line does not say when its run started. A line with no run id starts at its own time.\n\nA result that reaches the limit counts as a failed query, and so does a query that fails after its retries: logged as a warning, and only the check that needed it stops — the rest of the sweep goes on. A binding that cannot query logs the same warning and files nothing.\n\nThe counting, pure and unit-tested with fake rows:\n- the same event at error level, from the same agent, in at least 3 different runs; 3 lines from one run are one run;\n- a line with no run id belongs to \"the Worker\" and counts by its request;\n- a run that ended in error counts once, under the fixed event `failed-run`, and under no other event: 2 failed runs of one agent file nothing, 3 file one find whose issue lists each run's id, start time and other error event names (t04's kind);\n- runs the filing object already reported (t04's entries) are left out;\n- event names that fail t04's validator are dropped.\n\nThe workflow gains its step split: one step reads and counts and returns only the finds; then each find is filed in a step of its own through `#file()`, so a retry never files the others again. The step reads no `agents.self_filing` switch — the factory's own failures file in the factory's own repository whatever it says (t04's gate). The first check files one issue that lists every error it finds (t04's record); each later check follows t04's repeat rules.\n\nTests:\n- Node tests of the counting: 2 and 3 runs, 3 lines from one run, a failed run with several error lines, 2 and 3 failed runs, a run self-filing already reported, a dropped event name, a line with no run id as \"the Worker\".\n- A unit test asserts each query's exact text: the table, the columns, the Worker's name, the timestamp parameter, the literal `LIMIT 10000`.\n- The secret test the direction asks for: a secret and a mention in a log line's message appear in neither the query's columns nor the filed issue.\n- A workers test (new `sweep-errors.test.ts` under `workers-test/workflows/`) drives the sweep's new step with a fake query — a new fake beside the existing ones (`fakes/analytics.ts`), wired the way the fake sandbox is (`worker.ts` overrides the class's accessor) — and files through the fake GitHub; a failed query logs a warning and the sweep completes. Keep the existing sweep tests passing where the workflow's steps or result change.",
+      "brief": "Read `src/sweep/workflow.ts` (the steps, `SweepParams.tick`, the `#file`/`#write`/`#failed` patterns), `scripts/logs.ts` (`RUN_ID_PREFIXES`), `docs/agents/self-filing.md`, and t04's kinds.\n\nOne map: move the run-id prefix map out of `apps/factory/scripts/logs.ts` into a small shared module under `src` (e.g. `run-prefixes.ts`), let the script import it again, and map each prefix to t04's agent type. Add `sweep-` (the sweep's own runs, `sweepRunId()`). The map also lacks `tasks-`, which `planRunId()` gives a tasks run (`tasks-42-answer-42-a-tasks`): add it to the plan agent's prefixes, and correct the comment above the map, which says a tasks run's id is its answer run's with `-tasks` after it. A run id with no known prefix counts as \"the Worker\".\n\nThe check runs once per sweep, not once per repository. A new module in `src/sweep/` (e.g. `errors.ts`) queries the Analytics SQL binding (t01) over the last seven days. Per q1: a literal `LIMIT 10000` on every query, and never one query per agent. Part 2 runs two queries over the seven days: error lines, and run starts.\n\nQuery rules: the table is `logs.workersLogs`, and the columns are `level`, `scriptName`, `requestId`, `timestamp`, `attributes['event']` and `attributes['runId']`; a missing attribute reads as `null`. Every query filters on this Worker's name (`scriptName`), takes its `timestamp` lower bound as a parameter — an ISO 8601 string — and ends in the literal `LIMIT`. No account id appears. The message, error and stack columns are never selected: they can carry a repository's text or a secret. `COUNT(DISTINCT)`, quantiles, `MIN` and `MAX` are refused on this table; `APPROX_MIN` works.\n\n- Query 1: error lines, grouped by event, run id and request id — without the request id, lines with no run id cannot be counted by request.\n- Query 2: every level's lines, grouped by run id, reading `APPROX_MIN(timestamp)`: an error line does not say when its run started. A line with no run id starts at its own time.\n\nA result that reaches the limit counts as a failed query, and so does a query that fails after its retries: logged as a warning, and only the check that needed it stops — the rest of the sweep goes on. A binding that cannot query logs the same warning and files nothing.\n\nThe counting, pure and unit-tested with fake rows:\n- the same event at error level, from the same agent, in at least 3 different runs; 3 lines from one run are one run;\n- a line with no run id belongs to \"the Worker\" and counts by its request;\n- a run that ended in error — its `run-end` line is at error level — counts once, under the fixed event `failed-run`, and under no other event: 2 failed runs of one agent file nothing, 3 file one find whose issue lists each run's id, start time and other error event names (t04's kind). A `run-end` line at info level, whatever status it names, is not a failed run;\n- the 8 refusal events t03 turns into warnings (`area-violation`, `protected-change-rejected`, `sensitive-change-rejected`, `unsupported-change-rejected`, `package-manager-change-rejected`, `bump-change-rejected`, `draft-binary-rejected`, `draft-marker-rejected`) are left out: without t03 the first check would file up to seven days of old refusals still logged as errors;\n- runs the filing object already reported (t04's entries) are left out;\n- event names that fail t04's validator are dropped.\n\nThe workflow gains its step split: one step reads and counts and returns only the finds; then each find is filed in a step of its own through `#file()`, so a retry never files the others again. The step reads no `agents.self_filing` switch — the factory's own failures file in the factory's own repository whatever it says (t04's mapping). The first check files one issue that lists every error it finds (t04's record); each later check follows t04's repeat rules.\n\nTests:\n- Node tests of the counting: 2 and 3 runs, 3 lines from one run, a failed run with several error lines, 2 and 3 failed runs, a `run-end` line at info level with another status, a run self-filing already reported, a dropped event name, a line with no run id as \"the Worker\", and an old error-level `area-violation` in 3 runs filing nothing.\n- A unit test asserts each query's exact text: the table, the columns, the Worker's name, the ISO 8601 timestamp parameter, the literal `LIMIT 10000`.\n- The secret test the direction asks for: a secret and a mention in a log line's message appear in neither the query's columns nor the filed issue.\n- A workers test (new `sweep-errors.test.ts` under `workers-test/workflows/`) drives the sweep's new step with a fake query — a new fake beside the existing ones (`fakes/analytics.ts`), wired the way the fake sandbox is (`worker.ts` overrides the class's accessor) — and files through the fake GitHub; a failed query logs a warning and the sweep completes. Keep the existing sweep tests passing where the workflow's steps or result change.",
       "done": [
         "`vp run ready` passes.",
-        "Unit tests of the counting cover 2 and 3 runs, 3 lines from one run, a failed run with several error lines, 2 and 3 failed runs, a run self-filing already reported, a dropped event name, and a line with no run id as \"the Worker\".",
-        "A unit test asserts each query's exact text: `logs.workersLogs`, the columns above, the Worker's name, the timestamp parameter, the literal `LIMIT 10000`, and no message, error or stack column.",
+        "Unit tests of the counting cover 2 and 3 runs, 3 lines from one run, a failed run with several error lines, 2 and 3 failed runs, an info-level `run-end` that is not one, a reported run, a dropped event name, an old error-level `area-violation` in 3 runs, and a line with no run id as \"the Worker\".",
+        "A unit test asserts each query's exact text: `logs.workersLogs`, the columns, the Worker's name, the ISO 8601 timestamp parameter, the literal `LIMIT 10000`, and no message, error or stack column.",
         "The secret test finds a secret and a mention in neither the query's columns nor the filed issue.",
         "A workers test drives the sweep's new step with a fake query and files through the fake GitHub; a query that fails or reaches the limit logs a warning and the sweep completes.",
-        "`scripts/logs.ts` and the Worker read one shared run-id prefix map, with `sweep-` added.",
+        "`scripts/logs.ts` and the Worker read one shared run-id prefix map, with `sweep-` and `tasks-` added and the comment above the map corrected; a run id with no known prefix is \"the Worker\".",
         "A maintainer checks the first live sweep after the deploy: the query returns rows and the first check files its issue."
       ],
       "size": "M",
@@ -193,10 +195,10 @@
         "apps/factory/src/turn-metrics.ts",
         "apps/factory/src/turn-metrics.test.ts"
       ],
-      "brief": "`turn-end` today logs what a turn did but not which deploy ran it: `onChatResponse()` in `apps/factory/src/sandbox-agent.ts` (~line 814), with fields from `turnEndFields()` in `src/turn-metrics.ts`.\n\nAdd the running version's tag, the commit once t02's `--tag` lands, read from the version metadata binding t01 adds. The binding is local to the Worker: no GitHub call, no token. A binding that names no tag (workerd tests, or a deploy without one) adds no field and breaks nothing; keep the read in a small injectable place so the unit tests can fake it.\n\nPart 3's issue links the commits deployed in between, and that needs each turn's row to name its commit; the daily check (t07) reads this field.",
+      "brief": "`turn-end` today logs what a turn did but not which deploy ran it: `onChatResponse()` in `apps/factory/src/sandbox-agent.ts` (~line 814), with fields from `turnEndFields()` in `src/turn-metrics.ts`.\n\nAdd a `commit` field — the running version's tag, the commit once t02's `--tag` lands — read from the version metadata binding t01 adds. The binding is local to the Worker: no GitHub call, no token. A binding that names no tag (workerd tests, or a deploy without one) adds no field and breaks nothing; keep the read in a small injectable place so the unit tests can fake it.\n\nPart 3's issue links the commits deployed in between, and that needs each turn's row to name its commit; the daily check (t07) reads this field by name.",
       "done": [
         "`vp run ready` passes.",
-        "A test shows `turn-end`'s fields carry the version's tag when the binding names one and omit it when it does not.",
+        "A test shows `turn-end`'s fields carry `commit` with the version's tag when the binding names one and omit it when it does not.",
         "A maintainer confirms after the deploy (with t02's tag) that `turn-end` lines name the commit."
       ],
       "size": "S",
@@ -228,13 +230,13 @@
         "apps/factory/src/sweep/workflow.ts",
         "apps/factory/src/workers-test/workflows/sweep-warnings.test.ts"
       ],
-      "brief": "Read `src/sweep/cron.ts` (`sweepRunId()`, the hourly tick), `src/turn-metrics.ts` (`TurnMetrics`: `calls`, `failedCalls`, `inputTokens`, `toolCalls`, `toolCallsThrown`, `models`), t05's query module and its steps, and t04's kinds and repeat rules.\n\nThe sweep's run whose tick is 00:00 UTC also compares the last 24 hours with the six days before. One check per sweep, filed through t04's kinds in the factory's own repository. It reads no `agents.self_filing` switch: the factory's own failures file whatever it says. All the numbers are constants in one file, as the direction decides. Per q1: a literal `LIMIT 10000`, one query per 24-hour window, seven windows, for each of warnings, runs and `turn-end` rows — never one query per agent. A query that reaches the limit counts as failed, and only the check that needed it stops.\n\nIts queries follow t05's rules — the table `logs.workersLogs`, the columns `level`, `scriptName`, `requestId`, `timestamp`, `attributes['event']`, `attributes['runId']`, the filter on the Worker's name, the timestamp parameter, the literal `LIMIT`, no message, error or stack — and get the same exact-text test. Warnings are lines with `level = 'warn'`.\n\nAn agent's runs are the different run ids on any of its lines, at any level, from a query grouped by run id. Never count runs from `run-start`: only review, rebase, captain and triage log it, so build and plan would have none.\n\nRead `turn-end` at every level: a turn that did not complete logs it as a warning. The parser accepts `models` as an array or as a JSON string, and numbers as numbers or numeric strings.\n\nRising warnings: the same warning from the same agent in at least 5 runs in the last day, and in a share of that agent's runs at least 3 times the share before (the six days before). A warning with no earlier runs waits a day.\n\nWorse turns: for each agent, one of the median time of a turn, its median input tokens, the share of model calls that failed (at least 10 failures in the day), or the share of tool calls that threw (at least 10 failures in the day) is at least 50% higher than before, on two daily checks in a row, with at least 20 turns in each period. The SQL refuses a distinct count and a median: the Worker reads the `turn-end` rows and works out the medians itself, skipping rows with no metrics.\n\nEach check's result is stored, because the logs do not reach back far enough to work out yesterday's again; the filing object's generic records (`getRecord`/`putRecord`) suffice. After a close, only daily checks whose 24 hours began after it count, with t04's part-3 numbers: one check for a rising warning, two in a row for a worse measure.\n\nThe issue: the measure or warning, both values, the agent, its models (a model not in FACTORY_MODELS is \"another model\"), and the commits deployed in between, from the `turn-end` tag t06 adds — linked only when both ends are known: the last tag before the day and the newest tag in it, each a full 40-character commit sha; otherwise the issue says the commits are unknown. It blames no one merge and holds no message, error or stack.\n\nFile each find in a step of its own through `#file()`, as in t05: one step reads and counts, each find is filed alone.\n\nTests: each threshold from both sides, too few turns, a warning with no earlier runs, three times the runs with the same share of warnings, one bad day followed by a good one, a slowdown that lasts a week, the 00:00-only gate, the exact-text queries, the parser (models as an array or a JSON string, numbers as numbers or numeric strings), and the commits link known and unknown. A workers test (`sweep-warnings.test.ts`) drives the midnight tick with t05's fake query.",
+      "brief": "Read `src/sweep/cron.ts` (`sweepRunId()`, the hourly tick), `src/turn-metrics.ts` (`turnEndFields()`), t05's query module and its steps, and t04's kinds and repeat rules.\n\nThe sweep's run whose tick is 00:00 UTC also compares the last 24 hours with the six days before. One check per sweep, filed through t04's kinds in the factory's own repository. It reads no `agents.self_filing` switch: the factory's own failures file whatever it says. All the numbers are constants in one file, as the direction decides. Per q1: a literal `LIMIT 10000`, one query per 24-hour window, seven windows, for each of warnings, runs and `turn-end` rows — never one query per agent. A query that reaches the limit counts as failed, and only the check that needed it stops.\n\nIts queries follow t05's rules — the table `logs.workersLogs`, the columns `level`, `scriptName`, `requestId`, `timestamp`, `attributes['event']`, `attributes['runId']`, the filter on the Worker's name, the ISO 8601 timestamp parameter, the literal `LIMIT`, no message, error or stack — and get the same exact-text test. Warnings are lines with `level = 'warn'`.\n\nAn agent's runs are the different run ids on any of its lines, at any level, from a query grouped by run id. Never count runs from `run-start`: only review, rebase, captain and triage log it, so build and plan would have none.\n\nRead `turn-end` at every level: a turn that did not complete logs it as a warning. Its query selects these attributes by name, each as `attributes['…']`, beside `runId`: `durationMs`, `inputTokens`, `calls`, `failedCalls`, `toolCalls`, `toolCallsThrown`, `models` and `commit`. `durationMs` comes from `turnEndFields()`, not from `TurnMetrics`; a wrong name reads as `null`, so nothing would ever be filed. Add a test that takes the names from what `turnEndFields()` returns, with `commit` from t06, and checks that the query selects each one. The parser accepts `models` as an array or as a JSON string, and numbers as numbers or numeric strings.\n\nRising warnings: the same warning from the same agent in at least 5 runs in the last day, and in a share of that agent's runs at least 3 times the share before (the six days before). A warning with no earlier runs waits a day.\n\nWorse turns: for each agent, one of the median time of a turn, its median input tokens, the share of model calls that failed (at least 10 failures in the day), or the share of tool calls that threw (at least 10 failures in the day) is at least 50% higher than before, on two daily checks in a row, with at least 20 turns in each period. The SQL refuses a distinct count and a median: the Worker reads the `turn-end` rows and works out the medians itself, skipping rows with no metrics.\n\nEach check's result is stored, because the logs do not reach back far enough to work out yesterday's again; the filing object's generic records (`getRecord`/`putRecord`) suffice. After a close, only daily checks whose 24 hours began after it count, with t04's part-3 numbers: one check for a rising warning, two in a row for a worse measure.\n\nThe issue: the measure or warning, both values, the agent, its models (a model not in FACTORY_MODELS is \"another model\"), and the commits deployed in between, from the `turn-end` tag t06 adds — linked only when both ends are known: the last tag before the day and the newest tag in it, each a full 40-character commit sha; otherwise the issue says the commits are unknown. It blames no one merge and holds no message, error or stack.\n\nTwo steps read, so one that fails does not stop the other: one reads the warnings, one the turn measures; each returns only its finds. Then each find is filed in a step of its own through `#file()`, as in t05.\n\nTests: each threshold from both sides, too few turns, a warning with no earlier runs, three times the runs with the same share of warnings, one bad day followed by a good one, a slowdown that lasts a week, the 00:00-only gate, the exact-text queries and the attribute names, the parser (models as an array or a JSON string, numbers as numbers or numeric strings), and the commits link known and unknown. A workers test (`sweep-warnings.test.ts`) drives the midnight tick with t05's fake query.",
       "done": [
         "`vp run ready` passes.",
         "Unit tests cover each threshold from both sides: 5 runs and 4, three times the share and less, 50% higher and less, 20 turns and fewer, 10 failures and fewer.",
         "Unit tests cover a warning with no earlier runs, three times the runs with the same share of warnings, one bad day followed by a good one, and a slowdown that lasts a week.",
-        "A unit test asserts each query's exact text, as t05's, and the parser reads `turn-end` at every level, `models` as an array or a JSON string, and numbers as numbers or numeric strings.",
-        "The check runs only on the sweep's 00:00 UTC tick, once per sweep; each check's result is stored, and each find is filed in a step of its own.",
+        "A unit test asserts each query's exact text as t05's; a test takes the attribute names from `turnEndFields()`, with `commit`, and checks the query selects each; the parser reads `turn-end` at every level, `models` as an array or a JSON string, numbers as numbers or numeric strings.",
+        "The check runs only on the sweep's 00:00 UTC tick, once per sweep; the warnings and the turn measures are read in two separate steps, so one that fails does not stop the other; each check's result is stored, and each find is filed in a step of its own.",
         "A test shows the issue names the measure or warning, both values, the agent, its models and the commits deployed in between, or says they are unknown, and holds no message, error or stack.",
         "A maintainer checks the first live midnight run after the deploy."
       ],
@@ -262,11 +264,11 @@
         "AGENTS.md",
         "docs/agents/self-filing.md"
       ],
-      "brief": "Builds after the others, so the clone holds their code. Read AGENTS.md's code map entries for `src/filing/` and `src/sweep/`, the self-filing rules section, and `docs/agents/self-filing.md`.\n\nAGENTS.md: bring the code map up to date. Name the shared run-id prefix map, the sweep's error check and its midnight check in the step list, the new report kinds and their records in `src/filing/`, the two bindings and `observability.issues` in the `cloudflare.config.ts` entry, and the deploy tag. The self-filing rules section gains the new reports' rules: while an issue is open nothing is added (this differs from the once-a-day comment), the takes-3 rule after a close, the failed run's three-run rule — it is the repeating-error kind with the fixed event `failed-run`, keyed on the agent, needing 3 different failed runs, its issue listing each run's id, start time and other error event names — the first check, and what an issue may hold.\n\nDescribe the different rules after a close: part 2 takes 3 runs that started after it; part 3 uses its own numbers again, counting only daily checks whose 24 hours began after it — one check for a rising warning, two in a row for a worse measure. Say that these reports don't depend on `agents.self_filing`: the factory's own failures file whatever it says.\n\n`docs/agents/self-filing.md`: a section per new report: what counts, the numbers, the failed-run rule, the first check, the repeats after a close, the midnight check and its stored results, and the constraint that an issue holds only the factory's own facts. README.md already says where to find Workers Issues (t01); edit it here only if a task left something out.",
+      "brief": "Builds after the others, so the clone holds their code. Read AGENTS.md's code map entries for `src/filing/` and `src/sweep/`, the self-filing rules section, and `docs/agents/self-filing.md`.\n\nAGENTS.md: bring the code map up to date. Name the shared run-id prefix map, the sweep's error check and its midnight check in the step list, the new report kinds, their agent type and their records in `src/filing/`, the two bindings and `observability.issues` in the `cloudflare.config.ts` entry, and the deploy tag. The self-filing rules section gains the new reports' rules: while an issue is open nothing is added (this differs from the once-a-day comment), the takes-3 rule after a close, the failed run's three-run rule — it is the repeating-error kind with the fixed event `failed-run`, keyed on the agent, needing 3 different failed runs, its issue listing each run's id, start time and other error event names — the first check, and what an issue may hold.\n\nDescribe the different rules after a close: part 2 takes 3 runs that started after it; part 3 uses its own numbers again, counting only daily checks whose 24 hours began after it — one check for a rising warning, two in a row for a worse measure. Say that these reports don't depend on `agents.self_filing`: the factory's own failures file whatever it says.\n\n`docs/agents/self-filing.md`: a section per new report: what counts, the numbers, the failed-run rule, the first check, the repeats after a close, the midnight check and its stored results, and the constraint that an issue holds only the factory's own facts. README.md already says where to find Workers Issues (t01); edit it here only if a task left something out.",
       "done": [
         "`vp run ready` passes.",
         "`docs/agents/self-filing.md` describes every new report: what counts, the numbers, the failed-run rule, the first check, the repeats after a close, and what an issue holds.",
-        "AGENTS.md's code map names the new modules, kinds and bindings, and its self-filing rules cover the new reports, their rules after a close, and that no `agents.self_filing` switch gates them."
+        "AGENTS.md's code map names the new modules, kinds, agent type and bindings, and its self-filing rules cover the new reports, their rules after a close, and that no `agents.self_filing` switch gates them."
       ],
       "size": "S",
       "build": "factory",
@@ -277,34 +279,61 @@
   "settled": [],
   "replan": false,
   "answers_read_through": 0,
+  "comments_read_through": 7951105987,
+  "comments": [
+    {
+      "id": 7944751884,
+      "by": "Dunqing",
+      "sha256": "8386b65c3b88506e87c66c3c013b722ace011aee22742aa9f54059ee3f60c810",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t04",
+          "t05",
+          "t07"
+        ],
+        "direction": true
+      }
+    },
+    {
+      "id": 7945064880,
+      "by": "Dunqing",
+      "sha256": "a2390fc6020f776c71e7e5577108c09341f467fecef5ccde63634b938e4debe8",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t03",
+          "t04",
+          "t05",
+          "t07",
+          "t08"
+        ],
+        "direction": false
+      }
+    },
+    {
+      "id": 7951105987,
+      "by": "Dunqing",
+      "sha256": "4fd7dd9553ee172b89012f977ae99172d766e13eb3b617fa36c9adcbdae41186",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t04",
+          "t05",
+          "t06",
+          "t07"
+        ],
+        "direction": false
+      }
+    }
+  ],
   "what_changed": {
-    "previous_sha": "fef973e0902dd1887c30db86866b8b53a7a1b760",
-    "summary": true,
+    "previous_sha": "bbe5d7bc548f00416c13029f1d69668040849551",
+    "summary": false,
     "tasks": [
-      {
-        "id": "t01",
-        "fields": [
-          "brief"
-        ]
-      },
-      {
-        "id": "t02",
-        "fields": [
-          "brief"
-        ]
-      },
-      {
-        "id": "t03",
-        "fields": [
-          "brief",
-          "done"
-        ]
-      },
       {
         "id": "t04",
         "fields": [
-          "files",
-          "changes",
           "brief",
           "done"
         ]
@@ -312,22 +341,21 @@
       {
         "id": "t05",
         "fields": [
-          "files",
-          "changes",
           "brief",
-          "done"
+          "done",
+          "depends_on"
         ]
       },
       {
         "id": "t06",
         "fields": [
-          "brief"
+          "brief",
+          "done"
         ]
       },
       {
         "id": "t07",
         "fields": [
-          "files",
           "brief",
           "done"
         ]
