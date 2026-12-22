@@ -104,7 +104,7 @@
       "pr": null,
       "reason": null,
       "run_key": "44ceed4beaacf71f613e4a33bea86119335adc05",
-      "state": "needs-confirm"
+      "state": "waiting"
     },
     {
       "attempt": 0,
