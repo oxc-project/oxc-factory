@@ -17,8 +17,11 @@ import {
   type Board,
   type BoardAnswer,
   type BoardChanges,
+  type BoardComment,
+  type CommentOutcome,
   type PickAnswer,
   type PlanPick,
+  type ReadComment,
   type SettledEntry,
   type TaskChangeField,
 } from "./board.ts";
@@ -1110,6 +1113,173 @@ function amendLines(board: Board, links: StatusLinks | null): string[] {
 }
 
 /**
+ * Most recorded comments the status comment lists, the newest. `board.json` keeps up to
+ * `MAX_BOARD_COMMENTS` records, and a line after the list counts the ones the comment leaves out,
+ * so the record's length never grows the comment: `fit.ts` charges this many lines at their
+ * longest (`worstStatusBytes()`).
+ */
+export const MAX_SHOWN_COMMENTS = 8;
+
+/**
+ * Most writer comments the status comment shows as `not read yet`, the newest. The issue's
+ * comments are unbounded, so these lines are capped like the record's, and a line counts the rest;
+ * `fit.ts` charges them at their longest.
+ */
+export const MAX_SHOWN_UNREAD = 3;
+
+/**
+ * Most UTF-8 bytes of a comment record's reason one line shows, after `inline()` escaped it: the
+ * planner's reason is at most `MAX_COMMENT_REASON_CHARS` characters, so a reason of plain text
+ * shows whole and a line stays as compact as a task feedback line. A reason of characters that
+ * escape to several bytes is cut with `…`, and `board.json` holds it whole.
+ */
+export const MAX_SHOWN_REASON_BYTES = 200;
+
+/** One writer comment the status comment shows as `not read yet`: its id and its author's login. */
+export interface UnreadComment {
+  id: number;
+  by: string;
+}
+
+/**
+ * The writer comments among `comments` that no record on `board` gives an outcome for, oldest
+ * first: a comment whose id no record names and that sits above the board's mark
+ * (`comments_read_through`), and an edited comment, whose body hash no longer matches its record —
+ * it counts as new again, as it does for the planner (`commentOutcomeErrors()` in `fit.ts`).
+ * `comments` are the comments a run would read (`writersComments()` in `direction.ts`): a bot's,
+ * a `/plan` command, a captain request and a person who cannot push are already left out there, so
+ * the status comment shows no unread line for them.
+ */
+export function unreadComments(comments: readonly ReadComment[], board: Board): UnreadComment[] {
+  const mark = board.comments_read_through ?? 0;
+  const recorded = new Map((board.comments ?? []).map((record) => [record.id, record.sha256]));
+  return comments
+    .filter((comment) => {
+      const known = recorded.get(comment.id);
+      if (known === comment.sha256) return false;
+      return known !== undefined || comment.id > mark;
+    })
+    .sort((a, b) => a.id - b.id)
+    .map((comment) => ({ id: comment.id, by: comment.by }));
+}
+
+/**
+ * `shown`, agent text already escaped, cut to `max` UTF-8 bytes at a character's boundary, with
+ * `…`: the line's length is bounded in bytes, so a reason of several bytes a character, or of
+ * `<`s (`&lt;`, four bytes each), never outgrows what `fit.ts` charges for it. A half-cut
+ * `&lt;` is dropped, and a code span the cut leaves open no longer keeps its `<` (`noHtml()`),
+ * so the cut never grows the text.
+ */
+function cutReason(shown: string, max: number): string {
+  if (utf8Bytes(shown) <= max) return shown;
+  const room = max - utf8Bytes("…");
+  let cut = "";
+  let used = 0;
+  for (const char of shown) {
+    const size = utf8Bytes(char);
+    if (used + size > room) break;
+    cut += char;
+    used += size;
+  }
+  return `${noHtml(cut.replace(/&[a-z]*$/, ""), "")}…`;
+}
+
+/**
+ * What a comment's line says the factory did with it, in the planner's own words
+ * (`outcomeTag()` in `prompt.ts`): `applied` with the tasks it changed or the direction, and
+ * `declined` or `not read` with its reason, cut to `MAX_SHOWN_REASON_BYTES`.
+ */
+function outcomeText(outcome: CommentOutcome): string {
+  if (outcome.kind === "applied") {
+    const parts = [
+      ...(outcome.direction ? ["the direction"] : []),
+      ...outcome.tasks.map((id) => cell(id)),
+    ];
+    return `applied (${parts.length === 0 ? "no change" : parts.join(", ")})`;
+  }
+  return `${outcome.kind} (${cutReason(inline(outcome.reason), MAX_SHOWN_REASON_BYTES)})`;
+}
+
+/**
+ * One comment's line in the writer comments section: what the factory did with it, in the
+ * planner's own words (`outcomeTag()` in `prompt.ts`).
+ */
+function commentLine(record: BoardComment): string {
+  return `- [Comment](#issuecomment-${record.id}) by ${inlineCode(record.by)}: ${outcomeText(record.outcome)}.`;
+}
+
+/** One `not read yet` line: a writer comment above the board's mark that no run has read. */
+function unreadLine(comment: UnreadComment): string {
+  return `- [Comment](#issuecomment-${comment.id}) by ${inlineCode(comment.by)}: not read yet.`;
+}
+
+/**
+ * A line counting the comment lines the room does not hold: `All` of them when the section shows
+ * none, and `N more` otherwise, so a reader knows the record is there and where it is.
+ */
+function countLine(count: number, shown: number, rest: string): string {
+  const noun = count === 1 ? "comment is" : "comments are";
+  return shown === 0 ? `- All ${count} ${noun} ${rest}.` : `- ${count} more ${noun} ${rest}.`;
+}
+
+/**
+ * The writer comments section of the status comment: what the factory did with the comments a run
+ * read, one line each with a link to the comment, the newest `MAX_SHOWN_COMMENTS` of them, then a
+ * line counting the earlier ones; and, when the step that renders the comment read the issue's
+ * comments, each writer comment above the board's mark as `not read yet` (`unreadComments()`),
+ * newest last, at most `MAX_SHOWN_UNREAD` of them and a line counting the rest. The lines take
+ * the room the rest of the comment leaves (`room`, in bytes), the newest first, as the settled
+ * answers and the picks take theirs (`renderStatus()`); the heading and the count lines are the
+ * section's floor, which the comment always shows. Only the factory's own record: an id, a login
+ * in a code span, an outcome and a reason cut short.
+ */
+function commentLines(board: Board, unread: readonly UnreadComment[], room: number): string[] {
+  const records = (board.comments ?? []).map((record) => commentLine(record));
+  const unseen = unread.map((comment) => unreadLine(comment));
+  if (records.length === 0 && unseen.length === 0) return [];
+  // The section's floor, which `room` holds too: its heading and the two count lines, each in the
+  // form a shown line makes it take (`countLine()`), so the lines below never grow the section
+  // past the room the renderer measured for it.
+  const floor = [
+    "#### Writer comments",
+    "",
+    ...(records.length === 0 ? [] : [countLine(records.length, 1, `in \`${BOARD_FILE}\``)]),
+    ...(unseen.length === 0 ? [] : [countLine(unseen.length, 1, "not read yet")]),
+    "",
+  ];
+  let left = room - utf8Bytes(floor.join("\n"));
+  // The newest lines first, each shown while the room holds it; a line the room does not hold is
+  // counted instead, so the section never grows the comment past `STATUS_BUDGET`.
+  const shown = (lines: readonly string[], most: number): string[] => {
+    const kept: string[] = [];
+    for (const line of lines.slice(-most).reverse()) {
+      const bytes = utf8Bytes(line) + 1;
+      if (bytes > left) break;
+      left -= bytes;
+      kept.unshift(line);
+    }
+    return kept;
+  };
+  const shownRecords = shown(records, MAX_SHOWN_COMMENTS);
+  // Every record shown: the floor's count line for them is not, so its room goes to the unread.
+  if (records.length > 0 && shownRecords.length === records.length) {
+    left += utf8Bytes(countLine(records.length, 1, `in \`${BOARD_FILE}\``)) + 1;
+  }
+  const shownUnread = shown(unseen, MAX_SHOWN_UNREAD);
+  const earlier = records.length - shownRecords.length;
+  const more = unseen.length - shownUnread.length;
+  return [
+    "#### Writer comments",
+    "",
+    ...shownRecords,
+    ...(earlier === 0 ? [] : [countLine(earlier, shownRecords.length, `in \`${BOARD_FILE}\``)]),
+    ...shownUnread,
+    ...(more === 0 ? [] : [countLine(more, shownUnread.length, "not read yet")]),
+    "",
+  ];
+}
+
+/**
  * The status comment: the board at `sha`, with how to approve it, or the approval, and once the
  * scheduler tracks the approved board, its build status (`build`: `status.json` at the board
  * branch's tip `tip`). A questions revision, which plans no task yet, shows its outline and its
@@ -1119,43 +1289,93 @@ function amendLines(board: Board, links: StatusLinks | null): string[] {
 export function renderStatus(input: StatusInput): string {
   const where = briefsUrl(input.repo, input.board, input.sha, input.links ?? null);
   const planningAgain = input.refusal === undefined || input.refusal === null;
-  // The settled and picks sections take the room the rest of the comment leaves, done item lines
-  // included: a render with both at their floor measures that room, and each then shows as many of
-  // its entries as fit (`settledLines()`, `pickLines()`). The settled questions come first, so
-  // their floor is measured with the picks at theirs, and the answered picks show in the room the
-  // settled section leaves.
+  // The settled, picks and writer comments sections take the room the rest of the comment leaves,
+  // done item lines included: a render with each at its floor measures that room, and each then
+  // shows as many of its entries as fit (`settledLines()`, `pickLines()`, `commentLines()`).
+  // The settled questions come first, so their floor is measured with the others at theirs; the
+  // answered picks show in the room the settled section leaves, and the writer comments last.
+  const unread = input.unread ?? [];
   const settledFloor = settledLines(input.board, where, 0);
   const picksFloor = pickLines(input.board, where, 0, planningAgain);
+  // The writer comments section comes last: it shows what the rest of the comment leaves, the
+  // newest lines first, so a board at the planner's caps shows the count lines alone.
+  const commentsFloor = commentLines(input.board, unread, 0);
   const atFloor = statusBody(input, {
     settledFloor,
     settled: settledFloor,
     picksFloor,
     picks: picksFloor,
+    commentsFloor,
+    comments: commentsFloor,
   });
-  if (settledFloor.length === 0 && picksFloor.length === 0) return atFloor;
+  if (settledFloor.length === 0 && picksFloor.length === 0 && commentsFloor.length === 0) {
+    return atFloor;
+  }
   const room = STATUS_BUDGET - utf8Bytes(atFloor) + utf8Bytes(settledFloor.join("\n"));
   const settled = settledLines(input.board, where, room);
-  const withSettled = statusBody(input, { settledFloor, settled, picksFloor, picks: picksFloor });
+  const withSettled = statusBody(input, {
+    settledFloor,
+    settled,
+    picksFloor,
+    picks: picksFloor,
+    commentsFloor,
+    comments: commentsFloor,
+  });
   const picksRoom = STATUS_BUDGET - utf8Bytes(withSettled) + utf8Bytes(picksFloor.join("\n"));
+  const picks = pickLines(input.board, where, picksRoom, planningAgain);
+  // The writer comments take the room the rest leaves, done item lines included: the render with
+  // the settled and picks sections in place and the section at its floor measures it. The done
+  // item lines in the final render get the same room as here, the section's growth given back to
+  // them (`sectionGrowth()`), so the section never pushes the comment past its budget nor cuts them.
+  const withPicks = statusBody(input, {
+    settledFloor,
+    settled,
+    picksFloor,
+    picks,
+    commentsFloor,
+    comments: commentsFloor,
+  });
+  const commentsRoom = STATUS_BUDGET - utf8Bytes(withPicks) + utf8Bytes(commentsFloor.join("\n"));
   return statusBody(input, {
     settledFloor,
     settled,
     picksFloor,
-    picks: pickLines(input.board, where, picksRoom, planningAgain),
+    picks,
+    commentsFloor,
+    comments: commentLines(input.board, unread, commentsRoom),
   });
 }
 
 /**
- * The settled and picks sections `renderStatus()` renders, each at its floor and as rendered in
- * the room the rest of the comment leaves: the settled section, then the picks as the board holds
- * them. The done item lines are cut to the room the comment leaves with both sections at their
- * floor (`statusBody()`), so they never give way to a settled question or an answered pick.
+ * The settled, picks and writer comments sections `renderStatus()` renders, each at its floor and
+ * as rendered in the room the rest of the comment leaves: the settled section, then the picks as
+ * the board holds them, then the writer comments. The done item lines are cut to the room the
+ * comment leaves with every section at its floor (`statusBody()`), so they never give way to a
+ * settled question, an answered pick or a writer comment.
  */
 interface StatusSections {
   settledFloor: readonly string[];
   settled: readonly string[];
   picksFloor: readonly string[];
   picks: readonly string[];
+  /** The writer comments section at its floor: its heading and count lines. */
+  commentsFloor: readonly string[];
+  /** The writer comments section, at its floor and then in the room the rest leaves. */
+  comments: readonly string[];
+}
+
+/**
+ * The room the settled, picks and writer comments sections took past their floors, in bytes: the
+ * room the done item lines leave them, which `statusBody()` gives back to the lines it cuts.
+ */
+function sectionGrowth(sections: StatusSections): number {
+  const growth = (shown: readonly string[], floor: readonly string[]): number =>
+    utf8Bytes(shown.join("\n")) - utf8Bytes(floor.join("\n"));
+  return (
+    growth(sections.settled, sections.settledFloor) +
+    growth(sections.picks, sections.picksFloor) +
+    growth(sections.comments, sections.commentsFloor)
+  );
 }
 
 /** What `renderStatus()` renders. */
@@ -1169,6 +1389,12 @@ interface StatusInput {
   links?: StatusLinks | null;
   /** A refused re-plan's note, which replaces the "the factory is planning again" lines. */
   refusal?: RefusalNote | null;
+  /**
+   * The writer comments above the board's mark that no record gives an outcome for, newest last,
+   * which the comment shows as `not read yet` (`unreadComments()`). Absent when the step that
+   * renders it read no comment.
+   */
+  unread?: readonly UnreadComment[] | null;
 }
 
 /**
@@ -1222,6 +1448,7 @@ function statusBody(input: StatusInput, sections: StatusSections): string {
   }
   // Each task's id links to its brief; the board line at the end links the board once more.
   lines.push("");
+  lines.push(...sections.comments);
   if (board.what_changed !== undefined) {
     lines.push(...changeLines(repo, sha, board.what_changed));
   }
@@ -1330,10 +1557,7 @@ function statusBody(input: StatusInput, sections: StatusSections): string {
         change((id, item) => doneItemLine(cell(id), item)),
       ),
     ].join("\n");
-    const extra =
-      utf8Bytes(sections.settled.join("\n")) -
-      utf8Bytes(sections.settledFloor.join("\n")) +
-      (utf8Bytes(sections.picks.join("\n")) - utf8Bytes(sections.picksFloor.join("\n")));
+    const extra = sectionGrowth(sections);
     const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base) + extra);
     lines.push(
       ...collapsed(

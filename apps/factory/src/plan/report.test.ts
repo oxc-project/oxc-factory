@@ -9,13 +9,19 @@ import {
   tickChanges,
 } from "./answers.ts";
 import {
+  MAX_BOARD_COMMENTS,
+  MAX_COMMENT_REASON_CHARS,
   planOutputSchema,
   type Board,
   type BoardChanges,
+  type BoardComment,
   type PickAnswer,
   type PlanPick,
+  type ReadComment,
   type SettledEntry,
 } from "./board.ts";
+import { writersComments } from "./direction.ts";
+import { planCommandSha256 } from "./amend-command.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { STATUS_BUDGET } from "./fit.ts";
@@ -26,6 +32,11 @@ import {
   MAX_AMEND_IDS,
   MAX_CHANGED_ROWS,
   MAX_SHOWN_AMENDS,
+  MAX_SHOWN_COMMENTS,
+  MAX_SHOWN_REASON_BYTES,
+  MAX_SHOWN_UNREAD,
+  unreadComments,
+  type UnreadComment,
   amendMarker,
   boardChanges,
   notedAmends,
@@ -2293,5 +2304,260 @@ describe("renderImplementing", () => {
     expect(body).toContain("`alice` asked the captain for `implement: run`");
     expect(body).not.toContain("added `implement: run`");
     expect(body).toContain("approved by that label");
+  });
+});
+
+describe("renderStatus with writer comments", () => {
+  /** A comment record on `board.json`'s `comments` list, as a run leaves one. */
+  function record(id: number, outcome: BoardComment["outcome"], by = "alice"): BoardComment {
+    return { id, by, sha256: planCommandSha256(`the body of comment ${id}`), outcome };
+  }
+
+  /** A comment as `issues.listComments` gives it, which `writersComments()` reads. */
+  function listed(
+    id: number,
+    login: string,
+    body: string,
+    association?: string,
+    bot = false,
+  ): {
+    id: number;
+    user: { login: string; type?: string };
+    body: string;
+    created_at: string;
+    author_association?: string;
+  } {
+    return {
+      id,
+      user: { login, ...(bot ? { type: "Bot" } : {}) },
+      body,
+      created_at: "2026-12-05T00:00:00Z",
+      ...(association === undefined ? {} : { author_association: association }),
+    };
+  }
+
+  /** The comments a run would read, as the workflow maps `writersComments()`'s output. */
+  async function read(
+    comments: ReturnType<typeof listed>[],
+    canPush: (login: string) => boolean,
+  ): Promise<ReadComment[]> {
+    const writers = await writersComments(comments, async (login) => canPush(login));
+    return writers.flatMap((comment) =>
+      comment.id === undefined
+        ? []
+        : [{ id: comment.id, by: comment.author, sha256: planCommandSha256(comment.body) }],
+    );
+  }
+
+  const status = (comments: BoardComment[], unread: UnreadComment[] = []): string =>
+    renderStatus({
+      repo: REPO,
+      board: board({ comments, comments_read_through: comments.at(-1)?.id ?? 0 }),
+      sha: SHA,
+      branch: "factory/plan-42",
+      approval: null,
+      unread,
+    });
+
+  it("says what the factory did with each comment, in the planner's own words", () => {
+    const body = status([
+      record(1, { kind: "applied", tasks: ["t01", "t02"], direction: true }),
+      record(2, { kind: "declined", reason: "The docs stay short." }, "bob"),
+      record(3, { kind: "not read", reason: "the board has no such task" }, "carol"),
+    ]);
+    expect(body).toContain("#### Writer comments");
+    expect(body).toContain(
+      "- [Comment](#issuecomment-1) by `alice`: applied (the direction, t01, t02).",
+    );
+    expect(body).toContain(
+      "- [Comment](#issuecomment-2) by `bob`: declined (The docs stay short.).",
+    );
+    expect(body).toContain(
+      "- [Comment](#issuecomment-3) by `carol`: not read (the board has no such task).",
+    );
+  });
+
+  it("shows the newest 8 outcomes, one line each with a link, and counts the earlier comments", () => {
+    const comments = Array.from({ length: MAX_BOARD_COMMENTS }, (_, index) =>
+      record(index + 1, { kind: "applied", tasks: ["t01"], direction: false }),
+    );
+    const body = status(comments);
+    const lines = body.split("\n").filter((line) => line.startsWith("- [Comment](#issuecomment-"));
+    expect(lines).toHaveLength(MAX_SHOWN_COMMENTS);
+    expect(lines[0]).toBe("- [Comment](#issuecomment-93) by `alice`: applied (t01).");
+    expect(lines.at(-1)).toBe("- [Comment](#issuecomment-100) by `alice`: applied (t01).");
+    expect(body).toContain(
+      `- ${MAX_BOARD_COMMENTS - MAX_SHOWN_COMMENTS} more comments are in \`board.json\`.`,
+    );
+  });
+
+  it("shows a writer comment after the mark as not read yet, and no other comment", async () => {
+    const comments = [
+      listed(101, "alice", "Please keep the docs short.", "MEMBER"),
+      listed(102, "dependabot[bot]", "Bump the deps.", "NONE", true),
+      listed(103, "alice", "/plan edit t01 Make it shorter.", "MEMBER"),
+      listed(104, "alice", "@oxc-captain implement this", "MEMBER"),
+      listed(105, "stranger", "Me too.", "NONE"),
+      listed(106, "bob", "And a test.", "CONTRIBUTOR"),
+      listed(107, "carol", "A note.", "MEMBER"),
+    ];
+    // The live check: alice can push, carol cannot.
+    const unread = unreadComments(await read(comments, (login) => login === "alice"), board());
+    expect(unread).toEqual([{ id: 101, by: "alice" }]);
+    const body = status([], unread);
+    expect(body).toContain("- [Comment](#issuecomment-101) by `alice`: not read yet.");
+    for (const dropped of comments.slice(1))
+      expect(body).not.toContain(`#issuecomment-${dropped.id}`);
+  });
+
+  it("shows no unread line for a comment at or below the board's mark", async () => {
+    const comments = [listed(99, "alice", "Please keep the docs short.", "MEMBER")];
+    const marked = board({ comments_read_through: 99 });
+    expect(unreadComments(await read(comments, () => true), marked)).toEqual([]);
+    expect(status([], unreadComments(await read(comments, () => true), marked))).not.toContain(
+      "#issuecomment-99",
+    );
+  });
+
+  it("shows an edited comment whose hash no longer matches as not read yet, beside its outcome", async () => {
+    const edited = listed(201, "alice", "Please keep the docs short.", "MEMBER");
+    const recorded = {
+      id: 201,
+      by: "alice",
+      sha256: planCommandSha256("Please keep the docs shorter."),
+      outcome: { kind: "applied" as const, tasks: ["t01"], direction: false },
+    };
+    const unread = unreadComments(
+      await read([edited], () => true),
+      board({
+        comments: [recorded],
+        comments_read_through: 201,
+      }),
+    );
+    expect(unread).toEqual([{ id: 201, by: "alice" }]);
+    const body = status([recorded], unread);
+    expect(body).toContain("- [Comment](#issuecomment-201) by `alice`: applied (t01).");
+    expect(body).toContain("- [Comment](#issuecomment-201) by `alice`: not read yet.");
+  });
+
+  it("shows a reason whole, cuts one that escapes long, and counts the unread comments it leaves", () => {
+    const plain = "The docs stay short.";
+    // A reason of `<`s escapes to `&lt;`, four bytes a character, so its line cuts it.
+    const escaped = "<".repeat(MAX_COMMENT_REASON_CHARS);
+    const body = status(
+      [
+        record(1, { kind: "declined", reason: plain }),
+        record(2, { kind: "not read", reason: escaped }),
+      ],
+      Array.from({ length: MAX_SHOWN_UNREAD + 2 }, (_, index) => ({
+        id: 300 + index,
+        by: "alice",
+      })),
+    );
+    expect(body).toContain(`- [Comment](#issuecomment-1) by \`alice\`: declined (${plain}).`);
+    const cut = body.split("\n").find((line) => line.startsWith("- [Comment](#issuecomment-2)"))!;
+    expect(cut.endsWith("…).")).toBe(true);
+    expect(new TextEncoder().encode(cut).length).toBeLessThan(MAX_SHOWN_REASON_BYTES + 120);
+    // The newest unread comments are shown, and a line counts the rest.
+    expect(body).toContain("- [Comment](#issuecomment-302) by `alice`: not read yet.");
+    expect(body).toContain("- 2 more comments are not read yet.");
+  });
+
+  it("shows no section for a board that records no comment and reads none", () => {
+    expect(status([])).not.toContain("#### Writer comments");
+  });
+});
+
+describe("renderStatus with writer comments and the other sections at once", () => {
+  it("never pushes the comment past STATUS_BUDGET when done item lines, settled questions and comments compete", () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const records: BoardComment[] = Array.from({ length: MAX_SHOWN_COMMENTS + 1 }, (_, index) => ({
+      id: 1000 + index,
+      by: "alice",
+      sha256: "0".repeat(64),
+      outcome: { kind: "declined", reason: "r".repeat(MAX_COMMENT_REASON_CHARS) },
+    }));
+    const settled = Array.from({ length: 16 }, (_, index) =>
+      settledEntry(`q${index + 1}`, { text: `Settled q${index + 1}? ${"w".repeat(300)}` }),
+    );
+    const tasks = Array.from({ length: 4 }, (_, index) => ({
+      ...board().tasks[1]!,
+      id: `t0${index + 1}`,
+      depends_on: [],
+      done: Array.from({ length: 5 }, () => "d".repeat(200)),
+    }));
+    const render = (summary: string, comments: BoardComment[]) =>
+      renderStatus({
+        repo: REPO,
+        board: board({
+          questions: [],
+          answers: [],
+          out_of_scope: [],
+          summary,
+          settled,
+          tasks,
+          ...(comments.length === 0
+            ? {}
+            : { comments, comments_read_through: comments.at(-1)!.id }),
+        }),
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval: null,
+        unread: [{ id: 5000, by: "bob" }],
+      });
+    for (let size = 15_000; size < STATUS_BUDGET; size += 499) {
+      // Only where the comment without the section has room for the section's floor.
+      if (bytes(render("s".repeat(size), [])) > STATUS_BUDGET - 400) continue;
+      expect(bytes(render("s".repeat(size), records))).toBeLessThanOrEqual(STATUS_BUDGET);
+    }
+  });
+  it("gives the room the writer comments take back to the done item lines, which it never cuts", () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    // Records whose lines differ in length only: the section's floor, its heading and count
+    // lines, is the same for both, so the done item lines get the same room.
+    const records = (reason: string): BoardComment[] =>
+      Array.from({ length: MAX_SHOWN_COMMENTS }, (_, index) => ({
+        id: 1000 + index,
+        by: "alice",
+        sha256: "0".repeat(64),
+        outcome: { kind: "declined", reason },
+      }));
+    // A long done item first: its share of the room cuts it, and the short ones after it leave
+    // the rest of the room to the sections.
+    const tasks = [
+      { ...board().tasks[1]!, id: "t01", depends_on: [], done: ["d".repeat(6000), "e", "f", "g"] },
+    ];
+    const render = (summary: string, comments: BoardComment[]) =>
+      renderStatus({
+        repo: REPO,
+        board: board({
+          questions: [],
+          answers: [],
+          out_of_scope: [],
+          summary,
+          tasks,
+          comments,
+          comments_read_through: comments.at(-1)!.id,
+        }),
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval: null,
+      });
+    const doneLines = (body: string) =>
+      body.split("\n").filter((line) => line.startsWith("Task t01 done "));
+    const shown = (body: string) =>
+      body.split("\n").filter((line) => line.startsWith("- [Comment](#issuecomment-")).length;
+    // A summary that leaves the done item lines about 5000 bytes: the long item's share cuts it,
+    // and the short items leave the sections room for every comment line.
+    const whole = bytes(render("", records("Short.")));
+    const summary = "s".repeat(STATUS_BUDGET - whole + 6000 - 1000);
+    const short = render(summary, records("Short."));
+    const long = render(summary, records("r".repeat(MAX_COMMENT_REASON_CHARS)));
+    expect(doneLines(short)[0]).not.toContain("d".repeat(6000));
+    expect(shown(short)).toBe(MAX_SHOWN_COMMENTS);
+    expect(shown(long)).toBeGreaterThan(0);
+    expect(doneLines(long)).toEqual(doneLines(short));
+    expect(bytes(short)).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(bytes(long)).toBeLessThanOrEqual(STATUS_BUDGET);
   });
 });

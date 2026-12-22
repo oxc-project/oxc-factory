@@ -10,6 +10,7 @@
  */
 import {
   MAX_ANSWER_CHARS,
+  MAX_COMMENT_REASON_CHARS,
   MAX_FEEDBACK,
   MAX_PICK_FOLLOWS_CHARS,
   MAX_PICK_REASON_CHARS,
@@ -57,12 +58,15 @@ import {
   COMMENT_MARGIN,
   MAX_AMEND_IDS,
   MAX_SHOWN_AMENDS,
+  MAX_SHOWN_COMMENTS,
+  MAX_SHOWN_UNREAD,
   MAX_STATUS_BYTES,
   renderStatus,
   STATUS_BUDGET,
   worstPickField,
   worstPickFieldBytes,
   type StatusLinks,
+  type UnreadComment,
 } from "./report.ts";
 import type { BuildStatus, TaskStatus } from "./status.ts";
 
@@ -155,6 +159,34 @@ function worstAmends(): AmendEntry[] {
 }
 
 /**
+ * The longest comment record the status comment shows: `MAX_SHOWN_COMMENTS` records plus one more,
+ * so the line that counts the earlier ones shows too, each by the longest login, from a comment
+ * with the longest id, with a `declined` reason at its cap — the longest outcome a line shows, as
+ * `<`s escape to `&lt;` (four bytes a character), which `MAX_SHOWN_REASON_BYTES` then cuts, so a
+ * real reason never renders larger than this.
+ */
+function worstComments(): BoardComment[] {
+  return Array.from({ length: MAX_SHOWN_COMMENTS + 1 }, (_, index) => ({
+    id: COMMENT_ID - MAX_SHOWN_COMMENTS + index,
+    by: LOGIN,
+    sha256: "0".repeat(64),
+    outcome: { kind: "declined", reason: "<".repeat(MAX_COMMENT_REASON_CHARS) },
+  }));
+}
+
+/**
+ * The longest `not read yet` list the status comment shows: `MAX_SHOWN_UNREAD` comments plus one
+ * more, so the line that counts the rest shows too, each by the longest login, from a comment with
+ * the longest id.
+ */
+function worstUnread(): UnreadComment[] {
+  return Array.from({ length: MAX_SHOWN_UNREAD + 1 }, (_, index) => ({
+    id: COMMENT_ID - MAX_SHOWN_UNREAD + index,
+    by: LOGIN,
+  }));
+}
+
+/**
  * A pick at its longest, as the status comment counts it. A pick the plan leaves open keeps no
  * answer, so the render shows the section's note and its line whole, with `value`, `follows` and
  * `reason` each at their cap (`pickLines()` in `report.ts`). Each keeps the pick's own text,
@@ -221,6 +253,10 @@ function worstBoard(
     // show none.
     amend: worstAmends(),
     plans_read_through: COMMENT_ID,
+    // The writer comments a run read and what it did with them: the render shows the newest
+    // `MAX_SHOWN_COMMENTS` and a line counting the rest, and the mark sits at their newest id.
+    comments: worstComments(),
+    comments_read_through: COMMENT_ID,
     ...(plan.source === undefined ? {} : { source: plan.source }),
   };
 }
@@ -303,7 +339,11 @@ export function worstConfirmTask(id: string): TaskStatus {
  * Each of them shows the longest what-changed list a re-plan can store (`worstChanges()`), which
  * the plan run adds to a board after `checkPlan()` has bounded the plan. The approved board also
  * shows the longest amends section (`worstAmends()`): `/plan` commands change an approved board
- * after every check here, so the section is bounded by its own caps, not by the plan.
+ * after every check here, so the section is bounded by its own caps, not by the plan. So does every
+ * render the writer comments section (`commentLines()`): the newest `MAX_SHOWN_COMMENTS` records
+ * at their longest and the line that counts the earlier ones (`worstComments()`), and the
+ * `not read yet` lines at `MAX_SHOWN_UNREAD` and the line that counts the rest
+ * (`worstUnread()`).
  *
  * Every render shows the picks the board carries too (`plan.picks`): the plan's own open picks
  * whole, each line with `value`, `follows` and `reason` at their caps, escaped as the comment
@@ -338,6 +378,7 @@ export function worstStatusBytes(
     branch: `factory/plan-${BIG}`,
     approval: null,
     links: worstLinks(plan),
+    unread: worstUnread(),
   });
   const other = plan.questions.map((question): BoardAnswer => ({
     question: question.id,
@@ -367,6 +408,7 @@ export function worstStatusBytes(
     approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
     build: { status, tip: SHA },
     links: worstLinks(plan),
+    unread: worstUnread(),
   });
   // A board whose tasks all wait for a writer's confirm: the state cell names the command, and the
   // approved board's own worst case is the longer one, so this render never wins today. It is
@@ -382,6 +424,7 @@ export function worstStatusBytes(
       tip: SHA,
     },
     links: worstLinks(plan),
+    unread: worstUnread(),
   });
   // An implement board and a bump board are approved as they are written, so they never take
   // feedback. A bug board that waits for a writer's approval can, so it takes the re-plan case's
@@ -405,6 +448,7 @@ export function worstStatusBytes(
     branch: `factory/plan-${BIG}`,
     approval: null,
     links: worstLinks(plan),
+    unread: worstUnread(),
   });
   return Math.max(...[published, building, confirming, replanning].map(utf8Bytes));
 }
