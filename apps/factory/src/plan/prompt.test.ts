@@ -715,10 +715,10 @@ describe("the rule for a value a writer left open", () => {
     expect(text).toContain("or a fix turn asks no question");
     expect(text).toContain("`picks` instead");
     expect(text).toContain(
-      "one entry with its `id` (`p1`, `p2`, ...), the `task` it affects, the `value`, what the ask `follows_from` in the direction, and your `reason`",
+      "one entry with its `id` (`p1`, `p2`, ...), the `task` it affects, the `value`, what the ask `follows` in the direction, and your `reason`",
     );
     expect(text).toContain(
-      "A `value` is at most 100 characters; `follows_from` and `reason` are at most 200 each.",
+      "A `value` is at most 100 characters; `follows` and `reason` are at most 200 each.",
     );
     expect(text).toContain(
       "A new pick takes the next id no pick on the previous board used, and ids never restart at `p1`.",
