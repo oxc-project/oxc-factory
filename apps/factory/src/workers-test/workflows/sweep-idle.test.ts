@@ -52,12 +52,11 @@ const LIMIT = 150 * MINUTE;
 const IN_REVIEW = 12;
 const READY = 13;
 
-/** The repository's config, as the sweep reads it: self filing on, with the day's cap. */
+/** The repository's config, as the sweep reads it: self filing on. */
 function configText(): string {
   return JSON.stringify({
     setup: "vp install",
     agents: { self_filing: true },
-    self_filing_max_per_day: 10,
     checks: {
       full: { command: "vp run ready", timeout_ms: 30 * MINUTE },
       fix: { command: "vp run ready:changed", timeout_ms: 20 * MINUTE },

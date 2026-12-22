@@ -4,8 +4,7 @@
  * what the factory knows about the issues it files itself, and decides nothing GitHub can see:
  *
  * - the key → issue map, the truth of what a report's key already filed (`keyed()`, `filed()`);
- * - the day's ledger: its counts, the issues that took a comment or a reopen, and every report
- *   the cap kept (`ledger()`);
+ * - the day's ledger: the issues that took a comment or a reopen that day (`ledger()`);
  * - the boards the sweep watches, by direction issue (`boards()`, `putBoard()`, `removeBoard()`);
  * - the key's pending open, which makes an open safe on a step retry and with two callers, and
  *   the issue's pending comment or reopen, which does the same for a repeat (`decide()`);
@@ -97,15 +96,19 @@ export class FilingAgent extends DurableObject<Env> {
     return (await this.ctx.storage.get<KeyedIssueRecord>(`${KEYED_PREFIX}${key}`)) ?? null;
   }
 
-  /** The repository's filing ledger: today's counts, the issues noted today, and the kept records. */
+  /**
+   * The repository's filing ledger: the day, and the issues noted that day. A ledger stored with
+   * the old day's cap reads as its day and notes alone.
+   */
   async ledger(): Promise<FilingLedger> {
-    return (await this.ctx.storage.get<FilingLedger>(LEDGER_KEY)) ?? emptyLedger();
+    const stored = await this.ctx.storage.get<FilingLedger>(LEDGER_KEY);
+    return stored === undefined ? emptyLedger() : { day: stored.day, noted: stored.noted };
   }
 
   /**
-   * Decides `ask`, and records what the decision spends: the ledger, and the key's pending open.
+   * Decides `ask`, and records what the decision takes: the ledger, and the key's pending open.
    * A repository with `agents.self_filing` off writes nothing and answers no decision. The same
-   * caller asking again gets the same open, without spending the budget twice.
+   * caller asking again gets the same open.
    */
   async decide(ask: FilingAskInput): Promise<FilingAnswer> {
     const key = reportKey(ask.report);

@@ -1,28 +1,19 @@
 /**
  * What the filing step does with one report: open a new issue, comment on the issue its key or
  * the no-chains rule names, reopen an issue closed as completed within a day, wait while another
- * caller holds the key's open, or keep it as a record when the day's budget is spent. It puts
- * `report.ts`'s keys and rules, `budget.ts`'s cap and `text.ts`'s words together, and does no
- * I/O: `./agent.ts` stores the ledger and the pending open, and `./step.ts` reads GitHub and
- * writes.
+ * caller holds the key's open, or record nothing new when the issue already took today's comment
+ * or reopen. It puts `report.ts`'s keys and rules, `budget.ts`'s day notes and `text.ts`'s words
+ * together, and does no I/O: `./agent.ts` stores the ledger and the pending open, and `./step.ts`
+ * reads GitHub and writes.
  *
- * The budget is the repository's own, cut to the deployment's (`filedPerDay()`); a comment or a
- * reopen spends nothing, and happens at most once a day per issue. That day's note is not part of
- * the decision: the step records it through `filing.filed()` once its write succeeded, so a write
- * that fails is tried again rather than counted as done. A repository that does not ask the
- * factory to file (`agents.self_filing`, off by default) gets no decision at all.
+ * No cap limits how many new issues a day opens: one key opens one issue, and a repeat of the key
+ * comments or reopens, at most once a day per issue. That day's note is not part of the decision:
+ * the step records it through `filing.filed()` once its write succeeded, so a write that fails is
+ * tried again rather than counted as done. A repository that does not ask the factory to file
+ * (`agents.self_filing`, off by default) gets no decision at all.
  */
-import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
-import { filedPerDay } from "../environment.ts";
-import {
-  admitReport,
-  keepReport,
-  notedKey,
-  notedToday,
-  rollLedger,
-  type FilingLedger,
-  type NotedIssue,
-} from "./budget.ts";
+import type { RepositoryConfig } from "../environment.ts";
+import { notedKey, notedToday, rollLedger, type FilingLedger, type NotedIssue } from "./budget.ts";
 import {
   chainIssue,
   filingRepo,
@@ -98,11 +89,11 @@ export type FilingDecision =
   | { action: "comment"; key: string; repo: string; issue: number; ledger: FilingLedger }
   /** Reopen `issue`, closed as completed within a day, with the repeat comment. */
   | { action: "reopen"; key: string; repo: string; issue: number; ledger: FilingLedger }
-  /** Keep the report as a record: the day's budget is spent, or the issue already took today's. */
-  | { action: "record"; key: string; reason: "cap" | "noted"; ledger: FilingLedger }
+  /** Write nothing: the key's issue already took today's comment or reopen. */
+  | { action: "record"; key: string; reason: "noted"; ledger: FilingLedger }
   /**
-   * Do nothing but keep the report as a record: another caller holds this key's open (`pending`),
-   * or the comment or reopen of its issue (`noting`), and its lease has not passed.
+   * Write nothing: another caller holds this key's open (`pending`), or the comment or reopen of
+   * its issue (`noting`), and its lease has not passed.
    */
   | { action: "wait"; key: string; reason: "pending" | "noting"; ledger: FilingLedger };
 
@@ -124,10 +115,8 @@ export interface FilingAsk {
   report: Report;
   /** The factory's own repository, and the one the run worked on (`filingRepo()`). */
   repos: FilingRepos;
-  /** The repository's `.agents/environment.json`: whether to file, and the day's cap key. */
-  config: Pick<RepositoryConfig, "agents" | "self_filing_max_per_day">;
-  /** The deployment's caps, which cut the repository's cap (`filedPerDay()`). */
-  caps: DeploymentCaps;
+  /** The repository's `.agents/environment.json`: whether to file. */
+  config: Pick<RepositoryConfig, "agents">;
   /** The key's recorded issue, and its live state; null when the key has none. */
   keyed: KeyedIssue | null;
   /** The labels on the report's own issue and its author, when it has one; else null. */
@@ -169,9 +158,9 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
  * The decision for `ask`:
  *
  * - nothing at all, when the repository has `agents.self_filing` off;
- * - the open it already handed this caller, without spending the budget again, when the key's
- *   pending open is this caller's; a `wait` when the pending open is another caller's and its
- *   lease holds; a caller whose lease has passed takes the open. This holds for every open, also
+ * - the open it already handed this caller again, when the key's pending open is this caller's;
+ *   a `wait` when the pending open is another caller's and its lease holds; a caller whose lease
+ *   has passed takes the open. This holds for every open, also
  *   one that replaces the key's closed issue, so two callers never both create;
  * - a comment on the key's issue, when it is open and has not taken a comment or a reopen today
  *   (its ledger's `noted`, which the step writes after its own write succeeded). A comment or a
@@ -180,9 +169,7 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
  * - a reopen of the key's issue, when it closed as completed within `REOPEN_WINDOW_MS`;
  * - else the issue the report came from, when the App wrote it and it is factory-filed
  *   (`chainIssue()`): a comment there, in the report's own repository;
- * - else a new issue, when the day's budget has room: it spends the budget, and records the
- *   pending open for this caller;
- * - else a kept record, never dropped. A `wait` keeps its report as a record too.
+ * - else a new issue, and the pending open for this caller.
  */
 export function filingDecision(ask: FilingAsk): FilingAnswer {
   if (!filingEnabled(ask.config)) return { decision: null, pending: ask.pending, note: null };
@@ -190,7 +177,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   const { now } = ask;
   const ledger = rollLedger(ask.ledger, now);
   const wait = (reason: "pending" | "noting", pending: PendingOpen | null): FilingAnswer => ({
-    decision: { action: "wait", key, reason, ledger: keepReport(ledger, ask.report, now) },
+    decision: { action: "wait", key, reason, ledger },
     pending,
     note: null,
   });
@@ -231,7 +218,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   const pending = mayOpen && ask.pending?.key === key ? ask.pending : null;
   if (pending !== null) {
     if (pending.leaseUntil <= now) {
-      // The lease passed: this caller takes the open over, without spending the budget again.
+      // The lease passed: this caller takes the open over.
       return open(ledger, { key, caller: ask.caller, leaseUntil: now + PENDING_OPEN_LEASE_MS });
     }
     if (!sameCaller(pending.caller, ask.caller)) return wait("pending", pending);
@@ -268,15 +255,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     }
   }
 
-  const admitted = admitReport(ledger, ask.report, now, filedPerDay(ask.config, ask.caps));
-  if (!admitted.filed) {
-    return {
-      decision: { action: "record", key, reason: "cap", ledger: admitted.ledger },
-      pending: null,
-      note: null,
-    };
-  }
-  return open(admitted.ledger, {
+  return open(ledger, {
     key,
     caller: ask.caller,
     leaseUntil: now + PENDING_OPEN_LEASE_MS,

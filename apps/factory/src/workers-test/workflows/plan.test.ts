@@ -3441,7 +3441,6 @@ describe("the plan Workflow's filing", () => {
       base: null,
     })!;
     expect(await filing().keyed(reportKey(report))).toEqual({ repo: REPO, issue: filed[0] });
-    expect((await filing().ledger()).normal).toBe(1);
 
     // The advance registered the board it advanced: its approved sha, and the revisions on the
     // board branch at the tip it wrote.
@@ -3537,7 +3536,7 @@ describe("the plan Workflow's filing", () => {
     expect(await run.step("advance-file")).toEqual([null]);
     await run.waitForStatus("complete");
     expect(createdIssues()).toEqual([]);
-    expect(await filing().ledger()).toMatchObject({ normal: 0, reserved: 0 });
+    expect(await filing().ledger()).toEqual({ day: null, noted: {} });
   }, 120_000);
 
   it("logs a filing error, and the advance goes on", async () => {
@@ -3670,7 +3669,6 @@ describe("the plan Workflow's filing", () => {
     const run = await open(planTrigger("filing-8"));
     await run.waitForStatus("errored");
     expect(createdIssues()).toEqual([]);
-    expect((await filing().ledger()).normal).toBe(0);
   }, 120_000);
   it("files main:red, holds the board, and builds again once a sweep released it", async () => {
     const task = taskStatus({ state: "building", attempt: 1 });

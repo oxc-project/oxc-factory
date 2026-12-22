@@ -211,8 +211,7 @@ const FILED_VERBS: Readonly<Record<string, string>> = {
   open: "filed as",
   comment: "commented on",
   reopen: "reopened",
-  // A `record` is the day's cap turning the report away, or an issue that already took today's
-  // comment (`filingDecision()`), and the event logs no reason: name neither of them.
+  // A `record` is an issue that already took today's comment or reopen (`filingDecision()`).
   record: "recorded without a new issue",
   wait: "waiting to file",
 };
@@ -228,28 +227,6 @@ function filedLine(fields: Record<string, unknown>): string | null {
   if (verb === undefined) return null;
   const issue = issueOf(fields.issue);
   return `${repo}: ${kind} ${verb}${issue === null ? "" : ` #${issue}`}`;
-}
-
-/** The `sweep-kept` event: the reports the day's cap turned away, each with its kind and time. */
-function keptLines(fields: Record<string, unknown>): string[] | null {
-  const repo = asString(fields.repo);
-  const reports = fields.reports;
-  if (!repo || !Array.isArray(reports)) return null;
-  const lines = [
-    reports.length === 0
-      ? `${repo}: no report kept over the day's cap`
-      : `${repo}: ${counted(reports.length, "report")} kept over the day's cap`,
-  ];
-  for (const report of reports) {
-    if (!isRecord(report)) continue;
-    const kind = asString(report.kind);
-    const title = asString(report.title);
-    const text = kind === "" ? title : title === "" ? kind : `${kind}: ${title}`;
-    if (text === "") continue;
-    const at = utcMinute(report.at);
-    lines.push(at === "" ? text : `${at}  ${text}`);
-  }
-  return lines;
 }
 
 /** The `sweep-release` event: the boards the release woke, and those it left to their advance. */
@@ -295,8 +272,7 @@ function noRepositoryLine(fields: Record<string, unknown>): string | null {
 
 /**
  * The readable lines for an event about a sweep, or null for any other event: the default branch
- * read and the hold's judgement, each report the sweep filed, the reports the day's cap kept, the
- * boards a release woke, the environment's state, and the `main:red` issue it closed. The fields
+ * read and the hold's judgement, each report the sweep filed, the boards a release woke, the environment's state, and the `main:red` issue it closed. The fields
  * are the ones `sweep/workflow.ts` logs; a shape this does not know reads as its fields.
  */
 export function sweepLines(name: string, fields: Record<string, unknown>): string[] | null {
@@ -306,8 +282,6 @@ export function sweepLines(name: string, fields: Record<string, unknown>): strin
       return one(mainReadLine(fields));
     case "sweep-filed":
       return one(filedLine(fields));
-    case "sweep-kept":
-      return keptLines(fields);
     case "sweep-release":
       return one(releaseLine(fields));
     case "sweep-env":

@@ -30,8 +30,7 @@
  * Every GitHub read and write is a step's, as AGENTS.md's Security rule says, and every report
  * goes through the one filing helper (`fileReport()`): the object decides, the step writes. The
  * run reads the repository's config, so with `agents.self_filing` off (the default) nothing is
- * filed. Last, it logs the day's kept-over-cap reports, so the website shows them rather than
- * losing them.
+ * filed.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
@@ -40,7 +39,6 @@ import { buildAgent, filingAgent, planAgent } from "../agents.ts";
 import { websiteUrl } from "../build/progress.ts";
 import {
   defaultBranchHead,
-  deploymentCaps,
   readRepositoryConfig,
   type BuildFailure,
   type RepositoryConfig,
@@ -132,8 +130,6 @@ export interface SweptRepo {
   idle: IdleFiling;
   /** The boards the release woke, and those it left to their own next advance. */
   boards: Boards;
-  /** How many of the ledger's kept reports this sweep logged. */
-  kept: number;
 }
 
 /** What the stuck-run steps of one repository did. */
@@ -254,8 +250,9 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
 
   /**
    * One repository's sweep: the main read and its record, then what that read says to file and to
-   * release, the stuck runs of its boards, and the kept reports. Each is a step of its own, so a
-   * retry repeats only its own write, and a filing that fails is logged and fails nothing.
+   * release, the stuck runs of its boards, the commands and the idle pull requests. Each is a step
+   * of its own, so a retry repeats only its own write, and a filing that fails is logged and fails
+   * nothing.
    */
   async #sweep(repo: string, runId: string, tick: number, step: WorkflowStep): Promise<SweptRepo> {
     const main = await step.do(`sweep-main:${repo}`, GITHUB_RETRY, () =>
@@ -270,7 +267,6 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const idle = main.filing ? await this.#idle(repo, runId, tick, step) : noIdle();
     const closedIssue = main.released ? await this.#closeMainRed(repo, runId, step) : null;
     const boards = main.released ? await this.#release(repo, runId, step) : noBoards();
-    const kept = await this.#logKept(repo, runId, step);
     return {
       repo,
       head: main.head,
@@ -285,7 +281,6 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       commands,
       idle,
       boards,
-      kept,
     };
   }
 
@@ -919,29 +914,6 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * Logs the day's kept-over-cap reports, the ones the day's budget turned away: the ledger keeps
-   * them (`budget.ts`), and a run's log is what the website shows, so they are seen rather than
-   * lost.
-   */
-  async #logKept(repo: string, runId: string, step: WorkflowStep): Promise<number> {
-    const name = `sweep-kept:${repo}`;
-    return await step
-      .do(name, async () => {
-        const kept = (await filingAgent(this.env, repo).ledger()).kept;
-        if (kept.length > 0) log("sweep-kept", { runId, repo, reports: kept });
-        return kept.length;
-      })
-      .catch(async (error: unknown) => {
-        await this.#failed(step, `${name}-failed`, "sweep-kept-failed", {
-          runId,
-          repo,
-          ...describeError(error),
-        });
-        return 0;
-      });
-  }
-
-  /**
    * Logs a best-effort step's failure in a step of its own, so the log is kept once: code outside
    * `step.do` runs again on every replay, and would log it again (AGENTS.md, Workflows). A log
    * that cannot be kept fails nothing, so the sweep goes on either way.
@@ -989,7 +961,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * `fileReport()` with this run's env, caps and website: the App's client and the repository's
+   * `fileReport()` with this run's env and website: the App's client and the repository's
    * config are the step's own, and the object decides what to write.
    */
   async #write(
@@ -1008,7 +980,6 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
       ownLogins,
       report,
       config,
-      caps: deploymentCaps(this.env),
       caller: { run: runId, step: stepName },
       website: websiteUrl(this.env.WEBSITE_URL),
     });

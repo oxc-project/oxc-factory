@@ -57,28 +57,26 @@ The file is also what makes the factory serve a repository at all. It serves one
 | `triage.shadow`              | Whether triage only investigates and records: such a run writes nothing to GitHub. See [triage](triage.md#shadow-mode).                                                                                                                                                                                                                  | `false`                            |
 | `triage.skill`               | The folder under `.agents/skills/` whose `SKILL.md` is the triage agent's core skill. Name another folder, such as `factory-triage`, when `triage` belongs to another tool, like a bot you compare in shadow mode. It may not be another agent's folder or `shared`. See [triage](triage.md#beside-another-bot).                         | `triage`                           |
 | `agents`                     | Which agents act on the repository: `triage`, `review`, `plan`, `rebase`, `captain` and `bump-deps` turn that agent's deliveries or its weekly upgrade off, and `self_filing` turns the factory's own issue filing on. `build` parses, but nothing reads it yet: a board builds while the deployment binds `BUILD_AGENT`.                | all on; `self_filing` off          |
-| `self_filing_max_per_day`    | The most issues the factory may file itself for the repository in a day, besides the 2 it keeps for `main:red` and a stuck run. It only lowers the deployment's `FACTORY_MAX_FILED_PER_DAY`.                                                                                                                                             | 5                                  |
 | `review.scope`               | What review handles: `all` reviews every pull request; `factory` starts a review only on the factory's own pull requests, and leaves a person's alone, unless a hand-over reaches it. See [review](review.md#scope).                                                                                                                     | `all`                              |
 
-A file may hold only these keys. One the schema does not name is an invalid file, which the factory logs as `environment-invalid` and treats as no file at all: every agent off.
+A file may hold only these keys. One the schema does not name is an invalid file, which the factory logs as `environment-invalid` and treats as no file at all: every agent off. A retired key is the exception: `self_filing_max_per_day`, the old day's cap on self-filed issues, is accepted and ignored, so an older file stays valid (`RETIRED_CONFIG_KEYS` in `src/environment.ts`). A run's `environment-unread-keys` warning names it, so it can be taken out.
 
 ## The caps
 
 A deployment caps what a repository may ask for, from its Worker bindings, so one deployment serves repositories with very different needs. The bindings are in [README's Configuration section](../../README.md#configuration).
 
-| Binding                     | What it caps                                                                                                        | Default      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------ |
-| `FACTORY_MAX_INSTANCE`      | The sandbox's instance. An ask above the cap runs at the cap.                                                       | `standard-4` |
-| `FACTORY_MAX_BUILD_MS`      | The environment build's time limit. A higher ask is cut to the cap, and the cap to 45 minutes.                      | 30 minutes   |
-| `FACTORY_MAX_CACHE_BYTES`   | The build cache's archive, per repository. A larger one is not stored.                                              | 20 GiB       |
-| `FACTORY_MAX_FILED_PER_DAY` | The issues the factory may file itself in a day. `self_filing_max_per_day` only lowers it.                          | 5            |
-| `FACTORY_SANDBOX_BACKENDS`  | The sandbox backends a repository may ask for, comma separated. Absent, empty or invalid allows the container only. | `container`  |
+| Binding                    | What it caps                                                                                                        | Default      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `FACTORY_MAX_INSTANCE`     | The sandbox's instance. An ask above the cap runs at the cap.                                                       | `standard-4` |
+| `FACTORY_MAX_BUILD_MS`     | The environment build's time limit. A higher ask is cut to the cap, and the cap to 45 minutes.                      | 30 minutes   |
+| `FACTORY_MAX_CACHE_BYTES`  | The build cache's archive, per repository. A larger one is not stored.                                              | 20 GiB       |
+| `FACTORY_SANDBOX_BACKENDS` | The sandbox backends a repository may ask for, comma separated. Absent, empty or invalid allows the container only. | `container`  |
 
 A binding that is absent or invalid falls back to the code default.
 
 ## Self filing
 
-`agents.self_filing` turns the factory's own issue filing on for the repository, and `self_filing_max_per_day` caps the issues it files there in a day. The switch is off by default, and the cap defaults to 5, from 1 to 20. The deployment's `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and the repository's key only lowers it. Two more issues a day are kept for `main:red` and a stuck run, which no other kind can spend.
+`agents.self_filing` turns the factory's own issue filing on for the repository. The switch is off by default. There is no daily cap on the issues it files: one problem's key opens one issue, and a repeat of that key comments on it or reopens it, at most once a day per issue.
 
 The limits of what gets filed are the factory's own, and a repository cannot change them:
 
@@ -86,7 +84,7 @@ The limits of what gets filed are the factory's own, and a repository cannot cha
 - a command with no answer: 2 hours past its run's own timeouts (`COMMAND_GRACE_MS` in `src/filing/command.ts`);
 - a stuck run: past its stage's own step timeout, plus the wait a turn may take on a transient model error (`stageLimits()` in `src/sweep/stuck.ts`).
 
-Turn `agents.self_filing` on only after the deployment that carries the sweep is live: the `sweep` Workflow and its `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good. [Self-filing and the sweep](self-filing.md) has the rest: the label, the kinds, the cap, the hold and the sweep.
+Turn `agents.self_filing` on only after the deployment that carries the sweep is live: the `sweep` Workflow and its `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good. [Self-filing and the sweep](self-filing.md) has the rest: the label, the kinds, the repeats, the hold and the sweep.
 
 ## The build cache
 
@@ -114,6 +112,6 @@ On a runner, `setup` is unused: the sandbox workflow's own setup steps take its 
 
 ## Which keys a run reads
 
-The factory reads every key above on the run that needs it. It also keeps a list of the keys it reads in its own right (`READ_CONFIG_KEYS` in `src/environment.ts`), and a run logs one warning, `environment-unread-keys`, naming each key the file sets that this list leaves out: `sandbox`, `build_cache`, `agents`, `self_filing_max_per_day` and `review`. Each of them changes a run today (the sandbox backend, the cache, the agent switches, the filing budget and the review's scope), but the list has not caught up, so a file that sets one gets the warning anyway. A file holding only `setup`, `env` and `cache_key_files` logs none.
+The factory reads every key above on the run that needs it. It also keeps a list of the keys it reads in its own right (`READ_CONFIG_KEYS` in `src/environment.ts`), and a run logs one warning, `environment-unread-keys`, naming each key the file sets that this list leaves out: `sandbox`, `build_cache`, `agents` and `review`. Each of them changes a run today (the sandbox backend, the cache, the agent switches and the review's scope), but the list has not caught up, so a file that sets one gets the warning anyway. The warning also names a retired key the file still sets, `self_filing_max_per_day`, which nothing reads. A file holding only `setup`, `env` and `cache_key_files` logs none.
 
 The file is under `.agents/`, which neither triage nor bump-deps may change.

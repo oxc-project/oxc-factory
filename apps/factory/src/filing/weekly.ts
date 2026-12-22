@@ -3,8 +3,8 @@
  * (`./weekly-workflow.ts`) files one for each week and repository, keyed by the week in the filing record, so a re-delivered cron adopts the issue
  * it made instead of filing a second one (#208). The issue is the factory's own — the App writes
  * it, it carries `factory: self-filed`, and its body holds the marker `filedMarker()` puts in a
- * filed body — but it is not a problem report: `src/filing/step.ts` never asks the day's budget
- * for it (`decide()`), so the weekly upgrade spends none of the issues a day may file.
+ * filed body — but it is not a problem report: `src/filing/step.ts` never asks `decide()` for
+ * it.
  *
  * Pure: no Durable Object, no I/O, so it is unit-tested. `src/filing/step.ts` files it.
  */

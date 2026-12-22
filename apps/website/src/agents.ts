@@ -18,7 +18,7 @@ export const AGENTS: readonly Agent[] = [
     id: "sweep",
     name: "sweep",
     description:
-      "The hourly sweep of the default branch: it reads the checks on main and keeps the record the build hold is judged by, so a red main holds new builds until a full sweep sees it green, and a release wakes every approved board. It files what only a clock finds — a red main, a broken environment, a stuck run, an idle App pull request, a command with no answer — as one `factory: self-filed` issue each, capped per day; a report over the cap is kept and logged in the run rather than lost. A self-filed issue starts no run.",
+      "The hourly sweep of the default branch: it reads the checks on main and keeps the record the build hold is judged by, so a red main holds new builds until a full sweep sees it green, and a release wakes every approved board. It files what only a clock finds — a red main, a broken environment, a stuck run, an idle App pull request, a command with no answer — as one `factory: self-filed` issue per problem, which a repeat comments on or reopens at most once a day. A self-filed issue starts no run.",
     workflow: "sweep",
     schedule: "Hourly, all day UTC",
   },

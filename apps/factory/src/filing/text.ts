@@ -4,7 +4,7 @@
  * no log text, nothing copied from an issue or a pull request, and never the implementer's stated
  * reason — `report.ts` keeps that out of a report by construction, and this module takes only
  * numbers, ids and the factory's own phrases. A filed body is never edited; a repeat of the same
- * key goes in one capped comment (`repeatComment()`), or only in the ledger's kept records.
+ * key goes in one capped comment (`repeatComment()`), or only in the day's note.
  *
  * Paths appear only inside the phrases `failurePhrase()` and `failureSummary()` write, already
  * through `inlineCode()`, so no closing keyword stays live; the ids this module adds go through
@@ -15,7 +15,7 @@ import { inlineCode } from "../markdown.ts";
 import { failureSummary } from "../plan/report.ts";
 import { reportKey, reportSource, type Report, type UnansweredReport } from "./report.ts";
 
-/** The most repeat lines the one repeat comment holds; later repeats stay in the record alone. */
+/** The most repeat lines the one repeat comment holds; later repeats add no line. */
 export const MAX_REPEAT_LINES = 10;
 
 /**

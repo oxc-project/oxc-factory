@@ -4,7 +4,7 @@
  * (`src/filing/step.ts`) against the fake GitHub's live answers.
  *
  * The pure decisions are unit-tested in Node (`src/filing/decide.test.ts`); what is tested here is
- * the live object: the boards the sweep watches, the day's ledger and its cap, the key → issue
+ * the live object: the boards the sweep watches, the day's ledger with no cap, the key → issue
  * map, the pending open that makes an open safe on a step retry and with two callers, and the
  * helper's writes — the adoption of a marker match before every create, the new issue a closed
  * key's issue is replaced with, one `main:red` issue for several boards, the one marked comment a
@@ -17,12 +17,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
-import {
-  DEFAULT_CONFIG,
-  deploymentCaps,
-  type DeploymentCaps,
-  type RepositoryConfig,
-} from "../../environment.ts";
+import { DEFAULT_CONFIG, type RepositoryConfig } from "../../environment.ts";
 import type { FilingAgent, FilingAskInput } from "../../filing/agent.ts";
 import { emptyLedger, ledgerDay } from "../../filing/budget.ts";
 import {
@@ -60,11 +55,6 @@ const CONFIG: RepositoryConfig = {
 /** The caller of one step of one run. */
 const CALLER: FilingCaller = { run: "build-1-aaaaaaaa", step: "file-failure" };
 
-/** The deployment's caps, from the Worker's own bindings. */
-function caps(): DeploymentCaps {
-  return deploymentCaps(env);
-}
-
 /** The repository's filing records, as a step reaches them. */
 function filing(): DurableObjectStub<FilingAgent> {
   return filingAgent(env, REPO);
@@ -90,7 +80,7 @@ function failure(issue: number): Report {
   return report;
 }
 
-/** A stuck run on `t02` of issue #1, one of the reserved kinds. */
+/** A stuck run on `t02` of issue #1. */
 function stuck(run: string): Report {
   return stuckRunReport({ repo: REPO, issue: 1, task: "t02", run, agent: "build" });
 }
@@ -100,7 +90,6 @@ function ask(report: Report, overrides: Partial<FilingAskInput> = {}): FilingAsk
   return {
     report,
     config: CONFIG,
-    caps: caps(),
     keyed: null,
     own: null,
     caller: CALLER,
@@ -141,7 +130,6 @@ async function file(
         botLogin,
         ownLogins,
         config: CONFIG,
-        caps: caps(),
         caller: CALLER,
         now: NOW,
         ...input,
@@ -178,12 +166,11 @@ describe("the filing object", () => {
     expect(await filing().boards()).toEqual([{ issue: 3, revision: 2, approved: REV }]);
   });
 
-  it("opens one issue for a report, and spends the day's budget", async () => {
+  it("opens one issue for a report, and records the pending open", async () => {
     const answer = await filing().decide(ask(failure(225)));
     expect(answer.decision?.action).toBe("open");
-    expect(answer.decision?.ledger.normal).toBe(1);
     expect(answer.pending?.caller).toEqual(CALLER);
-    expect((await filing().ledger()).normal).toBe(1);
+    expect(await filing().ledger()).toEqual({ day: ledgerDay(NOW), noted: {} });
   });
 
   it("comments once on the key's open issue, and files no second one", async () => {
@@ -194,7 +181,6 @@ describe("the filing object", () => {
     const first = await filing().decide(ask(report, { keyed }));
     expect(first.decision?.action).toBe("comment");
     expect(first.decision?.action === "comment" && first.decision.issue).toBe(12);
-    expect(first.decision?.ledger.normal).toBe(0);
     // The day's note waits for the step's write: `filed()` records it.
     expect((await filing().ledger()).noted).toEqual({});
     await filing().filed({ key, repo: REPO, issue: 12, noted: NOW });
@@ -202,7 +188,6 @@ describe("the filing object", () => {
     const second = await filing().decide(ask(report, { keyed, now: NOW + 60_000 }));
     expect(second.decision?.action).toBe("record");
     expect(second.decision?.action === "record" && second.decision.reason).toBe("noted");
-    expect(await filing().ledger()).toMatchObject({ normal: 0, reserved: 0 });
   });
 
   it("reopens an issue closed as completed within 24 hours, with its comment", async () => {
@@ -222,63 +207,47 @@ describe("the filing object", () => {
     );
     expect(answer.decision?.action).toBe("reopen");
     expect(answer.decision?.action === "reopen" && answer.decision.issue).toBe(12);
-    expect(answer.decision?.ledger.normal).toBe(0);
   });
 
-  it("keeps the day's cap: the 6th and 7th filings are reserved kinds, the 8th is refused", async () => {
-    for (let index = 0; index < 5; index++) {
+  it("sets no daily cap: every new key of any kind opens its own issue", async () => {
+    for (let index = 0; index < 30; index++) {
       expect((await filing().decide(ask(failure(index + 1)))).decision?.action).toBe("open");
     }
-    expect((await filing().decide(ask(failure(6)))).decision?.action).toBe("record");
     expect((await filing().decide(ask(mainRedReport(REPO)))).decision?.action).toBe("open");
     expect((await filing().decide(ask(stuck("build-2")))).decision?.action).toBe("open");
-    expect((await filing().decide(ask(stuck("build-3")))).decision?.action).toBe("record");
-    const ledger = await filing().ledger();
-    expect(ledger.normal).toBe(5);
-    expect(ledger.reserved).toBe(2);
-    expect(ledger.kept).toHaveLength(2);
-    // Midnight UTC starts both budgets over, and keeps the day's records.
-    const next = await filing().decide(ask(failure(7), { now: TOMORROW }));
-    expect(next.decision?.action).toBe("open");
-    expect(await filing().ledger()).toMatchObject({ normal: 1, reserved: 0, kept: ledger.kept });
+    expect((await filing().decide(ask(stuck("build-3")))).decision?.action).toBe("open");
+    expect(await filing().ledger()).toEqual({ day: ledgerDay(NOW), noted: {} });
   });
 
-  it("spends nothing on a comment or a reopen, even with the day's budget spent", async () => {
-    for (let index = 0; index < 5; index++) {
-      await filing().decide(ask(failure(index + 1)));
-    }
-    const report = failure(300);
-    const key = reportKey(report);
-    await filing().filed({ key, repo: REPO, issue: 77 });
-    const comment = await filing().decide(
-      ask(report, {
-        keyed: { repo: REPO, issue: 77, open: true, closedReason: null, closedAt: null },
-      }),
-    );
-    expect(comment.decision?.action).toBe("comment");
-    const reopen = await filing().decide(
-      ask(failure(301), {
-        keyed: {
-          repo: REPO,
-          issue: 78,
-          open: false,
-          closedReason: "completed",
-          closedAt: NOW - 1000,
-        },
-      }),
-    );
-    expect(reopen.decision?.action).toBe("reopen");
-    expect(await filing().ledger()).toMatchObject({ normal: 5, reserved: 0, kept: [] });
+  it("reads a ledger stored under the old day's cap as its day and notes alone", async () => {
+    await runInDurableObject(filing(), async (_agent, state) => {
+      await state.storage.put("ledger", {
+        day: ledgerDay(NOW),
+        normal: 5,
+        reserved: 2,
+        noted: { [`${REPO}#12`]: ledgerDay(NOW) },
+        kept: [{ key: "k", kind: "main", title: "t", at: NOW }],
+      });
+    });
+    expect(await filing().ledger()).toEqual({
+      day: ledgerDay(NOW),
+      noted: { [`${REPO}#12`]: ledgerDay(NOW) },
+    });
+    expect((await filing().decide(ask(failure(6)))).decision?.action).toBe("open");
+    expect(await filing().ledger()).toEqual({
+      day: ledgerDay(NOW),
+      noted: { [`${REPO}#12`]: ledgerDay(NOW) },
+    });
   });
 
-  it("answers the same caller with the same open, without spending the budget again", async () => {
+  it("answers the same caller with the same open", async () => {
     const first = await filing().decide(ask(failure(225)));
     const second = await filing().decide(ask(failure(225)));
     expect(second.decision?.action).toBe("open");
     expect(second.decision?.action === "open" && second.decision.body).toBe(
       first.decision?.action === "open" ? first.decision.body : "",
     );
-    expect((await filing().ledger()).normal).toBe(1);
+    expect(second.pending).toEqual(first.pending);
   });
 
   it("tells another caller to wait while the open's lease holds, then lets it take the open", async () => {
@@ -291,7 +260,6 @@ describe("the filing object", () => {
     );
     expect(taken.decision?.action).toBe("open");
     expect(taken.pending?.caller).toEqual(other);
-    expect((await filing().ledger()).normal).toBe(1);
   });
 
   it("gives one caller the open that replaces a closed issue, and tells the other to wait", async () => {
@@ -313,7 +281,6 @@ describe("the filing object", () => {
     expect(second.decision?.action).toBe("wait");
     expect(second.decision?.action === "wait" && second.decision.reason).toBe("pending");
     expect(second.pending?.caller).toEqual(CALLER);
-    expect((await filing().ledger()).normal).toBe(1);
   });
 
   it("gives one caller the comment on the key's issue, and tells a second to wait", async () => {
@@ -328,8 +295,6 @@ describe("the filing object", () => {
     const second = await filing().decide(ask(report, { keyed, caller: other }));
     expect(second.decision?.action).toBe("wait");
     expect(second.decision?.action === "wait" && second.decision.reason).toBe("noting");
-    // The wait keeps its report as a record, so it is never dropped.
-    expect((await filing().ledger()).kept.map((one) => one.key)).toEqual([key]);
     // The first caller's retry is the same caller: it gets the comment again.
     const retry = await filing().decide(ask(report, { keyed, now: NOW + 60_000 }));
     expect(retry.decision?.action).toBe("comment");
