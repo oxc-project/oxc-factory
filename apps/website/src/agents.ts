@@ -3,7 +3,7 @@
  * an agent here is enough to get its runs and logs on the website.
  */
 export interface Agent {
-  /** URL segment, e.g. /agents/bump-deps. */
+  /** URL segment, e.g. /agents/triage. */
   id: string;
   name: string;
   description: string;
@@ -14,14 +14,6 @@ export interface Agent {
 }
 
 export const AGENTS: readonly Agent[] = [
-  {
-    id: "bump-deps",
-    name: "bump-deps",
-    description:
-      "Follows the repository's bump-deps skill to upgrade dependencies and toolchain pins, fixes breaking changes until `vp run ready` passes, and opens an auto-merging pull request.",
-    workflow: "bump-deps",
-    schedule: "Mondays 02:00 UTC",
-  },
   {
     id: "sweep",
     name: "sweep",
@@ -48,14 +40,14 @@ export const AGENTS: readonly Agent[] = [
     id: "plan",
     name: "plan",
     description:
-      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and labels the issue plan: ready. A maintainer's plan: approved starts the build: plan schedules the board's tasks and records their progress in status.json, shown on the board page at /plans/<owner>/<repository>/<number>.",
+      "Turns a direction issue into a task board when a maintainer labels it plan: run: follows the repository's plan skill to write tasks with file areas and done conditions, commits the board to factory/plan-<number>, and labels the issue plan: ready. A maintainer's plan: approved starts the build: plan schedules the board's tasks and records their progress in status.json, shown on the board page at /plans/<owner>/<repository>/<number>. Each week's cron files the weekly dependency upgrade as an issue and hands it to plan, which writes it as a one-task board and approves it as the factory's own hand-off.",
     workflow: "plan",
   },
   {
     id: "build",
     name: "build",
     description:
-      "Builds one task of an approved plan board: follows the repository's build skill to implement it within the task's file area, opens a pull request from factory/build-<number>-<task> for the review agent, and runs fix rounds on review findings or a conflict. The review agent merges a task only when the policy's auto_merge[\"planned-task\"] lists every path it changes; otherwise a person merges it.",
+      "Builds one task of an approved plan board: follows the repository's build skill to implement it within the task's file area, opens a pull request from factory/build-<number>-<task> for the review agent, and runs fix rounds on review findings, a conflict or a writer's /fix comment. A bump board's task is the weekly dependency upgrade, built under the repository's bump-deps skill. The review agent merges a task only when the policy lists every path it changes: auto_merge[\"planned-task\"] for a planned task, auto_merge[\"bump-deps\"] for a bump task; otherwise a person merges it.",
     workflow: "build",
   },
   {

@@ -1,6 +1,6 @@
 ---
 name: build
-description: Build one task of an approved plan in oxc-factory. Use when you build a planned task inside its file area, build an issue that a maintainer labeled `implement: run`, fix a task after a review, answer a writer's `/fix` request, or build a task again after a conflict.
+description: Build one task of an approved plan in oxc-factory. Use when you build a planned task inside its file area, build the week's dependency upgrade, build an issue that a maintainer labeled `implement: run`, fix a task after a review, answer a writer's `/fix` request, or build a task again after a conflict.
 ---
 
 # Building planned tasks in oxc-factory
@@ -19,6 +19,14 @@ oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, w
 ## Building an issue as it stands (`implement: run`)
 
 Here the task is the issue itself. The task's title is the issue's title, and the brief is the issue's body. No planner comes in between. The area is the whole repository, except the files the factory never commits from such a task. The prompt lists those files. Build what the issue asks for, and nothing more. If the issue is not clear, or it needs a file you may not change (a workflow, a skill, a config file or a manifest), return `implemented: false`. Say what a maintainer must do or decide. The issue may need `plan: run` instead.
+
+## Building the week's bump task
+
+The weekly dependency upgrade is a one-task board whose `source` is `bump`. Its brief sends you to `.agents/skills/bump-deps/SKILL.md`, which the prompt pastes in full. Follow it: it says where this repository keeps a version and how far to move it.
+
+The task works like any other, with one difference: the factory checks it against the upgrade's own rules, not a planned task's. It commits only registry versions in `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`, only re-pinned actions under `.github/`, and nothing under `.agents/` or `.vite-hooks/`, no patch file, and no package manager settings file. A change it refuses throws away the whole task.
+
+The pull request shows the upgrade report beside your summary, so put every upgrade in the report's `upgraded` field, every upgrade you left alone in `skipped` with its reason, and the source changes in `codeChanges`. A fix round keeps that list current.
 
 ## Your report
 
