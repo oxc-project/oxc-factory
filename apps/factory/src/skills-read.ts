@@ -1,6 +1,6 @@
 /**
  * Reading an agent's skills at one commit: the core skill its prompt pastes whole, and the index
- * of the extras it may load with `load_skill`.
+ * of the extras it may load with `activate_skill`.
  *
  * `steps.ts` imports `cloudflare:workflows`, so no Node test can import it. This module is the
  * read without the import: the core skill into a typed result (missing, a file's text, or another
@@ -21,21 +21,19 @@
  * with the index's names, sizes, sources and hashes; at warn, `extra-skill-invalid` for each skill
  * left out, with its path and reason. A body is never logged.
  */
+import { formatSkillDiagnostic, loadSkillCatalog } from "agents/skills";
 import { decodeBase64Utf8, httpStatus, type Octokit, type RepoRef } from "./github.ts";
 import { log } from "./log.ts";
 import {
-  buildSkills,
+  chooseSkills,
   coreSkillKey,
-  extraSkillFolder,
   extraSkillTarget,
   MAX_SKILL_BYTES,
   SKILLS_DIR,
-  type LeftOutSkill,
   type SkillAgent,
   type SkillFile,
-  type SkillIndexEntry,
-  type SkillSet,
   type SkillSource,
+  skillSource,
 } from "./skills.ts";
 
 /** The folder `.agents`, and the `skills` folder below it, read from the one constant. */
@@ -56,21 +54,18 @@ export type CoreSkillFailure = Exclude<CoreSkillRead, { kind: "file" }>;
 export interface SkillsRead {
   /** The core skill, or why the run cannot have one. */
   core: CoreSkillRead;
-  /** The `<skills>` index's entries, sorted by name: the factory's extras first, then the repo's. */
-  index: SkillIndexEntry[];
-  /** The bodies `load_skill` answers from, by name. */
-  skills: SkillSet;
-  /** The skills left out of the index, each with its reason. */
-  leftOut: LeftOutSkill[];
+  /** The files Think's catalog is built from, first one of a name first. */
+  skills: SkillFile[];
+  /** The names a turn is offered. */
+  names: string[];
 }
 
 /** What `readSkillsAt()` in `steps.ts` gives its caller: the core is known to be a usable file. */
 export interface ReadSkills {
   /** The core skill's text, pasted whole into the prompt, and where it came from. */
   core: { text: string; source: SkillSource };
-  index: SkillIndexEntry[];
-  skills: SkillSet;
-  leftOut: LeftOutSkill[];
+  skills: SkillFile[];
+  names: string[];
 }
 
 /** What `readSkills()` reads. */
@@ -198,17 +193,16 @@ async function repoExtras(
   entries: readonly TreeEntry[],
   agent: SkillAgent,
   corePaths: readonly string[],
-): Promise<{ files: SkillFile[]; skipped: LeftOutSkill[] }> {
+  leaveOut: (path: string, reason: string) => void,
+): Promise<SkillFile[]> {
   const files: SkillFile[] = [];
-  const skipped: LeftOutSkill[] = [];
   for (const entry of entries) {
     if (entry.type !== "blob" || entry.path === undefined || entry.sha === undefined) continue;
     const path = `${SKILLS_DIR}/${entry.path}`;
     if (!(extraSkillTarget(path)?.includes(agent) ?? false)) continue;
     if (corePaths.includes(path)) continue;
-    const name = extraSkillFolder(path);
     if ((entry.size ?? 0) > MAX_SKILL_BYTES) {
-      skipped.push({ path, name, source: "repo", reason: "over the 32 KB body limit" });
+      leaveOut(path, "over the 32 KB limit");
       continue;
     }
     const { data } = await github.rest.git.getBlob({ ...ref, file_sha: entry.sha });
@@ -219,7 +213,7 @@ async function repoExtras(
     );
     files.push({ path, text: decodeBase64Utf8(data.content), source: "repo", hasFiles });
   }
-  return { files, skipped };
+  return files;
 }
 
 /**
@@ -235,37 +229,28 @@ export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
 
   const core = await readCoreSkill(input);
 
+  const leaveOut = (path: string, reason: string) =>
+    log("extra-skill-invalid", { runId, agent, path, reason }, "warn");
   const tree = await extraTree(github, ref, sha);
-  let extras: { files: SkillFile[]; skipped: LeftOutSkill[] } = { files: [], skipped: [] };
+  let repo: SkillFile[] = [];
   if (tree.kind === "truncated") {
     // A tree too large to list is not a failure: a bad extra skill must never fail a run, so the
     // run goes on with the factory's extras alone.
-    log(
-      "extra-skill-invalid",
-      { runId, agent, path: SKILLS_DIR, reason: "the tree is too large to list" },
-      "warn",
-    );
+    leaveOut(SKILLS_DIR, "the tree is too large to list");
   } else if (tree.kind === "listed") {
-    extras = await repoExtras(github, ref, tree.entries, agent, corePaths);
+    repo = await repoExtras(github, ref, tree.entries, agent, corePaths, leaveOut);
   }
 
-  const built = buildSkills({ agent, factory, repo: extras.files });
-  const leftOut = [...built.leftOut, ...extras.skipped];
-  // The set is named by the agent whose skills these are: the build agent's self-review read
-  // walks `review`, and logs it as that set. Never a body, only what the index states.
-  log("skills-indexed", {
-    runId,
-    agent,
-    set: agent,
-    names: built.index.map((entry) => entry.name),
-    sizes: built.index.map((entry) => entry.characters),
-    sources: built.index.map((entry) => entry.source),
-    hashes: built.index.map((entry) => entry.hash),
-  });
-  for (const skill of leftOut) {
-    log("extra-skill-invalid", { runId, agent, path: skill.path, reason: skill.reason }, "warn");
+  const { files, leftOut } = chooseSkills({ agent, factory, repo });
+  for (const { path, reason } of leftOut) leaveOut(path, reason);
+  // The catalog a turn gets, for its names and for what it leaves out.
+  const catalog = await loadSkillCatalog([skillSource("run", () => files)]);
+  for (const diagnostic of catalog.diagnostics) {
+    leaveOut(SKILLS_DIR, formatSkillDiagnostic(diagnostic));
   }
-  return { core, index: built.index, skills: built.skills, leftOut };
+  const names = catalog.skills.map(({ skill }) => skill.name);
+  log("skills-indexed", { runId, agent, set: agent, names });
+  return { core, skills: files, names };
 }
 
 /**

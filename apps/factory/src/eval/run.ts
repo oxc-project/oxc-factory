@@ -128,7 +128,7 @@ export interface PlanRunOptions {
   root: readonly string[];
   /** The repository's plan skill at the case's commit, as the plan prompt shows it. */
   skill: string;
-  /** The extras at the case's clone, which join the case's skills in the turn's index. */
+  /** The extras at the case's clone, which join the case's skills in the turn's catalog. */
   cloneSkills?: readonly SkillFile[];
   /** The most model calls the turn may make; the case's cap when absent. */
   limit?: number;
@@ -215,13 +215,12 @@ export async function runChangeCase(
   options: ChangeRunOptions,
 ): Promise<CaseScore> {
   const budget = options.limit ?? changeStepBudget(entry, options.board);
-  // The turn's skills: the case's, and the extras at its clone, as the prompt's `<skills>` block
-  // lists them and `load_skill` answers from them.
-  const skills = changeTurnSkills(entry, options.cloneSkills);
+  // The turn's skills: the case's, and the extras at its clone, as the system prompt
+  // lists them and `activate_skill` answers from them.
+  const skills = await changeTurnSkills(entry, options.cloneSkills);
   const prepared = changePrompt({
     entry,
     skill: options.skill,
-    index: skills.index,
     board: options.board,
     steps: budget,
   });
@@ -232,7 +231,7 @@ export async function runChangeCase(
     tools: options.tools,
     system: changeSystemPrompt(),
     prompt: prepared.prompt,
-    skills: skills.skills,
+    skills,
     limit: budget,
   });
   const outcome = (finished: boolean, reason: string, change: ChangeRun | null): EvalOutcome => ({

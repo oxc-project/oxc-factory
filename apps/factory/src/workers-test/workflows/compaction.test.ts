@@ -113,7 +113,7 @@ describe("a turn that overflows its context window", () => {
       {
         when: "A direction",
         times: 1,
-        toolCalls: [{ name: "load_skill", args: { name: "lint" } }],
+        toolCalls: [{ name: "activate_skill", args: { name: "lint" } }],
       },
       {
         when: "A direction",

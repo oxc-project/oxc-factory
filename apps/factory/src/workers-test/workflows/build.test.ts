@@ -8,6 +8,7 @@
  * best-effort GitHub writes whose `advance`s start plan runs that would outlive the test. Every
  * other step runs against the fakes.
  */
+import { loadSkillCatalog } from "agents/skills";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -18,7 +19,7 @@ import { SELF_REVIEW_STEP_BUDGET, SELF_REVIEW_TURN_MS } from "../../build/budget
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
-import { fakeModel } from "../fakes/model.ts";
+import { fakeModel, systemText } from "../fakes/model.ts";
 import { reset, setupFakes, startRun, teardownFakes, type RunModifier } from "../fakes/runs.ts";
 
 /** Mocks load-task's result with `loaded`, and the steps that would start plan runs. */
@@ -355,7 +356,7 @@ describe("the build agent's run", () => {
       // it found, then reports again.
       {
         toolCalls: [
-          { name: "load_skill", args: { name: "check" }, id: "load-check" },
+          { name: "activate_skill", args: { name: "check" }, id: "load-check" },
           { name: "run_command", args: { command: FIX } },
         ],
         times: 1,
@@ -396,7 +397,6 @@ describe("the build agent's run", () => {
       expect(reviewSkills).toMatchObject({
         ok: true,
         core: expect.stringContaining("Review the diff."),
-        index: [expect.objectContaining({ name: "check" })],
       });
       // The step result carries the index, never a body: those stay in the agent's store.
       expect(JSON.stringify(reviewSkills)).not.toContain("Check every doc link.");
@@ -431,10 +431,11 @@ describe("the build agent's run", () => {
       expect(asked[1]).toContain(`git diff ${head}`);
       expect(asked[2]).toContain(SELF_REVIEW);
       // Each turn lists the extras of the set it answers from, and never their paths.
-      expect(asked[0]).toContain("<skills>\n- lint: Run the linter before you build.\n</skills>");
-      expect(asked[0]).not.toContain("- check:");
-      expect(asked[1]).toContain("<skills>\n- check: Check the docs.\n</skills>");
-      expect(asked[1]).not.toContain("- lint:");
+      const systems = fakeModel().requests.map(systemText);
+      expect(systems[0]).toContain("- lint: Run the linter before you build.");
+      expect(systems[0]).not.toContain("- check:");
+      expect(systems[1]).toContain("- check: Check the docs.");
+      expect(systems[1]).not.toContain("- lint:");
       // The self-review turn's load answered from the review set's body.
       const toolResults = (index: number) =>
         JSON.stringify(
@@ -587,9 +588,8 @@ describe("the build agent's run", () => {
     try {
       await run.step("prepare");
       // The step answers instead of failing, so the run never records a `kind: "skill"` failure.
-      const read = (await run.step("read-skills")) as { core: string; index: unknown[] };
+      const read = (await run.step("read-skills")) as { core: string };
       expect(read.core).toContain("This is the factory's default build skill.");
-      expect(read.index).toEqual([]);
       expect(logged(entries, "core-skill-default")).toContainEqual(
         expect.objectContaining({
           runId: "build-124-t05-default-skill",
@@ -669,27 +669,28 @@ describe("the build agent's run", () => {
     }
   }, 60_000);
 
-  it("answers the self-review turn's load_skill from the review set, which setStepBudget cannot replace", async () => {
+  it("offers the self-review turn the review set, which setStepBudget cannot replace", async () => {
     const agent = await buildAgent(env, "oxc-project/oxc-factory", ISSUE, TASK.id);
     await runInDurableObject(agent, async (instance: BuildAgent) => {
-      const lint = { body: "Run the linter.", source: "repo" as const, hash: "a".repeat(8) };
-      const check = { body: "Check every doc link.", source: "repo" as const, hash: "b".repeat(8) };
-      const load = instance.getTools().load_skill;
-      const ask = async (name: string) =>
-        await load.execute?.({ name }, { toolCallId: `call-${name}`, messages: [], context: {} });
+      const file = (name: string) => ({
+        path: `.agents/skills/shared/${name}/SKILL.md`,
+        text: `---\nname: ${name}\ndescription: ${name}\n---\nDo ${name}.\n`,
+        source: "repo" as const,
+      });
+      const names = async () => {
+        const catalog = await loadSkillCatalog(instance.getSkills());
+        return catalog.skills.map(({ skill }) => skill.name);
+      };
       const runId = "build-124-t05-skills";
 
       await instance.setRunId(runId);
-      await instance.storeSkills(runId, "build", { lint });
-      await instance.storeSkills(runId, "review", { check });
-      // Every other build turn answers from the build set.
-      expect(await ask("lint")).toContain("Run the linter.");
-      // The self-review turn names the review set in its own step, before the turn. The transient
-      // resume calls `setStepBudget()` again, and the record still names review.
+      await instance.storeSkills(runId, "build", [file("lint")]);
+      await instance.storeSkills(runId, "review", [file("check")]);
+      expect(await names()).toEqual(["lint"]);
+      // The transient resume calls `setStepBudget()` again, and the record still names review.
       await instance.setTurnSkills(runId, "review", "self-review");
       await instance.setStepBudget(SELF_REVIEW_STEP_BUDGET);
-      expect(await ask("check")).toContain("Check every doc link.");
-      expect(await ask("lint")).toContain("The skills you can load: check.");
+      expect(await names()).toEqual(["check"]);
     });
   }, 120_000);
 });

@@ -17,13 +17,13 @@
 import type { CompactionFunction, SessionMessage } from "agents/sessions";
 import { REPORT_TOOL } from "./build/prompt.ts";
 import { GUIDES_FIELD, guidePathsIn } from "./guides.ts";
-import { LOAD_SKILL_TOOL } from "./skills.ts";
+import { ACTIVATE_SKILL } from "./skills.ts";
 
 /**
  * Every tag the factory's prompts wrap untrusted text in, which is what a summary must not repeat:
  * the union of the tags each prompt's `escapeWrapperTags()` keeps text from closing. The plan
  * agent wraps the direction, its body and its comments (`<direction>`, `<body>`, `<comments>`,
- * `<comment>`, `<previous-plan>`), and the index of the skills it may load (`<skills>`); the
+ * `<comment>`, `<previous-plan>`); the
  * review and rebase agents wrap the pull request
  * (`<pull_request>`, `<body>`, `<files>`), and review a build pull request's approved task and a
  * re-review's previous findings (`<task>`, `<review>`); the build prompt wraps the plan, the task, the
@@ -57,7 +57,6 @@ export const WRAPPED_TAGS = [
   "request",
   "review",
   "skill",
-  "skills",
   "task",
 ] as const;
 
@@ -76,13 +75,13 @@ const WRAPPED_MARKER = (tags: readonly string[]) => `[wrapped data omitted: ${ta
 const REPORT_MARKER = "[report omitted]";
 
 /**
- * The note that stands in for a `load_skill` call's output in a summary: a loaded skill's body is
+ * The note that stands in for a `activate_skill` call's output in a summary: a loaded skill's body is
  * long, and the next turn can load it again, so the summary records only that the skill was read.
  */
 const skillMarker = (name: string) => `skill \`${name}\` was loaded`;
 
 /**
- * The name a `load_skill` call asked for, from its input, or "unknown" when the input names none:
+ * The name a `activate_skill` call asked for, from its input, or "unknown" when the input names none:
  * the note a summary shows instead of the skill's text.
  */
 function loadedSkillName(part: Part): string {
@@ -155,7 +154,7 @@ export function isReportMessage(message: SessionMessage): boolean {
 
 /**
  * Whether a summary must never carry `message`'s content: wrapped data, or a turn's report. A
- * `load_skill` answer wraps `<skill name="…">`, but it sits in a tool part's output, which
+ * `activate_skill` answer wraps `<skill name="…">`, but it sits in a tool part's output, which
  * `wrappedTags()` does not read, so it never marks its message protected: `renderMessage()`
  * replaces that output and keeps the message's other tool calls.
  */
@@ -246,7 +245,7 @@ function renderMessage(message: SessionMessage): string {
     }
     // A loaded skill's body is long and the next turn can load it again: only the note is kept,
     // and only this part's output goes, not the message's other tool calls.
-    if (name === LOAD_SKILL_TOOL.name) {
+    if (name === ACTIVATE_SKILL) {
       lines.push(`Output: ${skillMarker(loadedSkillName(part))}`);
       continue;
     }
@@ -278,7 +277,7 @@ export function summaryPrompt(
     "",
     "The factory removed two kinds of content before you see this, marked [wrapped data omitted: <tag>] and [report omitted]: text a person wrote outside the factory, and what a turn reported to it. Never guess at, reconstruct or paraphrase what they said; say only that such a message was there when it matters to the work.",
     "",
-    "A skill the conversation loaded is shown as a note that it was loaded, with none of its text: the next turn can call `load_skill` again for any skill its prompt lists, so say which skills were read and nothing of what they said.",
+    "A skill the conversation loaded is shown as a note that it was loaded, with none of its text: the next turn can call `activate_skill` again for any skill its prompt lists, so say which skills were read and nothing of what they said.",
     "",
     ...(previous === null ? [] : ["PREVIOUS SUMMARY:", previous, "", "TURNS SINCE IT:"]),
     "CONVERSATION TO SUMMARIZE:",

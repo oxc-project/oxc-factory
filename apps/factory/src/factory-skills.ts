@@ -11,19 +11,9 @@
  * extra, and the folder rule in `skills.ts` decides which agents it reaches.
  *
  * Nothing here touches a GitHub client, a Durable Object or the sandbox: the pickers are pure, and
- * a caller hands the result to the same `buildSkills()` a repository's skills go through.
+ * a caller hands the result to the same `chooseSkills()` a repository's skills go through.
  */
-import {
-  buildSkills,
-  CORE_SKILL_PATHS,
-  coreSkillKey,
-  isCoreSkillPath,
-  extraSkillTarget,
-  SKILLS_DIR,
-  type BuiltSkills,
-  type SkillAgent,
-  type SkillFile,
-} from "./skills.ts";
+import { CORE_SKILL_PATHS, coreSkillKey, SKILLS_DIR, type SkillFile } from "./skills.ts";
 
 /**
  * Every bundled `SKILL.md`, as its path in this module's folder to its text. The glob runs when
@@ -44,7 +34,7 @@ function mirroredPath(key: string): string {
 }
 
 /**
- * The factory's skills from the glob's record, as `buildSkills()` takes them: the pure mapping a
+ * The factory's skills from the glob's record, as `chooseSkills()` takes them: the pure mapping a
  * test can feed a stub record, so a bad bundled skill fails a test rather than a run.
  */
 export function factorySkillFiles(files: Record<string, string>): SkillFile[] {
@@ -72,30 +62,4 @@ export function factoryCoreSkill(
   if (core === undefined) return null;
   const bundledPath = `${SKILLS_DIR}/${coreSkillKey(core)}/SKILL.md`;
   return files.find((file) => file.path === bundledPath) ?? null;
-}
-
-/**
- * The factory extras `agent` may load: the bundled skills at `<agent>/<name>/SKILL.md` and
- * `shared/<name>/SKILL.md`. A bundled path at a repository core path is a default core skill, and
- * is never one of these.
- */
-export function factoryExtrasFor(
-  agent: SkillAgent,
-  files: readonly SkillFile[] = FACTORY_SKILL_FILES,
-): SkillFile[] {
-  return files.filter(
-    (file) =>
-      !isCoreSkillPath(file.path) && (extraSkillTarget(file.path)?.includes(agent) ?? false),
-  );
-}
-
-/**
- * The factory's skills for `agent`, through the same `buildSkills()` a run uses, with no
- * repository skills: a caller adds those in its own call.
- */
-export function factorySkills(
-  agent: SkillAgent,
-  files: readonly SkillFile[] = FACTORY_SKILL_FILES,
-): BuiltSkills {
-  return buildSkills({ agent, factory: files, repo: [] });
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { LOAD_SKILL_TOOL } from "../skills.ts";
+import { ACTIVATE_SKILL } from "../skills.ts";
 import type { EvalMessage } from "./harness.ts";
 import {
   ACCOUNT_ID_ENV,
@@ -11,6 +11,7 @@ import {
 } from "./gateway.ts";
 import {
   LOAD_SKILL,
+  LOAD_SKILL_DESCRIPTION,
   REPORT_PLAN,
   RUN_COMMAND,
   RUN_COMMAND_DESCRIPTION,
@@ -42,8 +43,8 @@ describe("gatewayCredentials", () => {
 });
 
 describe("gatewayTools", () => {
-  it("offers load_skill with the production name, description and input", () => {
-    expect(LOAD_SKILL).toBe(LOAD_SKILL_TOOL.name);
+  it("offers activate_skill with the production name, description and input", () => {
+    expect(LOAD_SKILL).toBe(ACTIVATE_SKILL);
     const tools = gatewayTools({
       system: "",
       messages: [],
@@ -51,7 +52,7 @@ describe("gatewayTools", () => {
       output: reportPlanTool,
     });
     expect(Object.keys(tools)).toEqual([RUN_COMMAND, LOAD_SKILL, REPORT_PLAN]);
-    expect(tools[LOAD_SKILL]?.description).toBe(LOAD_SKILL_TOOL.description);
+    expect(tools[LOAD_SKILL]?.description).toBe(LOAD_SKILL_DESCRIPTION);
     expect(tools[RUN_COMMAND]?.description).toBe(RUN_COMMAND_DESCRIPTION);
     expect(tools[LOAD_SKILL]?.inputSchema).toBeDefined();
   });

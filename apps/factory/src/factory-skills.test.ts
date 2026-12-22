@@ -1,19 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
+import { parseSkill } from "agents/skills";
 import {
   factoryCoreSkill,
-  factoryExtrasFor,
   factorySkillFiles,
-  factorySkills,
   FACTORY_SKILL_FILES,
 } from "./factory-skills.ts";
 import {
-  buildSkills,
+  chooseSkills,
   CORE_SKILL_PATHS,
   extraSkillTarget,
   isCoreSkillPath,
-  MAX_DESCRIPTION_CHARS,
-  MAX_SKILL_BYTES,
-  parseSkillFrontMatter,
   SKILL_AGENTS,
 } from "./skills.ts";
 
@@ -44,25 +40,18 @@ describe("the factory's bundled skills", () => {
     }
   });
 
-  it("passes every bundled skill through the module's rules", () => {
+  it("passes every bundled skill through the parser, with no warning", () => {
     for (const file of FACTORY_SKILL_FILES) {
-      const folder = file.path.split("/").at(-2) ?? "";
       // A bundled path is the default core skill at a core path, or an extra the folder rule takes.
       expect(isCoreSkillPath(file.path) || extraSkillTarget(file.path) !== null).toBe(true);
-      const parsed = parseSkillFrontMatter(file.text, folder);
-      expect(parsed).toMatchObject({ ok: true });
-      if (!parsed.ok) continue;
-      expect(parsed.description.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
-      expect(new TextEncoder().encode(parsed.body).length).toBeLessThanOrEqual(MAX_SKILL_BYTES);
+      const parsed = parseSkill(file.text, { directory: file.path.split("/").at(-2) });
+      expect(parsed, file.path).toMatchObject({ ok: true, warnings: [] });
     }
   });
 
-  it("builds every agent's index with nothing left out", () => {
+  it("leaves none out for any agent", () => {
     for (const agent of SKILL_AGENTS) {
-      const built = buildSkills({ agent, factory: FACTORY_SKILL_FILES, repo: [] });
-      expect(built.leftOut).toEqual([]);
-      expect(built.index).toHaveLength(factoryExtrasFor(agent).length);
-      for (const entry of built.index) expect(entry.source).toBe("factory");
+      expect(chooseSkills({ agent, factory: FACTORY_SKILL_FILES, repo: [] }).leftOut).toEqual([]);
     }
   });
 
@@ -77,15 +66,6 @@ describe("the factory's bundled skills", () => {
     expect(factoryCoreSkill(".agents/skills/captain/answer/SKILL.md")?.text).toMatch(
       /^---\nname: answer\n/,
     );
-  });
-
-  it("keeps every default's description within the cap as written, not cut", () => {
-    for (const core of CORE_SKILL_PATHS) {
-      const text = factoryCoreSkill(core)?.text ?? "";
-      const description = /^description: (.*)$/m.exec(text)?.[1] ?? "";
-      expect(description, core).not.toBe("");
-      expect(description.length, core).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
-    }
   });
 });
 
@@ -102,24 +82,11 @@ describe("the default core skill", () => {
   });
 
   it("is never one of the extras", () => {
-    const files = factorySkillFiles(STUB);
-    expect(factoryExtrasFor("captain", files).map((file) => file.path)).toEqual([
-      ".agents/skills/shared/notes/SKILL.md",
-    ]);
-    const built = factorySkills("captain", files);
-    expect(built.index.map((entry) => entry.name)).toEqual(["notes"]);
-    expect(built.skills.answer).toBeUndefined();
-    expect(built.leftOut).toEqual([]);
-  });
-
-  it("gives one agent its own extras and the shared ones", () => {
-    const files = factorySkillFiles(STUB);
-    expect(factoryExtrasFor("build", files).map((file) => file.path)).toEqual([
-      ".agents/skills/build/lint/SKILL.md",
-      ".agents/skills/shared/notes/SKILL.md",
-    ]);
-    const built = factorySkills("build", files);
-    expect(built.index.map((entry) => entry.name)).toEqual(["lint", "notes"]);
-    for (const entry of built.index) expect(entry.source).toBe("factory");
+    const { files } = chooseSkills({
+      agent: "captain",
+      factory: factorySkillFiles(STUB),
+      repo: [],
+    });
+    expect(files.map((file) => file.path)).toEqual([".agents/skills/shared/notes/SKILL.md"]);
   });
 });

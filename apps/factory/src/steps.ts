@@ -288,9 +288,8 @@ export async function readSkillsAt(
   }
   return {
     core: { text: read.core.text, source: read.core.source },
-    index: read.index,
     skills: read.skills,
-    leftOut: read.leftOut,
+    names: read.names,
   };
 }
 
