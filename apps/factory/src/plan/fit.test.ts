@@ -12,10 +12,12 @@ import {
   type Board,
   type BoardAnswer,
   type BoardChanges,
+  type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
   type QuestionsOutput,
+  type ReadComment,
   type SettledEntry,
 } from "./board.ts";
 import { MAX_CARRY_REASON_CHARS, checkCarry, mergeCarry } from "./carry.ts";
@@ -29,6 +31,7 @@ import {
   worstLinks,
   worstQuestionsBytes,
   worstStatusBytes,
+  type CommentHistory,
 } from "./fit.ts";
 import { MAX_AMEND_IDS, MAX_CHANGED_ROWS, MAX_SHOWN_AMENDS, renderStatus } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
@@ -803,6 +806,180 @@ describe("checkPlan with a previous board", () => {
         "settled holds 15 of 16; ask at most 1 question and plan the rest on recommendations",
       ),
     ]);
+  });
+});
+
+describe("comment outcomes", () => {
+  const HASH = "a".repeat(64);
+  const read: ReadComment[] = [
+    { id: 12, by: "alice", sha256: HASH },
+    { id: 14, by: "bob", sha256: "b".repeat(64) },
+  ];
+  const recorded: BoardComment = {
+    id: 9,
+    by: "alice",
+    sha256: "c".repeat(64),
+    outcome: { kind: "declined", reason: "The plan keeps it" },
+  };
+  /** The previous board's comment record: comment 9 was read, and the mark sits on it. */
+  const previous = { comments: [recorded], comments_read_through: 9 };
+  const history = (comments: readonly ReadComment[] = read): CommentHistory => ({
+    previous,
+    comments,
+  });
+  /** `input` checked against the previous board's comments and the comments this run read. */
+  function checked(input: PlanOutput, comments: CommentHistory = history()) {
+    return checkPlan(
+      input,
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      comments,
+    );
+  }
+
+  it("refuses a plan that leaves a comment the run read after the mark without an outcome", () => {
+    const result = checked(plan(["brief"]));
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining("comment 12: the plan gives it no outcome"),
+      expect.stringContaining("comment 14: the plan gives it no outcome"),
+    ]);
+    // One outcome is enough for one comment; the other still has none.
+    const partly = checked(
+      plan(["brief"], {
+        comments: [{ comment: 12, outcome: "applied", tasks: ["t01"], direction: false }],
+      }),
+    );
+    expect(partly.ok).toBe(false);
+    expect(partly.ok ? [] : partly.errors).toEqual([
+      expect.stringContaining("comment 14: the plan gives it no outcome"),
+    ]);
+  });
+
+  it("accepts an outcome for every comment, of any kind", () => {
+    expect(
+      checked(
+        plan(["brief"], {
+          comments: [
+            { comment: 12, outcome: "applied", tasks: ["t01"], direction: false },
+            { comment: 14, outcome: "declined", reason: "The plan does not need it" },
+          ],
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      checked(
+        plan(["brief"], {
+          comments: [
+            { comment: 12, outcome: "not read", reason: "It quotes the whole status comment" },
+            { comment: 14, outcome: "applied", direction: true },
+          ],
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("asks for no outcome for a comment the board recorded, until the comment is edited", () => {
+    // The run read comment 9 again, and the board already says what it did with it.
+    expect(checked(plan(["brief"]), history([recorded]))).toMatchObject({ ok: true });
+    // An edited comment, whose body hash no longer matches, counts as new again.
+    const edited = { ...recorded, sha256: "d".repeat(64) };
+    const result = checked(plan(["brief"]), history([edited]));
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining("comment 9: it changed since the previous board recorded it"),
+    ]);
+    expect(
+      checked(
+        plan(["brief"], {
+          comments: [{ comment: 9, outcome: "declined", reason: "It asks for something else now" }],
+        }),
+        history([edited]),
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("asks for no outcome for a comment below the mark the board holds no record of", () => {
+    // A board from before the record existed: its mark says comment 11 was read.
+    const old = { comments_read_through: 11 };
+    expect(
+      checked(plan(["brief"]), {
+        previous: old,
+        comments: [{ id: 11, by: "alice", sha256: HASH }],
+      }),
+    ).toMatchObject({ ok: true });
+    // One above the mark still needs its outcome.
+    expect(
+      checked(plan(["brief"]), {
+        previous: old,
+        comments: [
+          { id: 11, by: "alice", sha256: HASH },
+          { id: 12, by: "alice", sha256: HASH },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("refuses an outcome that does not hold together, or two for one comment", () => {
+    const result = checked(
+      plan(["brief"], {
+        comments: [
+          { comment: 12, outcome: "declined" },
+          { comment: 12, outcome: "declined", reason: "No" },
+          { comment: 14, outcome: "declined", reason: "x".repeat(201) },
+        ],
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining("comment 12: a declined outcome gives the reason"),
+      expect.stringContaining("comment 12: the plan gives it more than one outcome"),
+      expect.stringContaining("comment 14: its reason is 201 characters"),
+    ]);
+  });
+
+  it("checks no comment when the run passes none, as every caller did before", () => {
+    expect(checkPlan(plan(["brief"]), NO_POLICY)).toMatchObject({ ok: true });
+  });
+
+  it("refuses the same in a questions round, which reads the comments too", () => {
+    const asked = {
+      summary: "A plan, once one decision is made.",
+      questions: [
+        {
+          id: "q1",
+          text: "Which agent owns it?",
+          options: ["build", "review"],
+          recommended: "a" as const,
+        },
+      ],
+      outline: ["Add the agent"],
+    };
+    const result = checkQuestions(asked, 1, null, null, history());
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.errors).toEqual([
+      expect.stringContaining("comment 12: the plan gives it no outcome"),
+      expect.stringContaining("comment 14: the plan gives it no outcome"),
+    ]);
+    expect(
+      checkQuestions(
+        {
+          ...asked,
+          comments: [
+            { comment: 12, outcome: "applied", direction: false, tasks: [] },
+            { comment: 14, outcome: "declined", reason: "The question stays as it is" },
+          ],
+        },
+        1,
+        null,
+        null,
+        history(),
+      ),
+    ).toMatchObject({ ok: true });
   });
 });
 
