@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 2,
-      "tasks": 4
+      "rounds": 4,
+      "tasks": 5
     },
     "needs_person": {
       "tasks": 0,
@@ -68,10 +68,10 @@
       "reason": null,
       "review_counted": "79a65977a343f835bda45b65aee79ff3e7c5d1fe",
       "run_key": "89d51df84226566a8c494c94a2a2f4350e621fec",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -82,14 +82,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
