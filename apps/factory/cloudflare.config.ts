@@ -59,8 +59,10 @@ export default defineConfig({
       triggers.scheduled({ schedule: "0 2 * * 1" }),
       triggers.scheduled({ schedule: "0 * * * *" }),
     ],
-    // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`).
-    observability: { enabled: true },
+    // Persist Worker logs so runs can be inspected after the fact (dashboard or `cf logs`), and
+    // let Workers Issues group the Worker's errors and warnings by event, beside the version
+    // that logged them (Workers & Pages → factory → Issues).
+    observability: { enabled: true, issues: { enabled: true } },
     exports: {
       /**
        * The old bump-deps agent, gone with its Workflow (#208): the weekly upgrade is a board task
@@ -171,6 +173,20 @@ export default defineConfig({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
       }),
+      /**
+       * The Analytics SQL binding (`AnalyticsSQLBinding`): `query({ query, params })` answers
+       * `{ data, rows, statistics }` over this account's own Workers Logs, with no token and no
+       * write. The factory's checks read its own telemetry with it (`src/sweep/`), filtering on
+       * this Worker's `scriptName` and never on an account id.
+       */
+      ANALYTICS_SQL: bindings.analyticsSql(),
+      /**
+       * The deployed version's metadata (`WorkerVersionMetadata`: `id`, `tag`, `timestamp`). The
+       * tag is the commit the Deploy workflow deploys with `--tag "$GITHUB_SHA"`, so a log line
+       * can name the deploy it ran on (`src/turn-metrics.ts`); a version that names no tag adds
+       * no field.
+       */
+      VERSION_METADATA: bindings.versionMetadata(),
       TRIAGE_WORKFLOW: bindings.workflow({
         name: "triage",
         worker: WORKER,
