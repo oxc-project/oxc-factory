@@ -257,6 +257,24 @@ describe("writersComments", () => {
     expect(checked).toEqual(["owner", "member", "collab", "guest", "enigma"]);
   });
 
+  it("judges each comment by its own association, so a later writer's comments are kept", async () => {
+    const checked: string[] = [];
+    const kept = await writersComments(
+      [
+        comment("newcomer", "before push access", { author_association: "NONE" }),
+        comment("newcomer", "after push access", { author_association: "COLLABORATOR" }),
+        comment("newcomer", "and again", { author_association: "COLLABORATOR" }),
+      ],
+      async (login) => {
+        checked.push(login);
+        return true;
+      },
+    );
+    expect(kept.map((c) => c.body)).toEqual(["after push access", "and again"]);
+    // The NONE comment spends no call; the author is live-checked once, for the later comments.
+    expect(checked).toEqual(["newcomer"]);
+  });
+
   it("live-checks a MEMBER whose permission is read only, and drops them", async () => {
     const kept = await writersComments(
       [comment("member", "member", { author_association: "MEMBER" }), comment("guest", "guest")],

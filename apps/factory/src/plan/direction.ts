@@ -388,11 +388,13 @@ export function associationCannotPush(association: string | undefined): boolean 
  * either, whoever wrote it: the captain acts on it, never the planner (`routeAnswer()` ignores
  * it too), so it spends no author check.
  *
- * `canPush` is called once per distinct author, live. No number caps those calls: every writer's
- * comment is meant to reach the planner, so the pre-filter below is the cap the checks get. An
- * author whose `author_association` already shows they cannot push (`associationCannotPush()`)
- * spends no call, and neither does a later comment by that author; every other author is
- * live-checked, a missing or unknown association included.
+ * `canPush` is called at most once per distinct author, live. No number caps those calls: every
+ * writer's comment is meant to reach the planner, so the pre-filter below is the cap the checks
+ * get. Each comment is judged by its own `author_association`: a comment whose association shows
+ * its author could not push when GitHub reported it (`associationCannotPush()`) is dropped and
+ * spends no call. Any other comment, a missing or unknown association included, takes its
+ * author's live answer, checked once and kept for that author's later comments. So someone who
+ * commented before they could push and again after keeps the later comments.
  */
 export async function writersComments(
   comments: readonly ListedComment[],
@@ -406,9 +408,10 @@ export async function writersComments(
     // The mention is the captain's alone: a request is no direction, whoever wrote it.
     if (isCaptainCommand(comment.body)) continue;
     if (isPlanCommand(comment.body)) continue;
+    if (associationCannotPush(comment.author_association)) continue;
     let writer = checked.get(login);
     if (writer === undefined) {
-      writer = !associationCannotPush(comment.author_association) && (await canPush(login));
+      writer = await canPush(login);
       checked.set(login, writer);
     }
     if (!writer) continue;

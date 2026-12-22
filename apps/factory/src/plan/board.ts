@@ -59,6 +59,17 @@ export const MAX_FEEDBACK = 20;
 export const MAX_SETTLED = 16;
 
 /**
+ * Most characters of a pick's `value`: the value the planner picked for an open ask it could not
+ * ask about. Each cap is a stop with a clear error, never a silent drop (`validatePlan()`,
+ * `checkPicks()`), and the planner's schema describes it.
+ */
+export const MAX_PICK_VALUE_CHARS = 100;
+/** Most characters of a pick's `follows`: the ask it picks for, in the direction. */
+export const MAX_PICK_FOLLOWS_CHARS = 200;
+/** Most characters of a pick's `reason`: why the planner picked that value. */
+export const MAX_PICK_REASON_CHARS = 200;
+
+/**
  * Most writer comments a board records an outcome for. A plan run records one entry per comment it
  * reads, up to `MAX_BOARD_COMMENTS`, and drops the oldest first, so a new comment never loses its
  * outcome: 8 would drop the outcomes of comments the planner still reads (the #261 case this
@@ -202,6 +213,34 @@ export const planOutputSchema = z.object({
       "Markdown, at most 600 characters (2000 is refused): the goal and the approach in a short paragraph. The task table follows it, so no task list, file list or per-task detail",
     ),
   tasks: z.array(planTaskOutput).describe(`1 to ${MAX_TASKS} tasks`),
+  picks: z
+    .array(
+      z.object({
+        id: z
+          .string()
+          .describe(
+            "p1, p2, ...; a new pick takes an id no pick on the previous board used, and ids never restart at p1",
+          ),
+        task: z.string().describe("The id of the plan's task the pick is for"),
+        value: z
+          .string()
+          .describe(
+            `At most ${MAX_PICK_VALUE_CHARS} characters: the value you picked for the open ask`,
+          ),
+        follows: z
+          .string()
+          .describe(
+            `At most ${MAX_PICK_FOLLOWS_CHARS} characters: the ask it follows from, in the direction`,
+          ),
+        reason: z
+          .string()
+          .describe(`At most ${MAX_PICK_REASON_CHARS} characters: why you picked this value`),
+      }),
+    )
+    .optional()
+    .describe(
+      "Every value you picked for an open ask you could not ask about: a pick is answered by a quote-reply, and the plan is planned again. Ask a question when you can, and record a pick when you cannot. No count cap: the plan's 64 KiB and the status comment's budget bound them",
+    ),
   questions: z
     .array(
       z.object({
@@ -316,12 +355,62 @@ export interface BoardQuestion {
   tasks?: string[];
 }
 
+/**
+ * The answer a writer gave a pick: the text they wrote (at most `MAX_ANSWER_CHARS` characters),
+ * who wrote it and when, and the comment it came on. The answer run fills it; the planner never
+ * does.
+ */
+export interface PickAnswer {
+  text: string;
+  by: string;
+  at: string;
+  comment: number;
+}
+
+/**
+ * One value the planner picked for an open ask it could not ask about: what it picked (`value`),
+ * the ask it follows from in the direction (`follows`) and why that value (`reason`), each within
+ * its cap (`MAX_PICK_VALUE_CHARS`, `MAX_PICK_FOLLOWS_CHARS`, `MAX_PICK_REASON_CHARS`). A pick is
+ * answered by a quote-reply, and the plan is planned again. There is no cap on how many a plan
+ * holds: the plan's `MAX_PLAN_BYTES` and the status comment's budget are the only bounds.
+ *
+ * The planner returns a pick with its own five fields; on `board.json` a pick holds the
+ * `asked_at` the plan run stamps when it publishes it (as it stamps a question's answer), and the
+ * writer's `answer` once the answer run fills one. `checkPicks()` holds a board's pick to both,
+ * but a board published from the plan's own picks holds them before that stamp, so a pick may
+ * have no `asked_at`.
+ */
+export interface PlanPick {
+  /**
+   * `p1`, `p2`, ...: a new pick takes an id no pick on the previous board used, and ids never
+   * restart at `p1`.
+   */
+  id: string;
+  /** The id of the plan's task the pick is for; an answered pick may name one the board dropped. */
+  task: string;
+  /** What the planner picked, at most `MAX_PICK_VALUE_CHARS` characters. */
+  value: string;
+  /** The ask the pick follows from, at most `MAX_PICK_FOLLOWS_CHARS` characters. */
+  follows: string;
+  /** Why this value, at most `MAX_PICK_REASON_CHARS` characters. */
+  reason: string;
+  /** When the plan run first published the pick, as a question's answer holds it. */
+  asked_at?: string;
+  /** The answer a writer gave it; absent while the pick is open. */
+  answer?: PickAnswer;
+}
+
 /** A plan that passed `validatePlan()`, as the board holds it. */
 export interface ValidPlan {
   summary: string;
   questions: BoardQuestion[];
   out_of_scope: string[];
   tasks: BoardTask[];
+  /**
+   * The values the planner picked for the open asks it could not ask about, each `PlanPick`. Absent
+   * when it picked none, as every plan did before the list existed.
+   */
+  picks?: PlanPick[];
 }
 
 /**
@@ -532,6 +621,14 @@ export interface Board extends ValidPlan {
    */
   settled?: SettledEntry[];
   /**
+   * The values the planner picked for open asks it could not ask about, each with when it was
+   * asked, once the plan run has stamped it, and the answer a writer gave it (`PlanPick`, checked
+   * by `checkPicks()`). There is no count cap: the plan's `MAX_PLAN_BYTES` and the status
+   * comment's budget are the only bounds.
+   * Absent on a board that picked none, as every board did before the list existed.
+   */
+  picks?: PlanPick[];
+  /**
    * Whether answers were recorded after the tasks were planned, so the board waits for the
    * re-plan that the same run starts. Such a board is never approved.
    */
@@ -628,9 +725,29 @@ export const strictTask = z.object({
   size: z.enum(["S", "M", "L"]),
 });
 
+/** A pick's id: `p1`, `p2`, ..., and never restarted (`PlanPick`). */
+const PICK_ID = /^p\d{1,3}$/;
+
+/**
+ * One pick as `validatePlan()` reads it: the planner's fields, within their caps. `answer` is
+ * declared only to be refused: a pick's answer is filled when a writer answers it, never by the
+ * plan. The board's pick adds `asked_at` and `answer` (`PlanPick`), which `checkPicks()` checks.
+ */
+const strictPick = z.object({
+  id: z.string().regex(PICK_ID, "must be p followed by digits, like p1"),
+  task: z.string(),
+  value: strictText(MAX_PICK_VALUE_CHARS),
+  follows: strictText(MAX_PICK_FOLLOWS_CHARS),
+  reason: strictText(MAX_PICK_REASON_CHARS),
+  answer: z.unknown().optional(),
+});
+
 const strictPlan = z.object({
   summary: strictText(2000),
   tasks: z.array(strictTask).min(1).max(MAX_TASKS),
+  // Optional, so a plan made before picks existed still validates. No count cap: the plan's
+  // `MAX_PLAN_BYTES` is the only bound.
+  picks: z.array(strictPick).optional(),
   questions: z
     .array(
       z.object({
@@ -860,11 +977,15 @@ function valueAt(input: unknown, path: readonly PropertyKey[]): unknown {
   return value;
 }
 
+/** A task's or a question's id, as a schema issue names an entry of its list by it. */
+const TASK_OR_QUESTION_ID = /^[tq]\d{1,2}$/;
+
 /** How a schema issue names an entry of each list the planner returns. */
 const LIST_ENTRY_NAMES: Record<string, string> = {
   tasks: "task",
   questions: "question",
   settled: "settled question",
+  picks: "pick",
   adds: "add",
   drops: "drop",
 };
@@ -881,10 +1002,10 @@ function issueWhere(path: readonly PropertyKey[], input: unknown): string {
     typeof index === "number"
   ) {
     const id = valueAt(input, [list, index, "id"]);
+    // A pick's id runs past two digits (`p100`), since a plan holds as many picks as it fits.
+    const pattern = list === "picks" ? PICK_ID : TASK_OR_QUESTION_ID;
     const name =
-      typeof id === "string" && /^[tq]\d{1,2}$/.test(id)
-        ? id
-        : `${LIST_ENTRY_NAMES[list]} ${index + 1}`;
+      typeof id === "string" && pattern.test(id) ? id : `${LIST_ENTRY_NAMES[list]} ${index + 1}`;
     if (rest.length === 0) return name;
     const [field, item] = rest;
     return typeof item === "number"
@@ -962,6 +1083,9 @@ export function longestBriefs(input: unknown): string[] {
  *   file the task creates, and a task that names none is not checked; without the tree
  *   (`checkBoard()`) nothing is resolved, so a board passes as before;
  * - a question's recommendation is one of its options;
+ * - a pick (`picks`, `PlanPick`) is within its caps (`strictPick`), its id is unique, it names a
+ *   task of the plan, and it carries no answer: only a writer's answer fills one. There is no cap
+ *   on how many it holds, and the picks share `MAX_PLAN_BYTES` with the rest of the plan;
  * - two tasks where neither depends on the other, even indirectly, have no patterns that may
  *   overlap (`mayOverlap`), so tasks that may run at once never share a file.
  */
@@ -1031,6 +1155,18 @@ export function validatePlan(
       );
     }
   }
+  const pickIds = new Set<string>();
+  for (const pick of plan.picks ?? []) {
+    if (pickIds.has(pick.id)) errors.push(`${pick.id}: the id is used twice`);
+    pickIds.add(pick.id);
+    if (pick.answer !== undefined) {
+      errors.push(
+        `${pick.id}: carries an answer, but a pick is answered by a writer, not by the plan`,
+      );
+    } else if (!ids.has(pick.task)) {
+      errors.push(`${pick.id}: names ${pick.task}, which is not a task`);
+    }
+  }
   const questionIds = new Set<string>();
   for (const question of plan.questions) {
     if (questionIds.has(question.id)) errors.push(`${question.id}: the id is used twice`);
@@ -1081,6 +1217,18 @@ export function validatePlan(
         ...(question.tasks !== undefined ? { tasks: question.tasks } : {}),
       })),
       out_of_scope: plan.out_of_scope,
+      // The planner's fields alone: an answer is refused above, so a plan carries none.
+      ...(plan.picks !== undefined
+        ? {
+            picks: plan.picks.map(({ id, task, value, follows, reason }) => ({
+              id,
+              task,
+              value,
+              follows,
+              reason,
+            })),
+          }
+        : {}),
       tasks: plan.tasks.map((task) => ({
         ...task,
         build: buildBy(task.files, policy),
@@ -1258,6 +1406,38 @@ const answerShape = z.object({
   comment: z.number().int().positive().nullable(),
 });
 
+/** The shape of the answer a writer gave a pick (`PickAnswer`), as the answer run fills it. */
+const pickAnswerShape = z
+  .object({
+    text: z.string().trim().min(1).max(MAX_ANSWER_CHARS),
+    by: z.string().min(1),
+    at: z.string().refine((at) => !Number.isNaN(Date.parse(at)), "must be a time"),
+    comment: z.number().int().positive(),
+  })
+  .strict();
+
+/**
+ * One pick as a board holds it (`PlanPick`): the planner's fields, within their caps, when it was
+ * asked, once the plan run has stamped it, and the answer a writer gave it, when one has. Strict,
+ * so the list holds nothing the factory does not read.
+ */
+const strictBoardPick = z
+  .object({
+    id: z.string().regex(PICK_ID, "must be p followed by digits, like p1"),
+    task: z.string(),
+    value: strictText(MAX_PICK_VALUE_CHARS),
+    follows: strictText(MAX_PICK_FOLLOWS_CHARS),
+    reason: strictText(MAX_PICK_REASON_CHARS),
+    // The plan run publishes the plan's own picks before it stamps them, so a board takes a pick
+    // without one.
+    asked_at: z
+      .string()
+      .refine((at) => !Number.isNaN(Date.parse(at)), "must be a time")
+      .optional(),
+    answer: pickAnswerShape.optional(),
+  })
+  .strict();
+
 /** The shape of a `CarryRecord`: a re-plan's `carry`, and each amend entry's `record`. */
 const carryRecordShape = z
   .object({
@@ -1312,6 +1492,8 @@ const boardMeta = z.object({
   answers: z.array(answerShape),
   // Loose here, so `checkSettled()` names each bad entry by its id or place.
   settled: z.array(z.unknown()).optional(),
+  // Loose too, so `checkPicks()` names each bad pick by its id or place.
+  picks: z.array(z.unknown()).optional(),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
   comments_read_through: z.number().int().nonnegative().optional(),
@@ -1397,8 +1579,9 @@ const strictDesignQuestion = z.object({
 
 /**
  * The shape of a questions revision (`phase: "questions"`): a summary, an outline, 1 to
- * `MAX_DESIGN_QUESTIONS` design questions and no tasks. `tasks` is here only to be refused when
- * it is not empty: a questions revision plans none yet.
+ * `MAX_DESIGN_QUESTIONS` design questions, no tasks, and the answered picks the carry-settled step
+ * copies onto it. `tasks` is here only to be refused when it is not empty: a questions revision
+ * plans none yet.
  */
 const strictQuestions = z.object({
   summary: strictText(2000),
@@ -1407,6 +1590,8 @@ const strictQuestions = z.object({
   questions: z.array(strictDesignQuestion).min(1).max(MAX_DESIGN_QUESTIONS),
   out_of_scope: z.array(strictText(300)).max(10),
   questions_round: z.number().int(),
+  // The answered picks the carry-settled step copies onto the revision, and none unanswered.
+  picks: z.array(strictBoardPick).optional(),
 });
 
 /**
@@ -1746,6 +1931,70 @@ function checkSettled(
   return { errors: errors.slice(0, MAX_ERRORS), entries };
 }
 
+/** A board's picks, checked: the errors it has, and the picks to write back. */
+interface PicksCheck {
+  errors: string[];
+  picks: BoardPick[];
+}
+
+/**
+ * One pick on a board: the planner's, with the `asked_at` the plan run stamps when it publishes
+ * it. A board the plan run publishes from the plan's own picks holds them before that stamp, so
+ * `checkBoard()` takes a pick with or without one, and keeps the picks as they are.
+ */
+export type BoardPick = PlanPick & { asked_at?: string };
+
+/**
+ * Why `picks` is not the list a board holds, and the picks it holds when it is:
+ * - its shape (`strictBoardPick`): `p1`, `p2`, ... with the task it is for, its `value`, `follows`
+ *   and `reason` within their caps (`MAX_PICK_VALUE_CHARS`, `MAX_PICK_FOLLOWS_CHARS`,
+ *   `MAX_PICK_REASON_CHARS`), when it was asked (`asked_at`, which the plan run stamps: a board
+ *   it published from the plan's own picks holds none), and the answer a writer gave it, when one
+ *   has (`PickAnswer`, its text at most `MAX_ANSWER_CHARS` characters);
+ * - no id used twice;
+ * - an unanswered pick names a task of the board (`tasks`), while an answered pick may name none:
+ *   a re-plan may have dropped the task its answer was given to;
+ * - none unanswered at all when `unanswered` says so, as on a questions revision, which holds only
+ *   the answered picks the carry-settled step copies onto it.
+ * There is no cap on how many it holds: the plan's `MAX_PLAN_BYTES` and the status comment's
+ * budget are the only bounds. A board with no `picks` passes with none, as every board did before
+ * the list existed.
+ */
+function checkPicks(
+  tasks: readonly string[],
+  picks: readonly unknown[] | undefined,
+  unanswered?: string,
+): PicksCheck {
+  if (picks === undefined) return { errors: [], picks: [] };
+  // Parsed as the board's field, so an issue's path names `picks` and the pick it is in.
+  const parsed = z.object({ picks: z.array(strictBoardPick) }).safeParse({ picks });
+  if (!parsed.success) {
+    return {
+      errors: parsed.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${BOARD_FILE}: ${issueText(issue, { picks })}`),
+      picks: [],
+    };
+  }
+  const checked: BoardPick[] = [];
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  const known = new Set(tasks);
+  for (const [index, pick] of parsed.data.picks.entries()) {
+    const at = `${BOARD_FILE}: picks.${index}`;
+    if (ids.has(pick.id)) errors.push(`${at}: the id ${pick.id} is used twice`);
+    ids.add(pick.id);
+    if (pick.answer === undefined) {
+      if (unanswered !== undefined) errors.push(`${at}: ${unanswered}`);
+      else if (!known.has(pick.task)) {
+        errors.push(`${at}: names ${pick.task}, which is not a task`);
+      }
+    }
+    checked.push(pick);
+  }
+  return { errors: errors.slice(0, MAX_ERRORS), picks: checked };
+}
+
 /**
  * Why `comments` is not the list a board holds, and the records it holds when it is:
  * - its shape (`strictComment`): a comment's id, author and body hash, and one outcome whose
@@ -1793,9 +2042,10 @@ function checkComments(board: BoardMeta): CommentsCheck {
  * tasks, an outline of 1 to `MAX_OUTLINE` one-line strings, 1 to `MAX_DESIGN_QUESTIONS` design
  * questions with 2 to 4 lettered options and a recommendation among them, `questions_round` 1 or
  * `MAX_QUESTION_ROUNDS`, one well-formed answer per question (`answerErrors()`), a settled list
- * it may carry for the detail questions it settled (`checkSettled()`), and no task feedback. The
- * policy decides nothing here: with no tasks planned, nothing is built or merged yet. It returns
- * the board as the branch holds it, with no tasks and its questions.
+ * it may carry for the detail questions it settled (`checkSettled()`), the answered picks the
+ * carry-settled step copied onto it and no unanswered one (`checkPicks()`), and no task feedback.
+ * The policy decides nothing here: with no tasks planned, nothing is built or merged yet. It
+ * returns the board as the branch holds it, with no tasks and its questions.
  */
 function checkQuestionsRevision(board: BoardMeta): BoardCheck {
   const shape = strictQuestions.safeParse(board);
@@ -1822,6 +2072,12 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
   if ((board.feedback?.length ?? 0) > 0) {
     errors.push(`${BOARD_FILE}: a questions revision holds no task feedback`);
   }
+  const picks = checkPicks(
+    [],
+    board.picks,
+    "a questions revision holds only the answered picks the carry-settled step copies onto it",
+  );
+  errors.push(...picks.errors);
   const questions: BoardQuestion[] = shape.data.questions.map(({ tasks, ...question }) => ({
     ...question,
     ...(tasks !== undefined ? { tasks } : {}),
@@ -1875,6 +2131,7 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
       replan,
       answers_read_through: readThrough,
       ...(board.settled !== undefined ? { settled: settled.entries } : {}),
+      ...(board.picks !== undefined ? { picks: picks.picks } : {}),
       ...(board.comments_read_through !== undefined
         ? { comments_read_through: board.comments_read_through }
         : {}),
@@ -1884,10 +2141,31 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
 }
 
 /**
+ * One of a board's picks as `validatePlan()` reads it, or none: the planner's fields alone. A pick
+ * a writer answered is the board's own, since `validatePlan()` refuses an answer and its task may
+ * have been dropped since; `checkPicks()` checks every pick the board holds.
+ */
+function planPick(pick: unknown): unknown[] {
+  if (typeof pick !== "object" || pick === null) return [pick];
+  const fields = pick as Record<string, unknown>;
+  if (fields.answer !== undefined) return [];
+  return [
+    {
+      id: fields.id,
+      task: fields.task,
+      value: fields.value,
+      follows: fields.follows,
+      reason: fields.reason,
+    },
+  ];
+}
+
+/**
  * A board's plan fields, as `validatePlan()` reads them: a board stores a question's options as a
  * lettered record, while `strictPlan` expects an array, so `checkBoard()` and a carry re-plan's
  * merged board both come through here. Tasks' `build` and `merge` are dropped: the check sets
- * them again from the policy.
+ * them again from the policy. Picks are passed through too (`planPick()`), so the caps and ids a
+ * board holds are checked again.
  */
 export function planFields(board: PlanBoard): PlanFields {
   return {
@@ -1898,6 +2176,7 @@ export function planFields(board: PlanBoard): PlanFields {
     })),
     out_of_scope: board.out_of_scope,
     tasks: board.tasks.map(({ build: _build, merge: _merge, ...task }) => task),
+    ...(board.picks !== undefined ? { picks: board.picks.flatMap(planPick) } : {}),
   };
 }
 
@@ -1907,6 +2186,7 @@ export interface PlanFields {
   questions: PlanFieldQuestion[];
   out_of_scope: unknown;
   tasks: unknown[];
+  picks?: unknown[];
 }
 
 /** One of a board's questions as `validatePlan()` reads it: its options in letter order. */
@@ -1925,6 +2205,8 @@ export interface PlanBoard {
   questions: readonly PlanBoardQuestion[];
   out_of_scope: unknown;
   tasks: readonly PlanBoardTask[];
+  /** The board's picks, as `board.json` holds them: `planPick()` reads the planner's fields. */
+  picks?: readonly unknown[];
 }
 
 interface PlanBoardQuestion {
@@ -1965,11 +2247,12 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * one: an answer run writes the checked board as its new revision, so the round the design
  * questions were asked in must survive it and reach the re-plan's previous board. It keeps its
  * `settled` list too, checked by `checkSettled()`, so the answered questions a plan carries stay
- * on the board. It keeps the comment records and their mark as it keeps `settled`, checked by
- * `checkComments()`, so a run that writes the checked board as its next revision keeps what the
- * last run read and what it did with each comment. It keeps the `what_changed` list a re-plan
- * stored as it is, so an approval or an answer run, which writes the checked board as its next
- * revision, shows the same list.
+ * on the board, and its `picks`, checked by `checkPicks()`, so the values the planner picked and
+ * the answers writers gave them stay with it. It keeps the comment records and their mark as it
+ * keeps `settled`, checked by `checkComments()`, so a run that writes the checked board as its
+ * next revision keeps what the last run read and what it did with each comment. It keeps the
+ * `what_changed` list a re-plan stored as it is, so an approval or an answer run, which writes
+ * the checked board as its next revision, shows the same list.
  */
 export function checkBoard(
   text: string,
@@ -2026,6 +2309,11 @@ export function checkBoard(
   errors.push(...answerErrors(checked.plan.questions, board.answers));
   const settled = checkSettled(checked.plan.questions, board.settled);
   errors.push(...settled.errors);
+  const picks = checkPicks(
+    checked.plan.tasks.map((task) => task.id),
+    board.picks,
+  );
+  errors.push(...picks.errors);
   const round = board.questions_round;
   const comments = checkComments(board);
   errors.push(...comments.errors);
@@ -2077,6 +2365,7 @@ export function checkBoard(
       replan,
       answers_read_through: readThrough,
       ...(board.settled !== undefined ? { settled: settled.entries } : {}),
+      ...(board.picks !== undefined ? { picks: picks.picks } : {}),
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
       ...(board.comments_read_through !== undefined
         ? { comments_read_through: board.comments_read_through }
