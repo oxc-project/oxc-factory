@@ -56,6 +56,9 @@ export const MAX_SKILLS = 30;
 /** Most characters of a description the list shows: the format's own limit. */
 export const MAX_DESCRIPTION_CHARS = 1024;
 
+/** Most characters of a skill's name: the format's own limit. */
+const MAX_NAME_CHARS = 64;
+
 /** Most bytes one extra's file may have. */
 export const MAX_SKILL_BYTES = 32 * 1024;
 
@@ -202,6 +205,7 @@ export function chooseSkills(input: ChooseSkillsInput): {
     }
     const { name } = parsed.value;
     if (/[<>"]/.test(name)) leave("a name with a tag character");
+    else if (name.length > MAX_NAME_CHARS) leave("a name over 64 characters");
     else if (taken.has(name)) leave("name clash");
     else {
       // A skill the model may not activate still holds its name.
@@ -223,7 +227,7 @@ export function chooseSkills(input: ChooseSkillsInput): {
 function listedDescription(text: string): string {
   const cut =
     text.length > MAX_DESCRIPTION_CHARS ? `${text.slice(0, MAX_DESCRIPTION_CHARS - 1)}…` : text;
-  return cut.replace(/<(?=\/?[a-z])/gi, "<\u200b");
+  return cut.toWellFormed().replace(/<(?=\/?[a-z])/gi, "<\u200b");
 }
 
 /** Keeps a skill's text from closing the tag `activate_skill` wraps it in. */

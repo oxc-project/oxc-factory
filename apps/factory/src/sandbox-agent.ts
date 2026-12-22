@@ -533,7 +533,9 @@ export abstract class SandboxAgent extends Think<Env> {
    * ended without `onChatResponse()`. Kept in memory only: a turn whose isolate restarts logs a
    * `turn-end` with only its outcome.
    */
-  #turn: { requestId: string | undefined; metrics: TurnMetrics } | undefined;
+  #turn:
+    | { requestId: string | undefined; metrics: TurnMetrics; skillsAsked: Set<string> }
+    | undefined;
 
   /** The workflow instance this sandbox is serving, for tagging logs. Persisted by `prepare`. */
   #runId: string | undefined;
@@ -784,18 +786,20 @@ export abstract class SandboxAgent extends Think<Env> {
   override beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
     if (ctx.toolName !== ACTIVATE_SKILL) return;
     const { name } = ctx.input as { name: string };
-    if (this.#turn?.metrics.skillsLoaded.includes(name)) {
-      return { action: "substitute", output: alreadyActive(name) };
-    }
+    const asked = this.#turn?.skillsAsked;
+    if (asked?.has(name)) return { action: "substitute", output: alreadyActive(name) };
+    // Recorded before the load runs, since one step's calls run side by side.
+    asked?.add(name);
   }
 
   /** Counts the turn's tool calls and the ones that threw, for its `turn-end` log. */
   override afterToolCall(ctx: ToolCallResultContext): void {
     const turn = this.#turn;
     if (turn && turn.requestId === ctx.requestId) addToolCall(turn.metrics, ctx.success !== false);
-    if (ctx.toolName === ACTIVATE_SKILL && ctx.success !== false) {
+    if (ctx.toolName === ACTIVATE_SKILL) {
       const { name } = ctx.input as { name: string };
-      if (!turn?.metrics.skillsLoaded.includes(name)) {
+      if (ctx.success === false) turn?.skillsAsked.delete(name);
+      else if (!turn?.metrics.skillsLoaded.includes(name)) {
         this.ctx.waitUntil(this.#skillActivated(name));
       }
     }
@@ -839,7 +843,11 @@ export abstract class SandboxAgent extends Think<Env> {
   // Think appends its structured-output tool for step.prompt() turns itself.
   // A subclass may add to it, such as the build agent's per-turn `maxSteps`.
   override async beforeTurn(ctx?: TurnContext): Promise<TurnConfig> {
-    this.#turn = { requestId: ctx?.requestId, metrics: startTurn(Date.now()) };
+    this.#turn = {
+      requestId: ctx?.requestId,
+      metrics: startTurn(Date.now()),
+      skillsAsked: new Set(),
+    };
     // What the model is given now decides which guides it has: an older answer may be cut.
     const guides = this.ctx.storage.kv.get<StoredGuides>(GUIDES_KEY);
     if (ctx !== undefined && guides !== undefined) {

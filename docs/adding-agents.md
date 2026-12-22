@@ -31,7 +31,7 @@ description: Write a Workers-runtime test in apps/factory/src/workers-test/. Use
 Read `AGENTS.md` first. ...
 ```
 
-Think's parser (`parseSkill()` in `agents/skills`) reads the file, so any YAML the format allows works. It refuses a file with no front matter, `name` or `description`. A `name` that is not the folder's loads with a warning. A skill with `disable-model-invocation: true` is not offered to an agent. A core skill is pasted whole into the prompt, front matter included, so only extras go through those checks. See the skills in this repository's [`.agents/skills/`](../.agents/skills/) for real examples.
+Think's parser (`parseSkill()` in `agents/skills`) reads the file, so any YAML the format allows works. It refuses a file with no front matter or no `description`. A file with no `name` gets its folder's, and a `name` that is not the folder's still loads. A skill with `disable-model-invocation: true` is not offered to an agent. A core skill is pasted whole into the prompt, front matter included, so only extras go through those checks. See the skills in this repository's [`.agents/skills/`](../.agents/skills/) for real examples.
 
 ### A skill with files beside it
 

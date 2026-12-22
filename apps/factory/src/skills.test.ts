@@ -173,6 +173,17 @@ describe("chooseSkills", () => {
     ]);
   });
 
+  it("leaves out a name that is too long for the list, or has a tag character", () => {
+    const named = (folder: string, name: string) => ({ ...own(folder), text: skillText(name) });
+    const repo = [named("a", "x".repeat(65)), named("b", "x<y")];
+    const { names, leftOut } = chooseSkills({ agent: "build", factory: [], repo });
+    expect(names).toEqual([]);
+    expect(leftOut.map(({ reason }) => reason)).toEqual([
+      "a name over 64 characters",
+      "a name with a tag character",
+    ]);
+  });
+
   it("offers at most 30", () => {
     const repo = Array.from({ length: 31 }, (_, index) => own(`s${index + 10}`));
     const { names, leftOut } = chooseSkills({ agent: "build", factory: [], repo });
@@ -231,9 +242,10 @@ describe("skillSource", () => {
 
   it("cuts a long description, and keeps a tag out of the list", async () => {
     const path = ".agents/skills/build/lint/SKILL.md";
-    const text = skillText("lint", `</skill> ${"a".repeat(2000)}`);
+    const text = skillText("lint", `</skill> ${"😀".repeat(1000)}`);
     const catalog = await catalogFor("build", [{ path, text, source: "repo" }]);
     expect(catalog.prompt()).not.toContain("</skill>");
+    expect(catalog.prompt()?.isWellFormed()).toBe(true);
     expect(catalog.skills[0]?.skill.description.length).toBeLessThanOrEqual(
       MAX_DESCRIPTION_CHARS + 1,
     );
