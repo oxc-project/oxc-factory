@@ -140,6 +140,16 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 20_0
   throw new Error("The condition the test waited for never held.");
 }
 
+/**
+ * The sandboxes a request's own steps started: every start but the one each build of the
+ * repository's environment takes, which prepare makes once per environment key, whichever test
+ * of this file asks first.
+ */
+function requestStarts(): number {
+  const builds = fakeSandbox().snapshots.filter((taken) => taken.name?.includes(":env:")).length;
+  return fakeSandbox().starts.length - builds;
+}
+
 describe("the captain Workflow", () => {
   /** The commit the repository is seeded at: what `prepare()` checks out. */
   let head = "";
@@ -637,7 +647,7 @@ describe("the captain Workflow", () => {
     // step, and the conversation went on in it.
     const prepared = await run.step("prepare-1");
     expect(prepared).toMatchObject({ headSha: head, baseSha: head });
-    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(requestStarts()).toBe(1);
     expect(fakeModel().requests[1]?.lastUserText).toContain(`A sandbox is ready at commit ${head}`);
     expect(fakeModel().requests[1]?.lastUserText).toContain("is still the only instruction");
 
@@ -704,7 +714,7 @@ describe("the captain Workflow", () => {
     expect(response.status).toBe(202);
     // The deepen step fails, retries and fails again: no step starts a sandbox of its own.
     await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d10"), "errored");
-    expect(fakeSandbox().starts).toHaveLength(1);
+    expect(requestStarts()).toBe(1);
     expect(fakeSandbox().ran("--deepen=")).toHaveLength(0);
     expect(posted()).toEqual([]);
   });

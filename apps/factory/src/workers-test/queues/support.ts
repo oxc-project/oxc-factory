@@ -10,15 +10,14 @@ import { env } from "cloudflare:workers";
 import { fakeGitHub } from "../fakes/github.ts";
 
 /**
- * The first repository the test Worker's list bindings name (`TARGET_REPO`, `TRIAGE_REPO`,
- * `REBASE_REPO`, ...): every one of them lists it first, and the factory's own is the first
- * `TARGET_REPO` lists.
+ * The factory's own repository, as the test Worker's `FACTORY_REPO` names it.
  */
 export const REPO = "oxc-project/oxc-factory";
 
 /**
- * The second repository those bindings list. The fake GitHub serves one repository at a time, so
- * a test that works on it re-seeds the fake with it first (`seedRepository()`).
+ * A second repository of the factory's owner, which the factory serves too. The fake GitHub serves
+ * one repository at a time, so a test that works on it re-seeds the fake with it first
+ * (`seedRepository()`).
  */
 export const SECOND_REPO = "oxc-project/oxc";
 

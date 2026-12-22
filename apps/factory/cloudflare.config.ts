@@ -213,43 +213,13 @@ export default defineConfig({
         exportName: "SweepWorkflow",
       }),
       /**
-       * The repositories the old bump-deps agent served, as a list separated by commas; the cron
-       * and `POST /run` no longer read it (the weekly upgrade runs in each `PLAN_REPO` repository,
-       * #208). The first one is the factory's own, which holds the captain's allowlist
-       * (`.agents/captain.json`).
+       * The factory's own repository, `owner/repo`. No binding lists the repositories the factory
+       * serves: it serves every repository of this one's owner that has the App installed and a
+       * valid `.agents/environment.json` on its default branch, and each agent only where that
+       * file leaves it on (`src/served.ts`). This repository holds the captain's allowlist
+       * (`.agents/captain.json`), and `POST /triage` works on it when the request names none.
        */
-      TARGET_REPO: bindings.text("oxc-project/oxc-factory"),
-      /**
-       * The repositories whose issues triage handles, as a list separated by commas; deliveries
-       * from other repositories are ignored. `POST /triage` may name one of them, and may leave
-       * it out only while the list names one repository.
-       */
-      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
-      /**
-       * The repositories whose pull requests review reviews and merges, as a list separated by
-       * commas; deliveries from other repositories are ignored.
-       */
-      REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
-      /**
-       * The repositories whose pull requests the rebase queue rebases onto their default branch
-       * and hands to review, as a list separated by commas; webhooks from other repositories are
-       * ignored, and each repository has its own queue.
-       */
-      REBASE_REPO: bindings.text("oxc-project/oxc-factory"),
-      /**
-       * The repositories whose issues and pull requests the captain answers on, as a list
-       * separated by commas; webhooks from other repositories are ignored. The allowlist of the
-       * other public repositories it may read is always the factory's own, the first
-       * `TARGET_REPO` lists, never one of these.
-       */
-      CAPTAIN_REPO: bindings.text("oxc-project/oxc-factory"),
-      /**
-       * The repositories whose direction issues the plan agent plans (labels `plan: run`,
-       * `plan: approved`) and whose approved boards the build agent builds, as a list separated
-       * by commas; deliveries from other repositories are ignored. The cron and `POST /run` start
-       * the weekly dependency upgrade in each one (`WeeklyWorkflow`).
-       */
-      PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
+      FACTORY_REPO: bindings.text("oxc-project/oxc-factory"),
       /**
        * The website's URL, for links from the plan's status comment and the build's progress
        * comments to its board and run pages; empty for none. A plain `https` URL of at most 200
@@ -323,8 +293,8 @@ export default defineConfig({
        */
       AI_GATEWAY_API_TOKEN: bindings.secret(),
       /**
-       * The GitHub App installed on every repository TARGET_REPO, TRIAGE_REPO, REVIEW_REPO,
-       * PLAN_REPO, REBASE_REPO and CAPTAIN_REPO list.
+       * The GitHub App installed on the factory's own repository (`FACTORY_REPO`) and on every
+       * repository of its owner the factory serves.
        */
       FACTORY_APP_ID: bindings.secret(),
       /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */

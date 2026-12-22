@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
 import {
-  PLAN_REPOS,
+  FACTORY_REPO,
   boardState,
   boardView,
   defaultPlanRepo,
@@ -15,7 +15,7 @@ import {
 import { Measures, SettledQuestions, TaskDetails } from "./routes/plans/$owner/$name/$issue.tsx";
 
 /** The first repository the factory plans: the one every fixture board below belongs to. */
-const REPO = PLAN_REPOS[0];
+const REPO = FACTORY_REPO;
 /** Another repository, like the second one the factory plans would be. */
 const OTHER = "oxc-project/oxc";
 
@@ -202,18 +202,28 @@ function entry(id: string, fields: Record<string, unknown> = {}) {
 }
 
 describe("planRepo", () => {
-  test("a listed repository resolves in the list's spelling, whatever the case", () => {
+  test("the factory's own repository resolves in its own spelling, whatever the case", () => {
     expect(planRepo("oxc-project", "oxc-factory")).toBe(REPO);
     expect(planRepo("Oxc-Project", "OXC-Factory")).toBe(REPO);
     expect(defaultPlanRepo()).toEqual({ owner: "oxc-project", name: "oxc-factory" });
   });
 
-  test("a repository the factory does not plan names no page", () => {
-    expect(planRepo("oxc-project", "oxc")).toBeNull();
+  test("any repository of the factory's owner has a page, in the owner's spelling", () => {
+    expect(planRepo("oxc-project", "oxc")).toBe("oxc-project/oxc");
+    expect(planRepo("OXC-PROJECT", "oxc")).toBe("oxc-project/oxc");
+    expect(planRepo("oxc-project", "oxc.github.io")).toBe("oxc-project/oxc.github.io");
+  });
+
+  test("another owner's repository, or a name GitHub would not give, names no page", () => {
     expect(planRepo("someone", "else")).toBeNull();
+    expect(planRepo("someone", "oxc-factory")).toBeNull();
     expect(planRepo("", "")).toBeNull();
+    expect(planRepo("oxc-project", "")).toBeNull();
+    expect(planRepo("oxc-project", "..")).toBeNull();
+    expect(planRepo("oxc-project", "a b")).toBeNull();
     // A name that carries a second slash names no repository either.
     expect(planRepo("oxc-project", "oxc-factory/extra")).toBeNull();
+    expect(planRepo("oxc-project", "oxc/../../x")).toBeNull();
   });
 });
 

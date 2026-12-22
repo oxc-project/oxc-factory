@@ -44,15 +44,12 @@ agent writes, and hands a confirmed bug to the plan agent; its skill still uses 
    factory's `/webhook`, `/run` and `/triage` paths; leave both out when the Worker is not behind
    Access. `FACTORY_URL` is the Worker's URL.
 
-4. **Add oxc to the factory's bindings.** In oxc-factory's `apps/factory/cloudflare.config.ts`,
-   list `oxc-project/oxc` in `TRIAGE_REPO`, `REVIEW_REPO` and `PLAN_REPO`, for example
-   `bindings.text("oxc-project/oxc-factory,oxc-project/oxc")`, and deploy. Leave `CAPTAIN_REPO`,
-   `REBASE_REPO` and `TARGET_REPO` as they are: oxc turns those agents off.
-   In the same pull request, add `oxc-project/oxc` to `PLAN_REPOS` in
-   `apps/website/src/plan-board.ts`, which must stay equal to `PLAN_REPO`, and deploy the website
-   too: the plan agent's status and builds comments link each oxc board to
-   `https://oxc-factory.void.app/plans/oxc-project/oxc/<issue>`, and the board page refuses a
-   repository that list does not name, so every oxc board link would show "not found".
+4. **Nothing to change in the factory.** No binding lists the repositories the factory serves: it
+   serves oxc once the App is installed there (step 5) and `.agents/environment.json` is on oxc's
+   default branch (step 1), since oxc-project owns both oxc and the factory's own repository. The
+   file's `agents` switches keep bump-deps, rebase and the captain off. The board page already
+   serves any oxc-project repository's boards, so each oxc board's link,
+   `https://oxc-factory.void.app/plans/oxc-project/oxc/<issue>`, works with no website change.
    The build cache needs a `BUILD_CACHE` R2 bucket on the deployment. Today's deployment binds
    none, so a warm logs `status: "unbound"` and nothing is cached until someone binds one.
 5. **The App's permissions on oxc.** Install the `oxc-captain` App on oxc with the permissions it
@@ -155,8 +152,7 @@ GitHub-hosted runner.
 ## What this pack does not do
 
 - It does not delete `triage.yml`, retire the bot's labels or turn writes on: that is step 7.
-- It does not add a runner workflow or a second deployment, and it does not make the website
-  change step 4 names: that lands with the bindings, when oxc joins.
+- It does not add a runner workflow or a second deployment.
 - It does not replace Renovate, autofix.ci or oxc's labeler, and it merges nothing without a
   person.
 - It does not set GitHub issue types, which the bot set to `Bug`, `Feature` or `Task`; oxc's

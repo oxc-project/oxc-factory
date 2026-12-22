@@ -4,9 +4,9 @@ Once a week the factory upgrades this repository's dependencies and toolchain pi
 
 ## The week's run
 
-The Monday cron (`0 2 * * 1`) and `POST /run` start the upgrade in each repository that `PLAN_REPO` lists. The Worker entry only creates one run of the `weekly` Workflow (`WeeklyWorkflow`, `src/filing/weekly-workflow.ts`) per repository, and that run does every GitHub call in its steps:
+The Monday cron (`0 2 * * 1`) and `POST /run` start the upgrade in each repository the factory serves with `agents["bump-deps"]` on. The Worker entry only creates the list run of the `weekly` Workflow (`WeeklyWorkflow`, `src/filing/weekly-workflow.ts`). Its `list-repositories` step lists the App's installation on the factory's owner and reads each repository's `.agents/environment.json` (`listServedRepositories()`), and a `start:<repo>` step starts one `weekly` run in each repository it keeps. That run does every GitHub call in its steps:
 
-1. `read-config` reads `.agents/environment.json` at the default branch's head. A repository whose `agents["bump-deps"]` is `false` ends the run there (`bump-deps-off`).
+1. `read-config` reads `.agents/environment.json` at the default branch's head again. A repository whose `agents["bump-deps"]` is now `false`, or whose file is now missing or invalid, ends the run there (`bump-deps-off`).
 2. `file-issue` files the week's issue, or finds it. It looks first in the filing record, by the week's key, and then among the App's open `factory: self-filed` issues, by the key's marker. Only when neither finds it does it create the label and the issue (`fileWeeklyUpgrade()`). So a retried step adds nothing, and the issue spends nothing of the day's filing budget: it is not a problem report.
 3. `start-plan` enqueues a `bump` trigger on the issue's plan agent, with the week and the delivery id.
 
@@ -81,8 +81,8 @@ A person still merges:
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/bump-deps/SKILL.md`. It says where the repository keeps versions, what may be upgraded and how far, and how to verify the result. [This repository's skill](../../.agents/skills/bump-deps/SKILL.md) is an example.
-2. Set up the [plan](plan.md) and [build](build.md) agents, and list the repository in `PLAN_REPO`. The weekly upgrade runs in every repository that list names, under that repository's own config: its checks, its build cache and its instance are the repository's.
-3. Set `REVIEW_REPO` to the same repository, and list the paths a bump may change under `auto_merge["bump-deps"]` in its [policy](policy.md), so review reviews and merges the pull request.
+2. Set up the [plan](plan.md) and [build](build.md) agents. The weekly upgrade runs in every repository the factory serves (the factory's owner, the App installed, a valid [`.agents/environment.json`](environments.md)), under that repository's own config: its checks, its build cache and its instance are the repository's.
+3. Leave the [review](review.md) agent on, and list the paths a bump may change under `auto_merge["bump-deps"]` in its [policy](policy.md), so review reviews and merges the pull request.
 4. A repository stops the weekly upgrade with `agents["bump-deps"]: false` in [`.agents/environment.json`](environments.md).
 
 Whatever the skill says, the build agent never weakens checks, changes CI configuration beyond version pins, edits lockfiles by hand, or edits the skill.

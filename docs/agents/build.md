@@ -247,7 +247,7 @@ At most three tasks of a board build or fix at once. Six build sandboxes run per
 
 ## Using it on a repository
 
-1. Set up the [plan](plan.md) agent. The build agent builds in `PLAN_REPO`.
+1. Set up the [plan](plan.md) agent. The build agent builds where the plan agent plans, and where `agents.build` leaves it on.
 2. Commit a skill at `.agents/skills/build/SKILL.md`. [This repository's skill](../../.agents/skills/build/SKILL.md) is an example. Without one, the factory's default stands in, which says less about your repository. Add extras at `.agents/skills/build/<name>/SKILL.md` or `.agents/skills/shared/<name>/SKILL.md` for the agent to load when they fit.
 3. To let the factory merge some planned tasks, list their paths under `auto_merge["planned-task"]` in the [policy](policy.md).
-4. Optionally, commit `.agents/environment.json` to set the checks a build runs, the pull request's title pattern and body lines, and the formatter bots whose commits a fix round tolerates ([environments](environments.md)). Without it, a build runs `vp run ready`, a fix round `vp run ready:changed`, and the title is the task's own.
+4. In `.agents/environment.json`, which the factory needs to serve the repository at all, set the checks a build runs, the pull request's title pattern and body lines, and the formatter bots whose commits a fix round tolerates ([environments](environments.md)). Keys it leaves out keep the defaults: a build runs `vp run ready`, a fix round `vp run ready:changed`, and the title is the task's own.

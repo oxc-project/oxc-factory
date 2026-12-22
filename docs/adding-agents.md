@@ -49,7 +49,7 @@ Every skill is read at the commit the run already trusts, through the GitHub API
 
 - the review and rebase agents read at the commit they work on top of (`prepared.baseSha`);
 - the plan, build and triage agents read at the default branch's head (`headSha`);
-- the captain reads at the commit its own reads are at, the default branch's head of `CAPTAIN_REPO`;
+- the captain reads at the commit its own reads are at, the default branch's head of the repository it answers on;
 - the build's self-review turn reads the review agent's skills at the build's `headSha`, in `read-review-skills`, and its loads answer from the `review` set.
 
 The build's bump task also reads `.agents/skills/bump-deps/SKILL.md` beside its core skill, at `headSha`, through `readCoreSkillAt()`: the week's upgrade is that skill's to say, and the factory ships no default for it.
@@ -123,13 +123,13 @@ Paths below are under `apps/factory/` unless they start with `apps/website/`, `d
 ### 2. The Worker entry and accessor
 
 1. `src/index.ts`: export the agent class and the Workflow class. If events start it, add its `route()` to the dispatch in `POST /webhook` and enqueue on its agent. For a scheduled agent, use `scheduled()` or `POST /run`.
-2. `src/agents.ts`: add an accessor that gets the Durable Object by name, for example one per repository (`env.TARGET_REPO`) or per issue (`` `${repo}#${issue}` ``).
+2. `src/agents.ts`: add an accessor that gets the Durable Object by name, for example one per repository (`repo`) or per issue (`` `${repo}#${issue}` ``), and add its switch to `AgentName` and `.agents/environment.json`'s `agents` (`src/environment.ts`). No binding lists the repositories an agent works on: the factory serves every repository of `FACTORY_REPO`'s owner with the App installed and a valid config (`src/served.ts`), so the route checks the repository's switch (`agentEnabled()`), and a cron's loop lists the served repositories with its switch on (`listServedRepositories()`).
 
 ### 3. Cloudflare config: `cloudflare.config.ts`
 
 1. A `defineContainer({ name: "factory-<agent>-sandbox", ... })`, if it has a sandbox.
 2. Under `exports`: the agent with `exports.durableObject({ storage: "sqlite", container })`, and the Workflow with `exports.workflow({ name: "<agent>", concurrency: { limit: N }, defaultRetention: RETENTION })`. The concurrency limit is how many sandboxes run at once.
-3. Under `env`: the Durable Object binding, named after the class in upper snake case (`FooAgent` → `FOO_AGENT`), since the Agents SDK finds a Workflow's agent by that name; the Workflow binding (`FOO_WORKFLOW`); and a repository binding such as `FOO_REPO` if it needs one.
+3. Under `env`: the Durable Object binding, named after the class in upper snake case (`FooAgent` → `FOO_AGENT`), since the Agents SDK finds a Workflow's agent by that name; and the Workflow binding (`FOO_WORKFLOW`). It needs no repository binding.
 4. Each new binding or secret gets a comment in this file and a line in [README.md](../README.md)'s Configuration section, and any workflow that passes it (`.github/workflows/deploy.yml`) changes in the same change. Follow the naming rule in AGENTS.md (Repository).
 
 ### 4. Names other code keeps in lists

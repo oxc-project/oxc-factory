@@ -198,7 +198,7 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
     return (await run.output()) as SweepResult;
   }
 
-  /** The one repository the test's `PLAN_REPO` lists, as its sweep reported it. */
+  /** The one repository the test's sweep serves, as its sweep reported it. */
   function swept(result: SweepResult): SweptRepo {
     expect(result.repos).toHaveLength(1);
     return result.repos[0]!;

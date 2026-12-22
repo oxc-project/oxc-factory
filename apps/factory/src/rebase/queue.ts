@@ -1,5 +1,6 @@
 /**
- * The rebase queue: one Durable Object per repository of `REBASE_REPO`, named after it, which
+ * The rebase queue: one Durable Object per repository the factory serves, named after it (the
+ * factory's own in `FACTORY_REPO`'s spelling, `canonicalRepository()` in `src/served.ts`), which
  * orders the pull requests a writer enters with the merge label or a `/merge` comment and runs
  * one entry at a time, so each rebase lands on the default head that includes the previous
  * entry's merge. A plain Durable Object, like `SnapshotRegistry`: it holds no sandbox and no

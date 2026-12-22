@@ -22,7 +22,7 @@
  * issue number back here.
  */
 import { DurableObject } from "cloudflare:workers";
-import { repositories } from "../agents.ts";
+import { factoryRepository } from "../served.ts";
 import { emptyLedger, noteIssue, notedKey, type FilingLedger } from "./budget.ts";
 import {
   COMMAND_RECORD,
@@ -84,11 +84,11 @@ export interface BoardRecord {
 export type FilingAskInput = Omit<FilingAsk, "ledger" | "pending" | "notes" | "repos">;
 
 /**
- * The repositories a report files in: the factory's own, where its boards live (`PLAN_REPO`, which
- * names one repository), and the one the run worked on (`report.repo`).
+ * The repositories a report files in: the factory's own (`FACTORY_REPO`), and the one the run
+ * worked on (`report.repo`).
  */
 function reposOf(env: Env, report: Report): FilingRepos {
-  return { factory: repositories(env.PLAN_REPO)[0] ?? env.TARGET_REPO, target: report.repo };
+  return { factory: factoryRepository(env), target: report.repo };
 }
 
 export class FilingAgent extends DurableObject<Env> {

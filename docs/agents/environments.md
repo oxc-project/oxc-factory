@@ -30,7 +30,9 @@ A restored run keeps the files that the setup left behind and that git ignores, 
 
 ## The config keys
 
-Every key but `setup` is optional, and a key the file leaves out keeps the factory's own value. So a repository with no file behaves as the factory always has.
+Every key but `setup` is optional, and a key the file leaves out keeps the factory's own value.
+
+The file is also what makes the factory serve a repository at all. It serves one when its owner is the owner of the factory's own repository (`FACTORY_REPO`), the App is installed on it, and its default branch has a valid file; no binding lists the repositories. A repository with no file, or an invalid one, has every agent off: its deliveries start nothing (`webhook-not-served`, with the reason `no-config` or `invalid-config`), the crons' loops leave it out, and a run already going reads every switch off. A config the factory cannot read for a GitHub failure is neither: the webhook answers 503, so the delivery can be sent again, and a run's step retries.
 
 | Key                          | What it sets                                                                                                                                                                                                                                                                                                                             | Default                            |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
@@ -58,7 +60,7 @@ Every key but `setup` is optional, and a key the file leaves out keeps the facto
 | `self_filing_max_per_day`    | The most issues the factory may file itself for the repository in a day, besides the 2 it keeps for `main:red` and a stuck run. It only lowers the deployment's `FACTORY_MAX_FILED_PER_DAY`.                                                                                                                                             | 5                                  |
 | `review.scope`               | What review handles: `all` reviews every pull request; `factory` starts a review only on the factory's own pull requests, and leaves a person's alone, unless a hand-over reaches it. See [review](review.md#scope).                                                                                                                     | `all`                              |
 
-A file may hold only these keys. One the schema does not name is an invalid file, which the factory ignores with `environment-invalid`.
+A file may hold only these keys. One the schema does not name is an invalid file, which the factory logs as `environment-invalid` and treats as no file at all: every agent off.
 
 ## The caps
 

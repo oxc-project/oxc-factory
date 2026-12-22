@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { fileAt, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
+import { factoryRepository, type FactoryBinding } from "../served.ts";
 
 /** Where the factory lists the repositories the captain may read. */
 export const CAPTAIN_CONFIG_PATH = ".agents/captain.json";
@@ -76,16 +77,12 @@ export function parseCaptainConfig(text: string): ParsedCaptainConfig {
 }
 
 /**
- * The factory's own repository: the first `TARGET_REPO` lists. A deployment of several
- * repositories bumps each one's dependencies (`repositories()` in `src/agents.ts` reads the
- * list), and the factory's own holds what the deployment itself needs, never a target's.
- * Throws when the binding lists none.
+ * The factory's own repository (`FACTORY_REPO`, `factoryRepository()` in `src/served.ts`): it
+ * holds what the deployment itself needs, never a served repository's. Throws when the binding
+ * names no repository.
  */
-export function ownRepository(env: Env): string {
-  // The list's own spelling, as `repositories()` reads it: commas or whitespace apart.
-  const [first = ""] = env.TARGET_REPO.split(/[\s,]+/).filter((repository) => repository !== "");
-  if (first === "") throw new Error("TARGET_REPO lists no repository");
-  return first;
+export function ownRepository(env: FactoryBinding): string {
+  return factoryRepository(env);
 }
 
 /**
@@ -93,7 +90,7 @@ export function ownRepository(env: Env): string {
  * `.agents/captain.json` is the one allowlist every repository the captain answers on reads, so
  * no target repository's maintainer can widen it.
  */
-export function allowlistRepo(env: Env): RepoRef {
+export function allowlistRepo(env: FactoryBinding): RepoRef {
   return parseRepo(ownRepository(env));
 }
 

@@ -160,6 +160,8 @@ describe("the build agent's run", () => {
   });
 
   it("fails an attempt whose sandbox stopped during the turn with a retry, whatever the report says", async () => {
+    // No config, so prepare builds no environment, whose sandbox would log an exit of its own.
+    fakeGitHub().seedNoConfig();
     const exits: { level: string; entry: Record<string, unknown> }[] = [];
     for (const level of ["log", "warn", "error"] as const) {
       vi.spyOn(console, level).mockImplementation((entry?: unknown) => {

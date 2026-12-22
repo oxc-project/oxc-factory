@@ -1,6 +1,6 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { agentEnabled, planAgent, servesRepository } from "../agents.ts";
+import { agentEnabled, planAgent } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
 import { readRepositoryConfig, triageSkillPath } from "../environment.ts";
 import {
@@ -366,7 +366,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         : !shouldHandOff(investigation)
           ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
           : // In a step, so a replay reads the decision the comment was posted with, never the
-            // bindings as a later deploy has them.
+            // issue as a later read has it.
             await step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
               // Read live, never from the agent or the issue's text: an assigned bug's fix is its
               // assignees', as an assigned feature request is left to them (`#assignOwners()`),
@@ -386,23 +386,17 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
                 log("bug-not-handed-off", { runId, reason: "assigned", assignees });
                 return { status: "not-handed-off", reason: assignedReason(assignees) };
               }
-              // The hand-off reaches only a plan agent that serves this issue's repository.
-              if (servesRepository(this.env.PLAN_REPO, this.#repository)) {
-                // Where the repository opts in, the hand-off approves the board it writes, so the
-                // factory builds it with no writer in between. Never for the factory's own issue:
-                // that is its report, filed for a person (`fastPathAllowed()`).
-                const approved =
-                  fastPath &&
-                  fastPathAllowed(
-                    { user: current.user ?? undefined, labels: current.labels },
-                    botLogin,
-                  );
-                log("bug-approval", { runId, fastPath, approved });
-                return { status: "handed-off", approved };
-              }
-              const reason = "the factory's plan agent serves another repository";
-              log("bug-not-handed-off", { runId, reason }, "warn");
-              return { status: "not-handed-off", reason };
+              // Where the repository opts in, the hand-off approves the board it writes, so the
+              // factory builds it with no writer in between. Never for the factory's own issue:
+              // that is its report, filed for a person (`fastPathAllowed()`).
+              const approved =
+                fastPath &&
+                fastPathAllowed(
+                  { user: current.user ?? undefined, labels: current.labels },
+                  botLogin,
+                );
+              log("bug-approval", { runId, fastPath, approved });
+              return { status: "handed-off", approved };
             });
 
     const state = finalState(investigation);

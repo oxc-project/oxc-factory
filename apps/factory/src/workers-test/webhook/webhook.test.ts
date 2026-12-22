@@ -33,8 +33,10 @@ import { reset, setupFakes, teardownFakes, trackAll, trackRun } from "../fakes/r
 import { type Delivery, post, postUnsigned } from "./delivery.ts";
 
 const REPO = "oxc-project/oxc-factory";
-/** The second repository the test Worker's `TRIAGE_REPO` lists. */
+/** A second repository of the factory's owner, which the factory serves with the App and a config. */
 const SECOND_REPO = "oxc-project/oxc";
+/** What a delivery from another owner's repository is answered with. */
+const OTHER_OWNER = "the factory serves only its own owner's repositories";
 const ISSUE = 7;
 const PR = 3;
 const PLAN_DELIVERY = "11111111-1111-4111-8111-111111111111";
@@ -127,6 +129,7 @@ beforeEach(() => {
   github.seedPermission("maintainer", "admin");
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const introspector of introspectors) await introspector.dispose();
   introspectors = [];
 });
@@ -288,7 +291,7 @@ describe("POST /webhook in the Workers runtime", () => {
     await run.dispose();
   });
 
-  it("routes a delivery from the second repository its bindings list, and ignores an unknown one", async () => {
+  it("routes a delivery from a second repository it serves, and ignores another owner's", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
     // A default branch, where load-issue reads the repository's config.
@@ -309,26 +312,25 @@ describe("POST /webhook in the Workers runtime", () => {
     // The delivery started the triage run of the issue it names.
     expect(routed.status).toBe(202);
     expect(await routed.json()).toEqual({ disposition: "started", id: triageRunId(trigger) });
-    // The run works on the delivery's own repository, not the first one the binding lists: its
-    // first step read that issue there.
+    // The run works on the delivery's own repository, not the factory's: its first step read
+    // that issue there.
     await run.step("load-issue");
     expect(github.requests).toContainEqual({
       method: "GET",
       url: expect.stringContaining(`/repos/${SECOND_REPO}/issues/${ISSUE}`),
     });
 
-    // A repository no binding lists starts nothing, and says which one it was.
+    // Another owner's repository starts nothing, and costs no GitHub read.
     introspectors = await trackEveryWorkflow();
+    const before = github.requests.length;
     const unknown = await post({
       event: "issues",
       deliveryId: IGNORED_DELIVERY,
       payload: opened("other/repo"),
     });
     expect(unknown.status).toBe(202);
-    expect(await unknown.json()).toEqual({
-      disposition: "ignored",
-      reason: "repository other/repo",
-    });
+    expect(await unknown.json()).toEqual({ disposition: "ignored", reason: OTHER_OWNER });
+    expect(github.requests.length).toBe(before);
     expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
 
     await run.terminate();
@@ -452,6 +454,100 @@ describe("POST /webhook in the Workers runtime", () => {
     );
   });
 
+  it("serves no repository whose config is missing or invalid, and says why", async () => {
+    const github = fakeGitHub().seedNoConfig();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
+    github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
+    const logs: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    introspectors = await trackEveryWorkflow();
+
+    // No `.agents/environment.json`: every agent is off, the plan agent's delivery included.
+    const missing = await post({
+      event: "issues",
+      deliveryId: PLAN_DELIVERY,
+      payload: planLabeled(),
+    });
+    expect(missing.status).toBe(202);
+    expect(await missing.json()).toEqual({
+      disposition: "ignored",
+      reason: "the repository has no .agents/environment.json",
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "webhook-not-served",
+        deliveryId: PLAN_DELIVERY,
+        repo: REPO,
+        agent: "plan",
+        reason: "no-config",
+      }),
+    );
+
+    // An invalid file is no better: triage's delivery starts nothing either.
+    github.seedBranch(
+      "main",
+      await github.seedCommit({
+        message: "Break the config",
+        files: { ".agents/environment.json": "{ not json" },
+      }),
+    );
+    const invalid = await post({
+      event: "issues",
+      deliveryId: TRIAGE_DELIVERY,
+      payload: opened(REPO),
+    });
+    expect(invalid.status).toBe(202);
+    expect(await invalid.json()).toEqual({
+      disposition: "ignored",
+      reason: "the repository's .agents/environment.json is invalid",
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "webhook-not-served",
+        deliveryId: TRIAGE_DELIVERY,
+        agent: "triage",
+        reason: "invalid-config",
+      }),
+    );
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("answers 503 when it cannot read the config, and starts nothing", async () => {
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
+    github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
+    const errors: Record<string, unknown>[] = [];
+    vi.spyOn(console, "error").mockImplementation((entry?: unknown) => {
+      errors.push(entry as Record<string, unknown>);
+    });
+    introspectors = await trackEveryWorkflow();
+    // GitHub fails the config read: neither every agent on, nor the delivery dropped.
+    github.failNext("GET", "environment.json", 403, { message: "Server Error" });
+
+    const response = await post({
+      event: "issues",
+      deliveryId: PLAN_DELIVERY,
+      payload: planLabeled(),
+    });
+    expect(response.status).toBe(503);
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        event: "webhook-config-unavailable",
+        deliveryId: PLAN_DELIVERY,
+        repo: REPO,
+      }),
+    );
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+
   it("refuses an unsigned delivery and starts nothing", async () => {
     introspectors = await trackEveryWorkflow();
 
@@ -471,9 +567,9 @@ describe("POST /webhook in the Workers runtime", () => {
     introspectors = await trackEveryWorkflow();
     const ignored: { why: string; payload: WebhookPayload; reason: string }[] = [
       {
-        why: "a delivery for another repository",
+        why: "a delivery for another owner's repository",
         payload: { ...planLabeled(), repository: { full_name: "other/repo" } },
-        reason: "repository other/repo",
+        reason: OTHER_OWNER,
       },
       {
         why: "a bot's label",
@@ -502,7 +598,7 @@ describe("POST /webhook in the Workers runtime", () => {
 });
 
 describe("POST /triage in the Workers runtime", () => {
-  it("triages the repository the request names, and refuses one no binding lists", async () => {
+  it("triages the repository the request names, and refuses one it does not serve", async () => {
     // The fake serves one repository at a time, so this is the second one's own issue.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
     // A default branch, where load-issue reads the repository's config.
@@ -519,8 +615,8 @@ describe("POST /triage in the Workers runtime", () => {
     const answer = (await started.json()) as { disposition: string; id: string };
     expect(answer.disposition).toBe("started");
 
-    // The run works on the repository the request named, not the first one the binding lists:
-    // its first step read that issue there.
+    // The run works on the repository the request named, not the factory's: its first step read
+    // that issue there.
     const [instance] = await runs.get();
     await instance!.waitForStepResult({ name: "load-issue" });
     expect(github.requests).toContainEqual({
@@ -528,11 +624,36 @@ describe("POST /triage in the Workers runtime", () => {
       url: expect.stringContaining(`/repos/${SECOND_REPO}/issues/${ISSUE}`),
     });
 
-    // A request that names no repository, while the binding lists two, starts nothing; nor does
-    // one that names a repository the binding does not list.
-    expect((await triage({ issue: ISSUE })).status).toBe(400);
+    // A request that names another owner's repository starts nothing, nor one that names a
+    // repository the App is not installed on, nor one that names no repository at all.
     expect((await triage({ issue: ISSUE, repo: "other/repo" })).status).toBe(400);
+    expect((await triage({ issue: ISSUE, repo: "oxc-project/elsewhere" })).status).toBe(400);
+    expect((await triage({ issue: ISSUE, repo: 7 })).status).toBe(400);
     expect(await runs.get()).toHaveLength(1);
+
+    await (await env.TRIAGE_WORKFLOW.get(answer.id)).terminate();
+  });
+
+  it("triages the factory's own repository when the request names none", async () => {
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
+    );
+    github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
+    const runs = await trackAll("TRIAGE_WORKFLOW");
+    introspectors = [runs];
+
+    const started = await triage({ issue: ISSUE });
+    expect(started.status).toBe(202);
+    const answer = (await started.json()) as { disposition: string; id: string };
+    expect(answer.disposition).toBe("started");
+    const [instance] = await runs.get();
+    await instance!.waitForStepResult({ name: "load-issue" });
+    expect(github.requests).toContainEqual({
+      method: "GET",
+      url: expect.stringContaining(`/repos/${REPO}/issues/${ISSUE}`),
+    });
 
     await (await env.TRIAGE_WORKFLOW.get(answer.id)).terminate();
   });

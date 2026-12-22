@@ -9,33 +9,41 @@
  */
 
 /**
- * The repositories whose direction issues the factory plans and builds: the factory's `PLAN_REPO`
- * binding, as a list (`repositories()` in `apps/factory/src/agents.ts`). The board page serves
- * these and no others. Keep the list equal to that binding: a repository joins it here when it
- * joins the factory's.
+ * The factory's own repository: the factory's `FACTORY_REPO` binding. The board page serves a
+ * board of any repository its owner owns, since the factory serves every repository of that owner
+ * with the App installed and a valid config (`apps/factory/src/served.ts`), and the page reads
+ * public files without credentials: a repository with no board branch has no page. A board link
+ * that names no repository lands on this one. Keep it equal to that binding.
  */
-export const PLAN_REPOS: readonly string[] = ["oxc-project/oxc-factory"];
+export const FACTORY_REPO = "oxc-project/oxc-factory";
 
 /** Whether two `owner/repository` full names name the same repository: GitHub ignores their case. */
 export function sameRepository(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/** A repository's name, as GitHub allows one: letters, digits, `-`, `_` and `.`, but not `.` or `..`. */
+const REPOSITORY_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
 /**
- * The repository `owner`/`name` names among those the factory plans, in the list's spelling, or
- * null when the factory plans no such repository.
+ * The repository `owner`/`name` names, when the factory's owner owns it: the factory's own in
+ * `FACTORY_REPO`'s spelling, another in the owner's spelling with `name` as given. Null for
+ * another owner's repository, or a name GitHub would not give a repository.
  */
 export function planRepo(owner: string, name: string): string | null {
   const wanted = `${owner}/${name}`;
-  return PLAN_REPOS.find((repository) => sameRepository(repository, wanted)) ?? null;
+  if (sameRepository(FACTORY_REPO, wanted)) return FACTORY_REPO;
+  const [factoryOwner = ""] = FACTORY_REPO.split("/");
+  if (owner.toLowerCase() !== factoryOwner.toLowerCase()) return null;
+  return REPOSITORY_NAME.test(name) ? `${factoryOwner}/${name}` : null;
 }
 
 /**
- * The first repository the factory plans, split into the board page's two route segments: where a
- * board link that names no repository lands.
+ * The factory's own repository, split into the board page's two route segments: where a board
+ * link that names no repository lands.
  */
 export function defaultPlanRepo(): { owner: string; name: string } {
-  const [owner = "", name = ""] = PLAN_REPOS[0].split("/");
+  const [owner = "", name = ""] = FACTORY_REPO.split("/");
   return { owner, name };
 }
 

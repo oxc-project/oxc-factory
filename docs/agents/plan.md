@@ -345,9 +345,9 @@ The area names every path, as the area of an `implement: run` board does. But th
 
 ## The weekly dependency upgrade
 
-The Monday cron (`0 2 * * 1`) and `POST /run` start the weekly dependency upgrade (#208) in each repository that `PLAN_REPO` lists. The Worker entry only creates one run of the `weekly` Workflow (`WeeklyWorkflow`, `src/filing/weekly-workflow.ts`) per repository. It holds no credential and calls GitHub never. The run's id names the repository and the delivery (`weekly-<owner>-<repo>-<date>` for the cron, `weekly-<owner>-<repo>-manual-<ms>` for `POST /run`), so a re-delivered cron joins the run it started. Its steps:
+The Monday cron (`0 2 * * 1`) and `POST /run` start the weekly dependency upgrade (#208) in each repository the factory serves with `agents["bump-deps"]` on. The Worker entry only creates the list run of the `weekly` Workflow (`WeeklyWorkflow`, `src/filing/weekly-workflow.ts`). It holds no credential and calls GitHub never. The list run's `list-repositories` step lists the App's installation on the factory's owner and reads each repository's config (`listServedRepositories()`), and its `start:<repo>` steps start one `weekly` run per repository it keeps. Each id names the delivery (`weekly--list-<date>` for the cron's list run, `weekly--list-manual-<ms>` for `POST /run`'s) and a repository's run also names the repository (`weekly-<owner>-<repo>-<date>`), so a re-delivered cron joins the runs it started. A repository's run's steps:
 
-1. `read-config` reads `.agents/environment.json` at the default branch's head. A repository whose `agents["bump-deps"]` is `false` ends the run there (`bump-deps-off`).
+1. `read-config` reads `.agents/environment.json` at the default branch's head again. A repository whose `agents["bump-deps"]` is now `false`, or whose file is now missing or invalid, ends the run there (`bump-deps-off`).
 2. `file-issue` files the week's issue, or finds it. It looks first in the filing record, by the week's key, and then among the App's open `factory: self-filed` issues, by the key's marker. Only when neither finds it does it create the label and the issue (`fileWeeklyUpgrade()`). So a retried step adds nothing. The issue spends nothing of the day's filing budget: it is not a problem report.
 3. `start-plan` enqueues a `bump` trigger on the issue's plan agent, with the week and the delivery id. The plan run's id is `bump-<issue>-<delivery id>`, so a retried step finds the run it started.
 
@@ -356,8 +356,8 @@ The `bump` trigger is the factory's own hand-off, like a bug's: its event is its
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/plan/SKILL.md`. [This repository's skill](../../.agents/skills/plan/SKILL.md) is an example.
-2. Set `PLAN_REPO` in `apps/factory/cloudflare.config.ts`.
+2. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.plan` on. Without the file, or with an invalid one, every agent is off there.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. Optionally, add an issue form like [this repository's](../../.github/ISSUE_TEMPLATE/direction.yml) for writing directions.
 4. To build approved boards, set up the [build](build.md) agent too.
 5. Create the `plan: run`, `plan: stop` and `implement: run` labels once (triage creates `implement: run` too). The relay forwards `issue_comment.edited` too, for ticks in the status comment. The first plan run creates `plan: ready`, `plan: approved`, `plan: planning` and `plan: building`. An issue form must not apply a `plan:` or `implement:` label: GitHub applies the labels of a form for any author, so anyone could opt an issue out of triage.
-6. Optionally, commit `.agents/environment.json` with `triage.fast_path: true` to build a confirmed, unassigned bug with no writer's approval, and `agents` to turn an agent off ([environments](environments.md)).
+6. Optionally, set `triage.fast_path: true` in `.agents/environment.json` to build a confirmed, unassigned bug with no writer's approval, and `agents` to turn an agent off ([environments](environments.md)).

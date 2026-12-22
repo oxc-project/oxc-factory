@@ -106,8 +106,8 @@ describe("parseCaptainConfig", () => {
 });
 
 describe("allowlistRepo", () => {
-  it("names the factory's own repository from the TARGET_REPO binding", () => {
-    const env = { TARGET_REPO: "oxc-project/oxc-factory" } as unknown as Env;
+  it("names the factory's own repository from the FACTORY_REPO binding", () => {
+    const env = { FACTORY_REPO: " oxc-project/oxc-factory " } as unknown as Env;
     expect(allowlistRepo(env)).toEqual(REF);
   });
 });

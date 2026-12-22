@@ -40,6 +40,9 @@ describe("the run driver", () => {
   });
 
   it("starts a run through its Agent, whose steps answer from the fakes", async () => {
+    // No config, so prepare builds no environment and starts the one sandbox this test counts.
+    // The run starts here, not from a delivery, and nothing in it reads an agent's switch.
+    fakeGitHub().seedNoConfig();
     fakeGitHub().seedIssue({ number: ISSUE, title: "A bug", body: "It breaks.", user: "reporter" });
     const trigger = opened(ISSUE, "delivery-1");
     const run = await startRun({

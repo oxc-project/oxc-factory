@@ -198,7 +198,7 @@ describe("the rebase queue in workerd", () => {
   });
 
   it("checks and starts on the repository its queue is named for", async () => {
-    // The fake serves one repository at a time: this is the second repository the bindings list,
+    // The fake serves one repository at a time: this is the second repository the factory serves,
     // whose own queue is a Durable Object of its own.
     const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
     github.seedPermission("maintainer", "admin");
@@ -209,7 +209,7 @@ describe("the rebase queue in workerd", () => {
     started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-201-d1" });
     const pr = github.hold("GET", `/repos/${SECOND_REPO}/pulls/201`);
 
-    // The labeler is checked against the second repository, not the first the binding lists.
+    // The labeler is checked against the second repository, not the factory's own.
     expect(await queue.add(mergeLabel(201, "d1", "maintainer"))).toEqual({
       disposition: "started",
       id: "rebase-201-d1",

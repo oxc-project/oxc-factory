@@ -1,11 +1,12 @@
 /**
- * The weekly dependency upgrade's start in workerd (#208): the cron and `POST /run` only create a
- * `weekly` Workflow run per `PLAN_REPO` repository (`src/index.ts`), and that run's steps read the
- * repository's config, file or find the week's issue and enqueue the `bump` trigger on its plan
- * agent (`src/filing/weekly-workflow.ts`). What these tests show is the wiring: the entry writes
- * nothing to GitHub itself, a re-delivered cron joins its own run and files no second issue, a
- * second delivery finds the week's issue before it would create one, and a repository that turns
- * the upgrade off gets no issue.
+ * The weekly dependency upgrade's start in workerd (#208): the cron and `POST /run` only create the
+ * `weekly` list run (`src/index.ts`), whose steps list the repositories the factory serves with the
+ * upgrade on and start one `weekly` run in each, and that run's steps read the repository's
+ * config, file or find the week's issue and enqueue the `bump` trigger on its plan agent
+ * (`src/filing/weekly-workflow.ts`). What these tests show is the wiring: the entry writes nothing
+ * to GitHub itself, a re-delivered cron joins its own run and files no second issue, a second
+ * delivery finds the week's issue before it would create one, and a repository that turns the
+ * upgrade off, or has no config, gets no run and no issue.
  *
  * The plan run the trigger starts is introspected under its id (`planRunId()`) and stopped after
  * its first step: the bump board's run is tested beside the bug hand-off's.
@@ -13,10 +14,11 @@
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
-import { weekBody, weeklyRunId, weekTitle } from "../../filing/weekly.ts";
+import { weekBody, weeklyListRunId, weeklyRunId, weekTitle } from "../../filing/weekly.ts";
 import type { WeeklyResult } from "../../filing/weekly-workflow.ts";
 import { bumpTrigger, planRunId } from "../../plan/webhook.ts";
 import { fakeGitHub } from "../fakes/github.ts";
+import { waitForRunStatus } from "../queues/support.ts";
 import { reset, setupFakes, teardownFakes, trackAll, trackRun } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -24,6 +26,7 @@ const WEEK = "2026-12-21";
 /** Weeks of their own for the tests after the first: a Workflows instance id outlives a test. */
 const ADOPT_WEEK = "2026-12-28";
 const OFF_WEEK = "2027-01-04";
+const UNSERVED_WEEK = "2027-01-11";
 const BOT = "oxc-factory[bot]";
 
 /** Seeds the default branch, with `.agents/environment.json` when `environment` is given. */
@@ -34,6 +37,11 @@ async function seedDefaultBranch(environment?: unknown): Promise<void> {
     files[".agents/environment.json"] = JSON.stringify(environment);
   }
   github.seedBranch("main", await github.seedCommit({ message: "Seed", files }));
+}
+
+/** What weekly run `id` ended with, read through the Workflows API. */
+async function output(id: string): Promise<WeeklyResult> {
+  return (await (await env.WEEKLY_WORKFLOW.get(id)).status()).output as WeeklyResult;
 }
 
 /** Delivers the Monday cron to the Worker's `scheduled()` handler. */
@@ -135,7 +143,7 @@ describe("the weekly dependency upgrade's start", () => {
     await run.dispose();
   });
 
-  it("POST /run only creates a weekly run under a manual delivery, and answers its id", async () => {
+  it("POST /run only creates the list run under a manual delivery, and answers its id", async () => {
     await seedDefaultBranch();
     const weeklies = await trackAll("WEEKLY_WORKFLOW");
     const plans = await trackAll("PLAN_WORKFLOW", async (m) => {
@@ -147,13 +155,21 @@ describe("the weekly dependency upgrade's start", () => {
       headers: { authorization: `Bearer ${env.FACTORY_RUN_TOKEN}` },
     });
     expect(response.status).toBe(202);
-    const body = (await response.json()) as { id: string; runs: { repo: string; id: string }[] };
-    expect(body.id).toMatch(/^weekly-oxc-project-oxc-factory-manual-\d+$/);
-    expect(body.runs).toEqual([{ repo: REPO, id: body.id }]);
+    const body = (await response.json()) as { id: string };
+    expect(body.id).toMatch(/^weekly--list-manual-\d+$/);
+    const delivery = body.id.slice("weekly--list-".length);
 
-    const [manual] = await weeklies.get();
-    await manual!.waitForStatus("complete");
-    const result = (await manual!.getOutput()) as WeeklyResult;
+    // The list run started one run in the one repository the factory serves.
+    await waitForRunStatus("WEEKLY_WORKFLOW", body.id, "complete");
+    const id = weeklyRunId(REPO, delivery);
+    expect(await output(body.id)).toEqual({
+      status: "listed",
+      week: expect.any(String),
+      runs: [{ repo: REPO, id }],
+    });
+
+    await waitForRunStatus("WEEKLY_WORKFLOW", id, "complete");
+    const result = await output(id);
     expect(result.status).toBe("started");
     if (result.status !== "started") throw new Error("not started");
     expect(result.planRun).toMatch(new RegExp(`^bump-${result.issue}-manual-\\d+$`));
@@ -162,15 +178,45 @@ describe("the weekly dependency upgrade's start", () => {
     await plans.dispose();
   });
 
-  it("files nothing in a repository that turns the upgrade off", async () => {
+  it("starts no run in a repository that turns the upgrade off", async () => {
     await seedDefaultBranch({ setup: "true", agents: { "bump-deps": false } });
-    const run = await trackRun("WEEKLY_WORKFLOW", weeklyRunId(REPO, OFF_WEEK));
+    const list = await trackRun("WEEKLY_WORKFLOW", weeklyListRunId(OFF_WEEK));
 
     await cron(OFF_WEEK);
+    await list.waitForStatus("complete");
+    expect(await list.output()).toEqual({ status: "listed", week: OFF_WEEK, runs: [] });
+    expect(writes()).toEqual([]);
+    expect(weekIssues(OFF_WEEK)).toEqual([]);
+
+    await list.dispose();
+  });
+
+  it("starts no run in a repository with no config", async () => {
+    fakeGitHub().seedNoConfig();
+    await seedDefaultBranch();
+    const list = await trackRun("WEEKLY_WORKFLOW", weeklyListRunId(UNSERVED_WEEK));
+
+    await cron(UNSERVED_WEEK);
+    await list.waitForStatus("complete");
+    expect(await list.output()).toEqual({ status: "listed", week: UNSERVED_WEEK, runs: [] });
+    expect(writes()).toEqual([]);
+    expect(weekIssues(UNSERVED_WEEK)).toEqual([]);
+
+    await list.dispose();
+  });
+
+  it("files nothing when a repository's run finds the upgrade off", async () => {
+    // The list run saw the upgrade on; the repository's own run reads the switch again and stops.
+    await seedDefaultBranch({ setup: "true", agents: { "bump-deps": false } });
+    const delivery = "off-again";
+    const run = await trackRun("WEEKLY_WORKFLOW", weeklyRunId(REPO, delivery));
+    await env.WEEKLY_WORKFLOW.create({
+      id: weeklyRunId(REPO, delivery),
+      params: { repo: REPO, week: OFF_WEEK, deliveryId: delivery },
+    });
     await run.waitForStatus("complete");
     expect(await run.output()).toEqual({ status: "off", repo: REPO, week: OFF_WEEK });
     expect(writes()).toEqual([]);
-    expect(weekIssues(OFF_WEEK)).toEqual([]);
 
     await run.dispose();
   });

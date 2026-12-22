@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import ownEnvironmentText from "../../../.agents/environment.json?raw";
 import {
   triageSkillPath,
   BUILD_RETRY_MS,
@@ -7,6 +8,7 @@ import {
   DEFAULT_CAPS,
   DEFAULT_CHECK_MS,
   DEFAULT_CONFIG,
+  UNSERVED_CONFIG,
   DEFAULT_FILED_PER_DAY,
   DEFAULT_INSTANCE,
   DEFAULT_SANDBOX_BACKEND,
@@ -32,6 +34,7 @@ import {
   filedPerDay,
   parseEnvironment,
   readEnvironment,
+  readConfig,
   readRepositoryConfig,
   recordBuildFailure,
   sandboxAllowed,
@@ -664,6 +667,16 @@ function github(found: { text: string } | "missing", branch = "trunk") {
   return { github: fake as unknown as Octokit, asked };
 }
 
+describe("the factory's own .agents/environment.json", () => {
+  it("is valid, so the factory serves its own repository, with every agent it uses on", () => {
+    // A missing or invalid file switches every agent off (`UNSERVED_CONFIG`).
+    const parsed = parseEnvironment(ownEnvironmentText);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.environment.agents).toEqual(DEFAULT_CONFIG.agents);
+  });
+});
+
 describe("readRepositoryConfig", () => {
   it("reads the file at the default branch's head, never a pull request's", async () => {
     const found = github({ text: JSON.stringify({ setup: "vp install", instance: "standard-4" }) });
@@ -673,12 +686,38 @@ describe("readRepositoryConfig", () => {
     expect(found.asked).toEqual(["branch trunk", `.agents/environment.json@${SHA}`]);
   });
 
-  it("gives a repository with no file, or an invalid one, every default", async () => {
+  it("gives a repository with no file, or an invalid one, every agent off", async () => {
     expect(await readRepositoryConfig(github("missing").github, "o/r", "run")).toEqual(
-      DEFAULT_CONFIG,
+      UNSERVED_CONFIG,
     );
     expect(await readRepositoryConfig(github({ text: "{" }).github, "o/r", "run")).toEqual(
-      DEFAULT_CONFIG,
+      UNSERVED_CONFIG,
+    );
+    expect(Object.values(UNSERVED_CONFIG.agents).every((on) => !on)).toBe(true);
+    // Every other key keeps its default.
+    expect({ ...UNSERVED_CONFIG, agents: DEFAULT_CONFIG.agents }).toEqual(DEFAULT_CONFIG);
+  });
+
+  it("says why a repository is not served, and throws on a failed read", async () => {
+    expect(await readConfig(github("missing").github, "o/r", "run")).toEqual({
+      status: "missing",
+    });
+    expect(await readConfig(github({ text: "{" }).github, "o/r", "run")).toMatchObject({
+      status: "invalid",
+    });
+    // `setup` is the one key a file must have: `{}` is invalid too.
+    expect(await readConfig(github({ text: "{}" }).github, "o/r", "run")).toMatchObject({
+      status: "invalid",
+    });
+    expect(
+      await readConfig(github({ text: '{"setup": "true"}' }).github, "o/r", "run"),
+    ).toMatchObject({ status: "ok", config: { agents: DEFAULT_CONFIG.agents } });
+    const failing = github("missing");
+    failing.github.rest.repos.getContent = (async () => {
+      throw Object.assign(new Error("Server Error"), { status: 500 });
+    }) as unknown as typeof failing.github.rest.repos.getContent;
+    await expect(readRepositoryConfig(failing.github, "o/r", "run")).rejects.toThrow(
+      "Server Error",
     );
   });
 
