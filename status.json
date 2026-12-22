@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 2,
-      "tasks": 1
+      "tasks": 2
     },
     "needs_person": {
       "tasks": 0,
@@ -36,10 +36,10 @@
       "pr": 361,
       "reason": null,
       "review_counted": "d8a0186838894d7f88f974bf24c8872fad71bc64",
-      "state": "in-review"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -51,7 +51,7 @@
       "pr": null,
       "reason": null,
       "run_key": "5314962f186dffa2ed17c7e8124142c903bd8116",
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -97,7 +97,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -108,14 +108,7 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/carry.test.ts",
-          "apps/factory/src/plan/carry.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
