@@ -13,6 +13,7 @@ import {
   type BoardQuestion,
   type BoardTask,
   type CarryRecord,
+  type PlanPick,
   type ReadComment,
   type SettledEntry,
 } from "./board.ts";
@@ -556,6 +557,111 @@ describe("mergeCarry", () => {
       },
     });
     expect(merged.settled).toEqual(settled);
+  });
+});
+
+describe("mergeCarry and the picks", () => {
+  /** A pick as the previous board holds it: the plan run stamped its `asked_at`. */
+  function pick(id: string, task: string, extra: Partial<PlanPick> = {}): PlanPick {
+    return {
+      id,
+      task,
+      value: `The value ${id}`,
+      follows: `The ask ${id}`,
+      reason: `The reason ${id}`,
+      asked_at: ASKED,
+      ...extra,
+    };
+  }
+
+  /** `previous` with `carried` checked against it and merged as its feedback's carry. */
+  function merged(
+    previous: Board,
+    carried: CarryOutput,
+    feedback: BoardFeedback[] = [FEEDBACK],
+  ): Board {
+    const checked = checkCarry(carried, previous, feedback);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return mergeCarry({
+      previous,
+      feedback,
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-2-new",
+        planned_at: LATER,
+        base_sha: NEXT,
+        direction: previous.direction,
+      },
+    });
+  }
+
+  it("keeps the previous board's picks as they were, asked_at and answers included", () => {
+    const answered = pick("p2", "t03", {
+      answer: { text: "Yes, all of them", by: "writer", at: LATER, comment: 12 },
+    });
+    const previous = board(TASKS, { picks: [pick("p1", "t02"), answered] });
+    const after = merged(
+      previous,
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+    );
+    expect(after.picks).toEqual([pick("p1", "t02"), answered]);
+    // The asked time and the answer are the previous board's, not a re-decision.
+    expect(after.picks?.[0]?.asked_at).toBe(ASKED);
+    expect(after.picks?.[1]?.answer).toEqual(answered.answer);
+    expect(after.picks?.[1]?.asked_at).toBe(ASKED);
+    expect(
+      checkBoard(JSON.stringify(after), { repo: after.repo, issue: after.issue }, NO_POLICY),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("keeps no picks on a board that had none", () => {
+    const after = merged(PREVIOUS, output({ tasks: [change("t01", "feedback")] }));
+    expect(after.picks).toBeUndefined();
+  });
+
+  it("drops the picks of a dropped task, answered or not", () => {
+    const gone = pick("p1", "t04", {
+      answer: { text: "Skip it", by: "writer", at: LATER, comment: 13 },
+    });
+    const previous = board(TASKS, { picks: [gone, pick("p2", "t02")] });
+    const after = merged(
+      previous,
+      output({ drops: [{ id: "t04", reason: "The feedback says it is gone" }] }),
+      [FEEDBACK, { ...FEEDBACK, task: "t04", comment: 13 }],
+    );
+    expect(after.tasks.map((item) => item.id)).not.toContain("t04");
+    expect(after.picks).toEqual([pick("p2", "t02")]);
+    expect(
+      checkBoard(JSON.stringify(after), { repo: after.repo, issue: after.issue }, NO_POLICY),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("drops them the same way when an amend drops the task", () => {
+    const previous = board(TASKS, { picks: [pick("p1", "t03"), pick("p2", "t01")] });
+    const after = mergeAmend({
+      previous,
+      policy: NO_POLICY,
+      amend: {
+        comment: 21,
+        by: "alice",
+        run: "amend-42-21",
+        task: "t03",
+        carry: {
+          summary: null,
+          changes: [],
+          adds: [],
+          drops: [{ id: "t03", reason: "It goes" }],
+          broader: null,
+        },
+        readThrough: 21,
+      },
+    });
+    expect(after.tasks.map((item) => item.id)).not.toContain("t03");
+    expect(after.picks).toEqual([pick("p2", "t01")]);
+    expect(
+      checkBoard(JSON.stringify(after), { repo: after.repo, issue: after.issue }, NO_POLICY),
+    ).toMatchObject({ ok: true });
   });
 });
 
