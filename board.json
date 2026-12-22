@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 256,
+  "direction": {
+    "title": "Overhaul: one status comment per issue and pull request, a missing review is asked again, and a writer can hold a task",
+    "sha256": "3311196577df0eba23654b33d50dee8dc4c704eca9df9b24ee081c095fe97123",
+    "updated_at": "2026-12-22T03:19:23Z"
+  },
+  "base_sha": "aef68509dad31eaca06e8410ad7563341f6d2de1",
+  "plan_run": "plan-256-actions-50962020418",
+  "planned_at": "2026-12-22T03:26:14.352Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "One status comment per issue and pull request, rendered by one owner agent from run events: the plan agent owns the issue's, the review agent each factory pull request's. Lines for now, triage, planning, building, rebuilds and plan changes, each linking its run page; old report comments stop and are minimized on the next event. A writer can hold a task by quote-replying its line; a missing review is recorded and re-asked from the factory's own events. Additions: PR wait states, stop-drafted PRs, re-plan PR continuity, in-phase build progress, and a merge wait that frees its review slot.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "How should a review's merge wait give up its review slot? A review that approves stays alive while it waits for checks to merge (MERGE_WAIT_MINUTES is 30, plus 60 for the merge queue), and ReviewWorkflow allows only 2 runs at once for the whole deployment, so waiting merges held back the reviews of #267 and #268. The comment names two ways: handing the wait to the merge queue, or a separate Workflow.",
+      "options": {
+        "a": "End the review run at its verdict: a small separate merge workflow owns the checks wait, the merge, the merge-queue wait and the merge hand-back, so the slot frees however the limit counts a sleeping run. A new Workflow binding; the merge steps move.",
+        "b": "Enqueue the wait on the factory's per-repository merge queue (RebaseQueueAgent): a no-rebase entry waits for checks and merges. Reuses the queue's ordering, but one entry runs at a time per repository, so review merges serialize behind rebase entries.",
+        "c": "Keep the wait inside the review run and raise ReviewWorkflow's concurrency limit from 2 to 4. One line, but a waiting merge still holds a slot, so enough waiting merges still starve reviews.",
+        "d": "Ship only the 'Review queued' line now and leave the slot alone, until Workflow logs confirm whether a sleeping run counts against the limit; the queue's retry backoff then stays the visible cause."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01 L: Issue status comment core — the plan agent owns the issue's one comment (Now, Triage, Planning, Building rows, Rebuilds, Plan changes), board through renderStatus() plus owner sections, write loop, STATUS_BUDGET fit; plan runs hand the board over; plan/ files and a new status module.",
+    "t02 L: Every agent's runs send start, end and phase events to the owner, including today's silent ends (review, captain and rebase crashes, refused builds, queue drops, lost runs); old report comments (Builds, run notes, on-hold, triage failure) stop and are minimized on the next event.",
+    "t03 L: Pull request status comment — the review agent owns one comment per factory pull request (Now, Built from, Reviews, Rebuilds, Rebase and merge), each line linking its run page, 'Review queued' while a review waits; the PR-side old comments (incomplete review, rebase result) stop.",
+    "t04 L: Holds (Part C) — a writer's quote-reply of a task line holds the task and its dependants: the advance reads holds live, held tasks start no build or fix round and are never merged by the factory, TaskStatus.hold in the strict schema, the row shows the hold, re-plans read holds as feedback.",
+    "t05 L: A missing review asked again (Part D) — a failed hand-over or a review that ends with no verdict is recorded and re-asked under a new delivery id, capped per head, then needs a person; a failed review writes its line on the pull request comment; /review counts when it is the first line.",
+    "t06 L: Wait states (comment 1) — the board's rows and each factory PR's Now say what they wait on: a stopped or held board, a fix round with no free slot, a dependency, a slot, a person with the board's reason; each row lists its task's open PR with that PR's state.",
+    "t07 L: plan: stop drafts the board's open PRs (a merge-queued one left alone) and the merge refuses on a stopped board; plan: approved readies only the PRs the stop drafted and hands each to review; a merge that gives up on a failed check hands back, and the ask names the check.",
+    "t08 L: Re-plan PR continuity (comment 1) — carryStatus keeps a kept task's open PR as previous_pr, which never merges and whose Now names the superseding board; the next build updates the PR in place and readies it; a dropped task's factory-only PR closes with the board link.",
+    "t09 M: Build progress inside long phases (comment 2) — each continuation turn and each verify and self-review round updates the build's line, which names the phase's limit time; the PR and board Now use the same text; worstStatusBytes() covers the longer line.",
+    "t10 L (per q1): The review's merge wait gives up its review slot as q1 decides, so one approved pull request waiting for checks no longer holds back the next review.",
+    "t11 S: The relay forwards a deleted comment on a plan: issue — a .github/workflows/relay.yml diff a person applies, so deleting a hold's comment lifts the hold.",
+    "t12 M: Docs and the run-page check — AGENTS.md and docs/agents/*.md describe the one status comment, holds and re-asks (the board's last task, after the behavior lands); the public run pages are checked to show nothing private (Q7)."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-22T03:26:14.352Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
