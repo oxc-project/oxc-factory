@@ -17,7 +17,7 @@
  *   delivery and on an alarm, so one failed run cannot stop the queue.
  */
 import { DurableObject } from "cloudflare:workers";
-import { rebaseAgent } from "../agents.ts";
+import { filingAgent, rebaseAgent } from "../agents.ts";
 import {
   appCredentials,
   createScopedToken,
@@ -29,6 +29,7 @@ import { describeError, log } from "../log.ts";
 import {
   admit,
   entryEnded,
+  MAX_QUEUE_ENTRIES,
   type EndReport,
   type EntryOutcome,
   entryTrigger,
@@ -52,6 +53,18 @@ const MAX_ENDS = 20;
  * read while the queue holds an entry, nothing while it is empty.
  */
 const TICK_MS = 15 * 60_000;
+
+/**
+ * The longest a rebase run may take before a `/merge` it answers is overdue: its steps, which
+ * rebase, verify, push and hand the pull request to review.
+ */
+const REBASE_RUN_MS = 2 * 60 * 60_000;
+
+/**
+ * The longest a `/merge` waits behind the queue's other entries, each of which may take its own
+ * run and the review it hands to.
+ */
+const REBASE_QUEUE_WAIT_MS = MAX_QUEUE_ENTRIES * 3 * 60 * 60_000;
 
 /** The statuses a Workflow instance has while it may still report. */
 const ACTIVE_STATUSES = ["queued", "running", "paused", "waiting", "waitingForPause"] as const;
@@ -158,7 +171,53 @@ export class RebaseQueueAgent extends DurableObject<Env> {
       const did = command ? "commented /merge" : "added the label";
       return this.#refuse(id, `${requester}, who ${did}, cannot push to the repository`);
     }
-    return await this.ctx.blockConcurrencyWhile(() => this.#keep(entry));
+    const answer = await this.ctx.blockConcurrencyWhile(() => this.#keep(entry));
+    if (command && (answer.disposition === "started" || answer.disposition === "queued")) {
+      await this.#recordCommand(entry, answer.id, "REBASE_WORKFLOW");
+    }
+    return answer;
+  }
+
+  /**
+   * Records the `/merge` command this entry came from in the filing object, so the sweep files one
+   * whose run never answered it (`overdueCommand()`). A label's entry records nothing: the label
+   * is no comment, and the sweep files only a writer's command. `workflow` is the Workflow that
+   * runs `run`, which the sweep reads the run's status through: the rebase's own, or the review
+   * workflow the rebase handed the entry to. Best effort: a record that cannot be written is
+   * logged, and the entry still runs.
+   */
+  async #recordCommand(entry: QueueEntry, run: string, workflow: string): Promise<void> {
+    const comment = entry.command?.commentId;
+    if (comment === undefined) return;
+    const repo = this.#repository;
+    try {
+      await filingAgent(this.env, repo).recordCommand({
+        repo,
+        issue: entry.pr,
+        comment,
+        run,
+        workflow,
+        agent: "rebase",
+        at: Date.now(),
+        limit: REBASE_RUN_MS + REBASE_QUEUE_WAIT_MS,
+      });
+      log("rebase-queue-command-recorded", { runId: run, pr: entry.pr, comment });
+    } catch (error) {
+      log("rebase-queue-command-record-failed", { runId: run, ...describeError(error) }, "warn");
+    }
+  }
+
+  /** Clears the record of `entry`'s `/merge` command, whose entry has ended. Best effort. */
+  async #clearCommand(entry: QueueEntry): Promise<void> {
+    if (entry.command === undefined) return;
+    try {
+      await filingAgent(this.env, this.#repository).clearCommand({
+        issue: entry.pr,
+        comment: entry.command.commentId,
+      });
+    } catch (error) {
+      log("rebase-queue-command-clear-failed", { pr: entry.pr, ...describeError(error) }, "warn");
+    }
   }
 
   /**
@@ -173,6 +232,11 @@ export class RebaseQueueAgent extends DurableObject<Env> {
         log("rebase-queue-with-review-late", { pr, runId, head: head?.pr ?? null }, "warn");
         return;
       }
+      // The review run is the one that now answers the entry's `/merge`: its record moves to it,
+      // under the review workflow the sweep reads its status through, so the sweep judges the run
+      // that is still working, not the rebase that handed it over.
+      await this.#clearCommand(head);
+      await this.#recordCommand(head, runId, "REVIEW_WORKFLOW");
       await this.ctx.storage.put(WAIT_KEY, { pr, workflow: "review", runId } satisfies Wait);
       await this.#arm();
       log("rebase-queue-with-review", { pr, runId });
@@ -324,11 +388,16 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     await this.#arm();
   }
 
-  /** Frees the head entry: the next one becomes the head, or the queue empties. */
+  /**
+   * Frees the head entry: the next one becomes the head, or the queue empties. The `/merge` the
+   * entry came from is answered now, however it ended, so its record goes.
+   */
   async #pop(): Promise<void> {
     const entries = await this.#entries();
+    const [head] = entries;
     await this.ctx.storage.put(ENTRIES_KEY, entries.slice(1));
     await this.ctx.storage.delete(WAIT_KEY);
+    if (head) await this.#clearCommand(head);
   }
 
   /** Records `end`, newest first, bounded by `MAX_ENDS`. */

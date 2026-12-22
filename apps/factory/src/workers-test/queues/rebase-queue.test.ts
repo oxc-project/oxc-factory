@@ -16,6 +16,8 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { filingAgent } from "../../agents.ts";
+import type { FilingAgent } from "../../filing/agent.ts";
 import type { QueueEntry } from "../../rebase/queue-decision.ts";
 import type { RebaseQueueAgent } from "../../rebase/queue.ts";
 import type { Trigger } from "../../rebase/webhook.ts";
@@ -57,6 +59,11 @@ async function rebaseQueue(
   return namespace.getByName(repository);
 }
 
+/** The repository's filing records, as the queue reaches them. */
+function filing(): DurableObjectStub<FilingAgent> {
+  return filingAgent(env, REPO);
+}
+
 /** A merge label's trigger, as `src/rebase/webhook.ts` builds it. */
 function mergeLabel(pr: number, deliveryId: string, labeler: string): Trigger {
   return { pr, kind: "merge-label", deliveryId, labeler };
@@ -85,6 +92,10 @@ describe("the rebase queue in workerd", () => {
     // One Durable Object per repository serves every test: each starts from an empty queue, as a
     // repository that never queued anything. `deleteAll()` takes the queue's alarm too.
     await runInDurableObject(await rebaseQueue(), async (_agent, state) => {
+      await state.storage.deleteAll();
+    });
+    // The filing object keeps the recorded commands across tests: each starts with none.
+    await runInDurableObject(filing(), async (_agent, state) => {
       await state.storage.deleteAll();
     });
   });
@@ -216,5 +227,76 @@ describe("the rebase queue in workerd", () => {
     await pr.reached();
     expect(await runIsActive("REBASE_WORKFLOW", "rebase-201-d1")).toBe(true);
     expect(await queueStorage(await rebaseQueue())).toMatchObject({ entries: [], wait: null });
+  });
+
+  it("records a writer's /merge in the filing object, and clears it when the entry ends", async () => {
+    const queue = await rebaseQueue();
+    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-111-d1" });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/111`);
+    const command: Trigger = {
+      pr: 111,
+      kind: "merge-command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      commentId: 8100,
+    };
+
+    expect(await queue.add(command)).toEqual({ disposition: "started", id: "rebase-111-d1" });
+    await pull.reached();
+    expect(await filing().commands()).toMatchObject([
+      {
+        repo: REPO,
+        issue: 111,
+        comment: 8100,
+        run: "rebase-111-d1",
+        workflow: "REBASE_WORKFLOW",
+        agent: "rebase",
+      },
+    ]);
+
+    // A label's entry is no command: nothing is recorded for it.
+    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-112-d1" });
+    expect((await queue.add(mergeLabel(112, "d1", "maintainer"))).disposition).toBe("queued");
+    expect((await filing().commands()).map((one) => one.run)).toEqual(["rebase-111-d1"]);
+
+    // The entry ends, and the merge it came from is answered: its record goes.
+    await queue.entryDone(111, "merged", { workflow: "rebase", runId: "rebase-111-d1" });
+    expect(await filing().commands()).toEqual([]);
+  });
+
+  it("records a /merge under the review run it hands the entry to", async () => {
+    const queue = await rebaseQueue();
+    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-113-d1" });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/113`);
+    const command: Trigger = {
+      pr: 113,
+      kind: "merge-command",
+      deliveryId: "d1",
+      commenter: "maintainer",
+      commentId: 8101,
+    };
+
+    expect(await queue.add(command)).toEqual({ disposition: "started", id: "rebase-113-d1" });
+    await pull.reached();
+    expect((await filing().commands()).map((one) => one.workflow)).toEqual(["REBASE_WORKFLOW"]);
+
+    // The rebase handed the pull request to its review run: the record moves to the run that now
+    // answers the /merge, under the workflow the sweep reads that run's status through. A record
+    // naming the rebase workflow would be looked up there, read as an ended run, and dropped.
+    await queue.withReview(113, "review-113-abc");
+    expect(await filing().commands()).toMatchObject([
+      {
+        repo: REPO,
+        issue: 113,
+        comment: 8101,
+        run: "review-113-abc",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "rebase",
+      },
+    ]);
+
+    // The review run reports the merge: the entry ends, and the record goes with it.
+    await queue.entryDone(113, "merged", { workflow: "review", runId: "review-113-abc" });
+    expect(await filing().commands()).toEqual([]);
   });
 });

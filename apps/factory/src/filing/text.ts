@@ -13,7 +13,7 @@
 import { failurePhrase, websiteUrl } from "../build/progress.ts";
 import { inlineCode } from "../markdown.ts";
 import { failureSummary } from "../plan/report.ts";
-import { reportKey, reportSource, type Report } from "./report.ts";
+import { reportKey, reportSource, type Report, type UnansweredReport } from "./report.ts";
 
 /** The most repeat lines the one repeat comment holds; later repeats stay in the record alone. */
 export const MAX_REPEAT_LINES = 10;
@@ -133,10 +133,17 @@ function headline(report: Report): string {
     case "idle":
       return `**Idle App pull request** (${kind}): pull request ${issueLabel(report.pr)} in ${repo}.`;
     case "command":
-      return `**Unanswered command** (${kind}): ${issueLabel(report.issue)}, comment ${inlineCode(String(report.comment))} in ${repo}.`;
+      return `**Unanswered command** (${kind}): ${issueLabel(report.issue)}, ${commandLabel(report)} in ${repo}.`;
     case "env":
       return `**Broken environment** (${kind}): ${repo}.`;
   }
+}
+
+/** What a command is called: the comment that gave it, or the run that never answered it. */
+function commandLabel(report: UnansweredReport): string {
+  return report.comment === null
+    ? `run ${inlineCode(report.run)}`
+    : `comment ${inlineCode(String(report.comment))}`;
 }
 
 /** The body's link to the website, or null when `website` is unset or not a URL. */

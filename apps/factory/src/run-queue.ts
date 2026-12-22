@@ -1,4 +1,5 @@
 import type { WorkflowStatus } from "agents/workflows";
+import { filingAgent } from "./agents.ts";
 import { appCredentials, createScopedToken, hasWriteAccess, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
 import { type Authority, decide, needsLiveCheck, retryDelay } from "./run-queue-decision.ts";
@@ -61,6 +62,24 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   protected abstract describeTrigger(trigger: T): Record<string, unknown>;
 
   /**
+   * How long a command this queue takes may go unanswered before the sweep files it, in
+   * milliseconds: its run's own timeouts plus the wait for a slot in the queue, as this agent
+   * defines them (`commandLimitMs` of `./review/agent.ts` and `./captain/agent.ts`). Null, the
+   * default, when the queue records no commands: triage and plan take no command, so they record
+   * nothing (`commandOf()`).
+   */
+  protected readonly commandLimitMs: number | null = null;
+
+  /**
+   * The command `trigger` carries, when it is one a writer gave: the issue or pull request it was
+   * given on, and the comment that gave it (null when the trigger names none, as a `/review`
+   * does). Null when the trigger is no command, so it is never recorded.
+   */
+  protected commandOf(_trigger: T): { issue: number; comment: number | null } | null {
+    return null;
+  }
+
+  /**
    * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
    * live permission check fails, so the delivery fails visibly instead of being dropped.
    */
@@ -72,7 +91,10 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       await this.ctx.storage.put(ORDER_KEY, order);
       return { order, disposition: await this.#enqueue(trigger, id, authority.kind, order) };
     });
-    if (first.disposition) return { disposition: first.disposition, id };
+    if (first.disposition) {
+      await this.#recordCommand(trigger, id, authority, first.disposition);
+      return { disposition: first.disposition, id };
+    }
     // A command would take or displace the pending slot. The check calls GitHub, so it runs
     // outside blockConcurrencyWhile, and the queue is read again after it.
     let canPush = false;
@@ -89,7 +111,73 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const second = await this.ctx.blockConcurrencyWhile(() =>
       this.#enqueue(trigger, id, authority.kind, first.order, canPush),
     );
-    return { disposition: second ?? "dropped", id };
+    const disposition = second ?? "dropped";
+    await this.#recordCommand(trigger, id, authority, disposition, canPush);
+    return { disposition, id };
+  }
+
+  /**
+   * Records `trigger`'s command in the filing object, when this queue records commands
+   * (`commandLimitMs`), the trigger is one (`commandOf()`), its author could give it (the live
+   * check said yes, or was not needed), and the queue took it. The sweep files a command whose run
+   * never answers it; the run's end clears the record (`#clearCommand()`). Best effort: a record
+   * that cannot be written is logged, and the command still runs.
+   */
+  async #recordCommand(
+    trigger: T,
+    run: string,
+    authority: Authority,
+    disposition: Disposition,
+    canPush?: boolean,
+  ): Promise<void> {
+    const limit = this.commandLimitMs;
+    if (limit === null) return;
+    if (!needsLiveCheck(authority.kind) || canPush === false) return;
+    if (disposition !== "started" && disposition !== "queued") return;
+    const command = this.commandOf(trigger);
+    if (command === null) return;
+    const repo = this.repository();
+    try {
+      await filingAgent(this.env, repo).recordCommand({
+        repo,
+        issue: command.issue,
+        comment: command.comment,
+        run,
+        workflow: this.workflow,
+        agent: this.agentName,
+        at: Date.now(),
+        limit,
+      });
+      log(`${this.agentName}-command-recorded`, {
+        runId: run,
+        issue: command.issue,
+        comment: command.comment,
+      });
+    } catch (error) {
+      log(
+        `${this.agentName}-command-record-failed`,
+        { runId: run, ...describeError(error) },
+        "warn",
+      );
+    }
+  }
+
+  /**
+   * Clears the record of run `run`, which has ended: it answered its command, or it did not and
+   * the sweep files that. Best effort, for the same reason as `#recordCommand()`.
+   */
+  async #clearCommand(run: string): Promise<void> {
+    if (this.commandLimitMs === null) return;
+    try {
+      const cleared = await filingAgent(this.env, this.repository()).clearCommand({ run });
+      if (cleared > 0) log(`${this.agentName}-command-cleared`, { runId: run });
+    } catch (error) {
+      log(
+        `${this.agentName}-command-clear-failed`,
+        { runId: run, ...describeError(error) },
+        "warn",
+      );
+    }
   }
 
   /**
@@ -200,7 +288,9 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   // The Agents SDK has already marked the run done in its tracking table when these run.
 
   override async onWorkflowComplete(workflowName: string, workflowId: string): Promise<void> {
-    if (workflowName === this.workflow) await this.#startPending(workflowId);
+    if (workflowName !== this.workflow) return;
+    await this.#clearCommand(workflowId);
+    await this.#startPending(workflowId);
   }
 
   override async onWorkflowError(
@@ -210,6 +300,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   ): Promise<void> {
     if (workflowName !== this.workflow) return;
     log(`${this.agentName}-run-failed`, { runId: workflowId, error }, "warn");
+    await this.#clearCommand(workflowId);
     await this.#startPending(workflowId);
   }
 

@@ -64,9 +64,9 @@ describe("reportTitle", () => {
     expect(reportTitle(idlePullRequestReport({ repo: REPO, pr: 123 }))).toBe(
       "Factory: #123 App pull request is idle",
     );
-    expect(reportTitle(unansweredCommandReport({ repo: REPO, issue: 225, comment: 9 }))).toBe(
-      "Factory: #225 a command has no answer",
-    );
+    expect(
+      reportTitle(unansweredCommandReport({ repo: REPO, issue: 225, comment: 9, run: RUN })),
+    ).toBe("Factory: #225 a command has no answer");
     const plan = planFailureReport({
       repo: REPO,
       issue: 225,
