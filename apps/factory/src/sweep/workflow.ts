@@ -4,12 +4,14 @@
  * environment — so a writer sees every problem without watching runs (`q3`; the plan's §14).
  *
  * A Worker cron has no working hours, so the sweep runs every hour of the day: the hold a red
- * main sets lasts until a full sweep sees main green again (q3). Two sweeps in a row must read the
- * head green before the hold is released, and only the sweep's own reads count toward that
- * (`recordMainRead()` in `../filing/main.ts`): a green read an advance makes never releases it,
- * and a read that says nothing (an unknown one, or one of a commit that is not the head) starts
- * the count over or leaves the record as it is. A read carries its tick as its time, so a step
- * that runs again writes nothing and counts one green sweep once (`sweepMainRead()`).
+ * main sets lasts until a full sweep sees main green again (q3), and it is kept whatever the
+ * repository's `agents.self_filing` says, since only the issues that open in the repository
+ * itself need that switch. Two sweeps in a row must read the head green before the hold is
+ * released, and only the sweep's own reads count toward that (`recordMainRead()` in
+ * `../filing/main.ts`): a green read an advance makes never releases it, and a read that says
+ * nothing (an unknown one, or one of a commit that is not the head) starts the count over or
+ * leaves the record as it is. A read carries its tick as its time, so a step that runs again
+ * writes nothing and counts one green sweep once (`sweepMainRead()`).
  *
  * No CI or push event reaches the factory for the default branch, so the release is what starts
  * the builds again: it sends an advance to every board in the filing object's registry, and a
@@ -29,8 +31,10 @@
  *
  * Every GitHub read and write is a step's, as AGENTS.md's Security rule says, and every report
  * goes through the one filing helper (`fileReport()`): the object decides, the step writes. The
- * run reads the repository's config, so with `agents.self_filing` off (the default) nothing is
- * filed.
+ * run reads the repository's config for `agents.self_filing`, which decides only the three kinds
+ * that open in the repository itself (`main:red`, `env:broken` and `idle`): the record and its
+ * release, the stuck runs and the commands are the factory's own facts about its own work, so the
+ * sweep keeps them whatever the switch says.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
@@ -142,11 +146,6 @@ export interface StuckFiling {
   closed: number[];
 }
 
-/** A sweep that filed and closed no stuck run, for a repository that files nothing. */
-function noStuck(): StuckFiling {
-  return { filed: [], closed: [] };
-}
-
 /** What the command steps of one repository did. */
 export interface CommandFiling {
   /** The `command` issues this sweep filed or commented on, one per command with no answer. */
@@ -157,11 +156,6 @@ export interface CommandFiling {
 export interface IdleFiling {
   /** The `idle` issues this sweep filed or commented on, one per idle pull request. */
   filed: number[];
-}
-
-/** A sweep that filed no command, for a repository that files nothing. */
-function noCommands(): CommandFiling {
-  return { filed: [] };
 }
 
 /** A sweep that found no idle pull request, for a repository that files nothing. */
@@ -193,7 +187,10 @@ interface MainStep {
   state: CheckState;
   /** Whether the read was of the branch's current head, so it may start the hold or file. */
   current: boolean;
-  /** Whether the repository asks the factory to file (`agents.self_filing`). */
+  /**
+   * Whether the repository lets the factory open `main:red`, `env:broken` and `idle` issues in it
+   * (`agents.self_filing`).
+   */
   filing: boolean;
   /** Whether new builds are held after this read. */
   held: boolean;
@@ -254,7 +251,9 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * One repository's sweep: the main read and its record, then what that read says to file and to
    * release, the stuck runs of its boards, the commands and the idle pull requests. Each is a step
    * of its own, so a retry repeats only its own write, and a filing that fails is logged and fails
-   * nothing.
+   * nothing. The stuck runs and the commands are filed whatever `agents.self_filing` says, since
+   * they open in the factory's own repository; `main:red`, `env:broken` and `idle` open in this
+   * one, so they need its switch.
    */
   async #sweep(repo: string, runId: string, tick: number, step: WorkflowStep): Promise<SweptRepo> {
     const main = await step.do(`sweep-main:${repo}`, GITHUB_RETRY, () =>
@@ -264,8 +263,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const red = main.filing && main.current && main.state === "red";
     const mainIssue = red ? await this.#fileMainRed(repo, runId, step) : null;
     const envIssue = main.filing ? await this.#fileEnvironment(repo, runId, step) : null;
-    const stuck = main.filing ? await this.#stuck(repo, runId, tick, step) : noStuck();
-    const commands = main.filing ? await this.#commands(repo, runId, tick, step) : noCommands();
+    const stuck = await this.#stuck(repo, runId, tick, step);
+    const commands = await this.#commands(repo, runId, tick, step);
     const idle = main.filing ? await this.#idle(repo, runId, tick, step) : noIdle();
     const closedIssue = main.released ? await this.#closeMainRed(repo, runId, step) : null;
     const boards = main.released ? await this.#release(repo, runId, step) : noBoards();
@@ -290,9 +289,10 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * Reads the default branch's current head and what its required checks say, then records the
    * read as the sweep's (`recordMain()`), which is the only reader whose green reads release the
    * hold. The read carries the tick as its time, so a step that runs again writes nothing and
-   * counts one green sweep once (`sweepMainRead()`). With `agents.self_filing` off there is no
-   * hold to keep, so nothing is recorded, as `holdFact()` reads it. A rate-limited read is
-   * thrown, so the step retries it.
+   * counts one green sweep once (`sweepMainRead()`). The read is recorded whatever
+   * `agents.self_filing` says: the switch decides only which issues open in this repository, not
+   * the hold, which every sweep keeps and releases. A rate-limited read is thrown, so the step
+   * retries it.
    */
   async #readMain(repo: string, runId: string, tick: number): Promise<MainStep> {
     const ref = parseRepo(repo);
@@ -301,23 +301,19 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const filing = filingEnabled(config);
     const { defaultBranch, commit } = await defaultBranchHead(github, ref);
     const checks = await readBaseChecks(github, ref, defaultBranch, commit);
-    let held = false;
-    let released = false;
-    if (filing) {
-      const records = filingAgent(this.env, repo);
-      const read: MainRead = {
-        head: checks.head,
-        sha: checks.sha,
-        state: checks.state,
-        reader: "sweep",
-        now: tick,
-      };
-      // A step that runs again finds its tick's read already in the record: it writes nothing.
-      const decided = sweepMainRead(await records.main(), read);
-      if (decided.record) await records.recordMain(read);
-      held = decided.held;
-      released = decided.released;
-    }
+    const records = filingAgent(this.env, repo);
+    const read: MainRead = {
+      head: checks.head,
+      sha: checks.sha,
+      state: checks.state,
+      reader: "sweep",
+      now: tick,
+    };
+    // A step that runs again finds its tick's read already in the record: it writes nothing.
+    const decided = sweepMainRead(await records.main(), read);
+    if (decided.record) await records.recordMain(read);
+    const held = decided.held;
+    const released = decided.released;
     const current = checks.head !== null && checks.head === checks.sha;
     log("sweep-main", {
       runId,
@@ -412,7 +408,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * ones whose run has ended, closed (§6). The read is a step of its own, and so is each issue's
    * write, so a retry repeats only its own read or write. The report's key names the run, so two
    * sweeps that see one run file one issue; the object's record of what it filed is what lets a
-   * later sweep close them (`#closeStuck()`).
+   * later sweep close them (`#closeStuck()`). The step runs whatever `agents.self_filing` says:
+   * the issue it files opens in the factory's own repository.
    */
   async #stuck(
     repo: string,
@@ -614,7 +611,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * hours past them (`COMMAND_GRACE_MS`). A command whose run has ended is dropped, since it was
    * answered or the queue settled it; one still recorded past those is filed once and dropped, so
    * a later sweep adds nothing. The read is a step of its own, and so is each issue's write, as
-   * every filing step is.
+   * every filing step is. The step runs whatever `agents.self_filing` says: the issue it files
+   * opens in the factory's own repository.
    */
   async #commands(
     repo: string,
@@ -722,7 +720,8 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   /**
    * The factory's own pull requests that have gone idle (§10): each one filed as `idle`, in a
    * step of its own, through the one filing helper. The report's key is the pull request, so two
-   * sweeps that see one idle pull request file one issue.
+   * sweeps that see one idle pull request file one issue. The step runs only with
+   * `agents.self_filing` on, since the issue opens in the repository itself.
    */
   async #idle(repo: string, runId: string, tick: number, step: WorkflowStep): Promise<IdleFiling> {
     const name = `sweep-idle:${repo}`;

@@ -8,7 +8,9 @@
  * sweeps in a row and never by an advance's green read, a red head filed as `main:red` and the
  * issue closed once the hold is released, an env:broken report filed beside it with no day's cap, and
  * the release's advance to every board in the registry, which never takes a busy queue's pending
- * slot. The rules themselves are unit-tested beside them (`src/sweep/`, `src/filing/`).
+ * slot. With `agents.self_filing` off the sweep keeps the same record and release, and files
+ * nothing in the repository itself; a repository that runs triage only is not swept at all. The
+ * rules themselves are unit-tested beside them (`src/sweep/`, `src/filing/`).
  */
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -43,12 +45,46 @@ const HOUR = 3_600_000;
 /** The two direction issues whose boards the release wakes. */
 const BOARD = 7;
 const OTHER_BOARD = 8;
+/** The `main:red` issue the sweep filed while the repository's switch was on. */
+const MAIN_RED = 21;
+/** A third direction issue, whose board no earlier test's queue has touched. */
+const THIRD_BOARD = 9;
 /** The plan agent's storage key for its one pending trigger (`src/run-queue.ts`). */
 const PENDING_KEY = "pendingTrigger";
 
 /** The repository's config, as the sweep reads it: self filing on. */
 function configText(): string {
   return JSON.stringify({ setup: "vp install", agents: { self_filing: true } });
+}
+
+/** The repository's config with `agents.self_filing` off, as the default leaves it. */
+function offConfigText(): string {
+  return JSON.stringify({ setup: "vp install", agents: { self_filing: false } });
+}
+
+/** The config of a repository that runs triage only, in shadow mode. */
+function triageOnlyConfigText(): string {
+  return JSON.stringify({
+    setup: "vp install",
+    agents: {
+      build: false,
+      "bump-deps": false,
+      captain: false,
+      plan: false,
+      rebase: false,
+      review: false,
+      triage: true,
+      self_filing: false,
+    },
+    triage: { shadow: true },
+  });
+}
+
+/** How many issues the fake GitHub has been asked to create. */
+function created(): number {
+  return fakeGitHub().requests.filter(
+    (one) => one.method === "POST" && new URL(one.url).pathname.endsWith("/issues"),
+  ).length;
 }
 
 /** The repository's filing records, as the sweep's steps reach them. */
@@ -338,5 +374,80 @@ describe("the sweep Workflow in workerd", () => {
         state.storage.get<PlanTrigger>(PENDING_KEY),
       ),
     ).toMatchObject({ issue: BOARD, deliveryId: "waiting" });
+  });
+
+  it("keeps the hold with self filing off, files nothing in the repository, and closes main:red", async () => {
+    await seedRepository(offConfigText());
+    // The `main:red` issue the sweep filed while the switch was on: its key records it, so the
+    // release still closes it.
+    fakeGitHub().seedIssue({
+      number: MAIN_RED,
+      title: "Factory: the default branch is red",
+      user: "oxc-factory[bot]",
+      labels: [SELF_FILED_LABEL],
+    });
+    await filing().filed({
+      key: reportKey(mainRedReport(REPO)),
+      repo: REPO,
+      issue: MAIN_RED,
+      now: TICK - HOUR,
+    });
+    // Two failed environment builds in a row: `env:broken` would file one issue with the switch on.
+    await snapshotRegistry(env).putBuildFailure(environmentSnapshotName("build", REPO), {
+      key: "k".repeat(64),
+      at: TICK,
+      count: 2,
+    });
+    fakeGitHub().seedIssue({ number: THIRD_BOARD, title: "A third direction" });
+    await filing().putBoard({ issue: THIRD_BOARD, revision: 1, approved: "a".repeat(40) });
+    planRuns.push(`advance-${THIRD_BOARD}-${sweepRunId(TICK + 2 * HOUR)}`);
+
+    // A red head starts the hold and is recorded, and the sweep opens no issue of its own.
+    const red = await pushHead(offConfigText(), "failure");
+    expect(swept(await sweep(TICK))).toMatchObject({
+      head: red,
+      state: "red",
+      held: true,
+      released: false,
+      mainIssue: null,
+      envIssue: null,
+    });
+    expect(await filing().main()).toMatchObject({
+      sha: red,
+      state: "red",
+      reader: "sweep",
+      greenSweeps: 0,
+      held: true,
+    });
+    expect(created()).toBe(0);
+
+    // Two green sweeps in a row release the hold, wake the registry's board, and close the issue
+    // the red read filed while the switch was on.
+    await pushHead(offConfigText(), "success");
+    expect(swept(await sweep(TICK + HOUR))).toMatchObject({ held: true, released: false });
+    await pushHead(offConfigText(), "success");
+    expect(swept(await sweep(TICK + 2 * HOUR))).toMatchObject({
+      held: false,
+      released: true,
+      closedIssue: MAIN_RED,
+      boards: { started: [THIRD_BOARD], busy: [], failed: [] },
+    });
+    expect(await filing().main()).toMatchObject({ greenSweeps: 2, held: false });
+    expect(fakeGitHub().issue(MAIN_RED)!.state).toBe("closed");
+  });
+
+  it("does not sweep a repository that runs triage only, in shadow mode", async () => {
+    // The fake's own repository is the only one whose config it serves, and that config leaves the
+    // plan agent off: the sweep's list names no repository, though main reads red.
+    fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+    fakeGitHub().seedBranchProtection("main", {
+      required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
+    });
+    await pushHead(triageOnlyConfigText(), "failure");
+
+    expect((await sweep(TICK)).repos).toEqual([]);
+    // Nothing is read, recorded or filed: the red-main record the hold is judged by stays empty.
+    expect(await filing().main()).toBeNull();
+    expect(created()).toBe(0);
   });
 });

@@ -4,7 +4,9 @@
  * writer reads. What is shown here is that each stuck run of its own cause opens its own issue,
  * with no day's cap, and runs stuck in one stage share one; a repeat of the same run opens no
  * second issue; and the issue closes once every run it lists has ended, which is what the
- * object's record of the filed runs is for.
+ * object's record of the filed runs is for. With `agents.self_filing` off, a stuck run of another
+ * repository still files its issue in the factory's own, and no write goes to the repository the
+ * run is in.
  *
  * The rules themselves — each stage's limit, what a run waiting for a slot looks like, and the
  * tasks a `status.json` names — are unit-tested beside them (`src/sweep/stuck.test.ts`).
@@ -34,6 +36,8 @@ import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes, trackRun, type RunHandle } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
+/** The repository the sweep reads, when the factory's own repository is only installed beside it. */
+const SWEPT = "oxc-project/oxc";
 /** The cron tick the tests sweep for: Monday 2026-01-05 03:00 UTC, and each hour after it. */
 const TICK = Date.UTC(2026, 0, 5, 3, 0);
 const MINUTE = 60_000;
@@ -100,9 +104,40 @@ function statusText(): string {
   });
 }
 
+/** The repository's config with `agents.self_filing` off, as the default leaves it. */
+function offConfigText(): string {
+  return JSON.stringify({
+    setup: "vp install",
+    agents: { self_filing: false },
+    checks: {
+      full: { command: "vp run ready", timeout_ms: 30 * MINUTE },
+      fix: { command: "vp run ready:changed", timeout_ms: 20 * MINUTE },
+    },
+  });
+}
+
 /** The repository's filing records, as the sweep's steps reach them. */
 function filing(): DurableObjectStub<FilingAgent> {
   return filingAgent(env, REPO);
+}
+
+/** The swept repository's filing records, where the sweep keeps the board and its own record. */
+function sweptFiling(): DurableObjectStub<FilingAgent> {
+  return filingAgent(env, SWEPT);
+}
+
+/** The writes the factory made to `repo`, as the fake recorded them: no reads. */
+function writesTo(repo: string): { method: string; url: string }[] {
+  return fakeGitHub().requests.filter(
+    (one) => one.method !== "GET" && new URL(one.url).pathname.startsWith(`/repos/${repo}/`),
+  );
+}
+
+/** How many issues the factory created in `repo`. */
+function createdIn(repo: string): number {
+  return fakeGitHub().requests.filter(
+    (one) => one.method === "POST" && new URL(one.url).pathname === `/repos/${repo}/issues`,
+  ).length;
 }
 
 /** Forgets the filing records: each test starts with no map, no ledger and no stuck record. */
@@ -179,24 +214,22 @@ function running(task: string, overrides: Partial<RunProgress> = {}): RunProgres
 }
 
 /** Records `run` as the task's only run, as the build agent's progress step does. */
-async function seedProgress(task: string, run: RunProgress): Promise<void> {
+async function seedProgress(task: string, run: RunProgress, repo = REPO): Promise<void> {
   const progress: TaskProgress = {
     approvedSha: BOARD_SHA,
     title: `Task ${task}`,
     commentId: null,
     runs: [run],
   };
-  const agent = await buildAgent(env, REPO, BOARD, task);
+  const agent = await buildAgent(env, repo, BOARD, task);
   await runInDurableObject(agent, async (_object, state) => {
     await state.storage.put("progress", progress);
   });
 }
 
-/** The key the sweep's report of `task`'s run files under. */
-function keyOf(task: string): string {
-  return reportKey(
-    stuckRunReport({ repo: REPO, issue: BOARD, task, run: runOf(task), agent: "build" }),
-  );
+/** The key the sweep's report of `task`'s run files under, in the repository the run is in. */
+function keyOf(task: string, repo = REPO): string {
+  return reportKey(stuckRunReport({ repo, issue: BOARD, task, run: runOf(task), agent: "build" }));
 }
 
 /** How many issues the fake GitHub has been asked to create. */
@@ -392,5 +425,60 @@ describe("the sweep's stuck runs in workerd", () => {
     const past = swept(await sweep(TICK + HOUR));
     expect(past.stuck.filed).toHaveLength(1);
     expect(created()).toBe(1);
+  });
+
+  it("files a stuck run of another repository in the factory's own, whatever the switch says", async () => {
+    // The swept repository is the fake's own, so its config is the only one served, and it leaves
+    // `agents.self_filing` off. The factory's own repository is installed beside it: the sweep
+    // lists only the swept one.
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    github.seedInstalledRepository(REPO);
+    github.seedIssue({ number: BOARD, title: "A direction" });
+    await pushHead(offConfigText());
+
+    // The board, the runs' progress and the sweep's own record are the swept repository's.
+    await sweptFiling().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
+    await seedBoard();
+    await seedProgress(BUILDING, running(BUILDING), SWEPT);
+    await seedProgress(FIXING, running(FIXING), SWEPT);
+
+    const first = swept(await sweep(TICK));
+    expect(first.repo).toBe(SWEPT);
+    expect(first.stuck.filed).toHaveLength(2);
+    // Each issue opened in the factory's own repository, and no write went to the swept one.
+    expect(createdIn(REPO)).toBe(2);
+    expect(createdIn(SWEPT)).toBe(0);
+    expect(writesTo(SWEPT)).toEqual([]);
+    const issues: number[] = [];
+    for (const task of [BUILDING, FIXING]) {
+      const record = await sweptFiling().keyed(keyOf(task, SWEPT));
+      expect(record).toMatchObject({ repo: REPO });
+      issues.push(record!.issue);
+      expect(fakeGitHub().issue(record!.issue)!.state).toBe("open");
+    }
+    expect(first.stuck.filed).toEqual(issues);
+
+    // Every run the two issues list has ended: the next sweep closes both, in the factory's own
+    // repository, and writes nothing to the repository the runs are in.
+    await seedProgress(
+      BUILDING,
+      running(BUILDING, {
+        end: { kind: "failed", retry: true, why: { kind: "unknown" } },
+        endedAt: TICK + HOUR,
+      }),
+      SWEPT,
+    );
+    await seedProgress(
+      FIXING,
+      running(FIXING, { end: { kind: "pr-opened", pr: 5 }, endedAt: TICK + HOUR }),
+      SWEPT,
+    );
+    const ended = swept(await sweep(TICK + 2 * HOUR));
+    expect(ended.stuck).toEqual({ filed: [], closed: issues });
+    for (const issue of issues) {
+      expect(fakeGitHub().issue(issue)!.state).toBe("closed");
+    }
+    expect(await sweptFiling().getRecord("stuck")).toEqual([]);
+    expect(writesTo(SWEPT)).toEqual([]);
   });
 });

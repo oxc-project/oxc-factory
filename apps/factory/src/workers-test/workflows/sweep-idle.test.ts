@@ -7,8 +7,10 @@
  * real filing object, the sweep judges it by the run's Workflow status and its own limits, files
  * the one nobody answered once, and drops the record of a run that ended; and a planned task's
  * pull request in review that a person has not touched for a day is filed, while one whose task
- * waits for a person's merge is never judged. The rules themselves are unit-tested beside them
- * (`src/sweep/idle.test.ts`, `src/filing/command.test.ts`).
+ * waits for a person's merge is never judged. With `agents.self_filing` off, a command of another
+ * repository still files its issue in the factory's own, and an idle pull request files nothing.
+ * The rules themselves are unit-tested beside them (`src/sweep/idle.test.ts`,
+ * `src/filing/command.test.ts`).
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -38,6 +40,8 @@ import { reset, setupFakes, teardownFakes, trackRun, type RunHandle } from "../f
 import { terminateRun } from "../queues/support.ts";
 
 const REPO = "oxc-project/oxc-factory";
+/** The repository the sweep reads, when the factory's own repository is only installed beside it. */
+const SWEPT = "oxc-project/oxc";
 /** The cron tick the tests sweep for: Monday 2026-01-05 03:00 UTC, and each hour after it. */
 const TICK = Date.UTC(2026, 0, 5, 3, 0);
 const MINUTE = 60_000;
@@ -64,9 +68,33 @@ function configText(): string {
   });
 }
 
+/** The repository's config with `agents.self_filing` off, as the default leaves it. */
+function offConfigText(): string {
+  return JSON.stringify({ setup: "vp install", agents: { self_filing: false } });
+}
+
 /** The repository's filing records, as the sweep's steps reach them. */
 function filing(): DurableObjectStub<FilingAgent> {
   return filingAgent(env, REPO);
+}
+
+/** The swept repository's filing records, where the sweep keeps the board and its own record. */
+function sweptFiling(): DurableObjectStub<FilingAgent> {
+  return filingAgent(env, SWEPT);
+}
+
+/** The writes the factory made to `repo`, as the fake recorded them: no reads. */
+function writesTo(repo: string): { method: string; url: string }[] {
+  return fakeGitHub().requests.filter(
+    (one) => one.method !== "GET" && new URL(one.url).pathname.startsWith(`/repos/${repo}/`),
+  );
+}
+
+/** How many issues the factory created in `repo`. */
+function createdIn(repo: string): number {
+  return fakeGitHub().requests.filter(
+    (one) => one.method === "POST" && new URL(one.url).pathname === `/repos/${repo}/issues`,
+  ).length;
 }
 
 /** Forgets the filing records: each test starts with no map, no ledger and no command. */
@@ -84,12 +112,12 @@ async function seedRepository(): Promise<string> {
   return await pushHead();
 }
 
-/** A new default-branch head carrying the config, with no `ci` check: main reads unknown. */
-async function pushHead(): Promise<string> {
+/** A new default-branch head carrying `config`, with no `ci` check: main reads unknown. */
+async function pushHead(config = configText()): Promise<string> {
   const github = fakeGitHub();
   const head = await github.seedCommit({
     message: "Head",
-    files: { [ENVIRONMENT_PATH]: configText() },
+    files: { [ENVIRONMENT_PATH]: config },
   });
   github.seedBranch("main", head);
   return head;
@@ -323,5 +351,85 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
     const later = swept(await sweep(TICK + HOUR));
     expect(later.idle.filed).toEqual([]);
     expect(created()).toBe(1);
+  });
+
+  it("files a command of another repository in the factory's own, and an idle pull request nowhere", async () => {
+    // The swept repository is the fake's own, so its config is the only one served, and it leaves
+    // `agents.self_filing` off. The factory's own repository is installed beside it: the sweep
+    // lists only the swept one.
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc" });
+    github.seedInstalledRepository(REPO);
+    github.seedIssue({ number: BOARD, title: "A direction" });
+    await pushHead(offConfigText());
+
+    // A planned task's pull request in review, a day and an hour past a person's push: the switch
+    // decides the kinds that open in the repository itself, so the sweep judges none of it.
+    await sweptFiling().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
+    await seedBoard({
+      board_sha: BOARD_SHA,
+      state: "building",
+      tasks: [
+        {
+          id: "t01",
+          state: "in-review",
+          attempt: 1,
+          fix_rounds: 0,
+          conflict_rounds: 0,
+          pr: IN_REVIEW,
+        },
+      ],
+    });
+    const pushed = new Date(TICK - 25 * HOUR).toISOString();
+    const head = await fakeGitHub().seedCommit({
+      message: "A person's push",
+      author: { name: "Maintainer", email: "maintainer@example.com", date: pushed },
+      authorLogin: "maintainer",
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    fakeGitHub().seedPullRequest({
+      number: IN_REVIEW,
+      title: "Build t01",
+      head: `factory/build-${BOARD}-t01`,
+      headSha: head,
+      commits: [head],
+    });
+    // A command the swept repository's queue took, whose run never started: unanswered.
+    await sweptFiling().recordCommand(
+      overdue({
+        repo: SWEPT,
+        issue: 9,
+        comment: 7010,
+        run: "review-9-d2",
+        workflow: "REVIEW_WORKFLOW",
+        agent: "review",
+      }),
+    );
+
+    const first = swept(await sweep(TICK));
+    expect(first.repo).toBe(SWEPT);
+    expect(first.idle).toEqual({ filed: [] });
+
+    // The command's issue opened in the factory's own repository, and names the repository it is
+    // about in code; no write went to the swept one.
+    expect(first.commands.filed).toHaveLength(1);
+    const key = reportKey(
+      unansweredCommandReport({
+        repo: SWEPT,
+        issue: 9,
+        comment: 7010,
+        run: "review-9-d2",
+        agent: "review",
+      }),
+    );
+    const record = await sweptFiling().keyed(key);
+    expect(record).toMatchObject({ repo: REPO });
+    expect(first.commands.filed).toEqual([record!.issue]);
+    const issue = fakeGitHub().issue(record!.issue)!;
+    expect(issue.state).toBe("open");
+    expect(issue.title).toBe("Factory: `oxc-project/oxc#9` a command has no answer");
+    expect(createdIn(REPO)).toBe(1);
+    expect(createdIn(SWEPT)).toBe(0);
+    expect(writesTo(SWEPT)).toEqual([]);
+    expect(await sweptFiling().commands()).toEqual([]);
   });
 });
