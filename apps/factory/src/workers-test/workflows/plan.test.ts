@@ -2737,7 +2737,7 @@ describe("the plan Workflow", () => {
       ...PLAN,
       comments: [{ comment: early.id, outcome: "declined", reason: "The docs stay short." }],
     });
-    const run = await startPlan(planTrigger("delivery-200"));
+    const run = await startPlan(planTrigger("delivery-220"));
     // A writer comments again once the run has read the direction, so no run reads it before the
     // status comment is rendered: it shows as not read yet.
     await run.step("load-direction");
@@ -2767,7 +2767,7 @@ describe("the plan Workflow", () => {
     // A plain comment above the mark blocks no approval: the board is approved and recorded. The
     // run is stopped at the approval commit, before its reconcile starts a build.
     approveBoard();
-    const approval = await startPlan(approveTrigger("delivery-201"));
+    const approval = await startPlan(approveTrigger("delivery-221"));
     const approvalCommit = (await approval.step("record")) as string;
     expect(approvalCommit).not.toBe(published.sha);
     await approval.terminate();
