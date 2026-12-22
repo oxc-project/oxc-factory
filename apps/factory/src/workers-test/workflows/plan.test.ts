@@ -2442,7 +2442,12 @@ describe("the plan Workflow", () => {
     });
     older.updatedAt = "2030-06-01T00:00:00Z";
     const feedback = seedFeedback();
-    scriptFullPlan();
+    // No plan recorded the older comment, and the answer run gives it no outcome, so its mark
+    // stays below it: the re-plan says what it did with it.
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: older.id, outcome: "declined", reason: "The docs stay short." }],
+    });
     const asked = fakeModel().requests.length;
     const run = await startPlan(feedbackTrigger("delivery-47", feedback));
     expect(await run.step("questions:submit")).toEqual({ submissionId: expect.any(String) });
@@ -2621,6 +2626,64 @@ describe("the plan Workflow", () => {
     expect(next.comments_read_through).toBe(plain.id);
     await run.dispose();
     await again.dispose();
+  }, 120_000);
+
+  it("keeps the mark below a plain comment that comes before a recorded quote-reply", async () => {
+    await publishCarryBoard("delivery-107");
+    // A plain comment, then a quote-reply: the answer run gives the quote-reply its outcome and
+    // none to the plain comment, so the mark stops just below the plain comment instead of
+    // jumping it with the quote-reply's id.
+    const plain = fakeGitHub().seedComment(ISSUE, {
+      body: "Please keep the docs short.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    const feedback = seedFeedback(
+      "> Task t01: Add the page\nMake it smaller.",
+      "2030-01-02T00:00:00Z",
+    );
+    expect(feedback.id).toBeGreaterThan(plain.id);
+    // The plain comment blocks the carry, so the run plans the whole board, and the plan's check
+    // wants the plain comment's outcome: the planner gives it one.
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: plain.id, outcome: "declined", reason: "The docs stay short." }],
+    });
+    const asked = fakeModel().requests.length;
+    const run = await startPlan(feedbackTrigger("delivery-108", feedback));
+    const recorded = (await run.step("record-answers")) as string;
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+
+    const board = boardAt(recorded) as {
+      comments?: { id: number; outcome: unknown }[];
+      comments_read_through?: number;
+    };
+    expect(board.comments?.map((comment) => comment.id)).toEqual([feedback.id]);
+    expect(board.comments_read_through).toBe(plain.id - 1);
+    // The planner read the plain comment as one no plan has recorded, beside the quote-reply's
+    // recorded outcome.
+    const plan = fakeModel()
+      .requests.slice(asked)
+      .find((turn) => turn.lastUserText.includes("Read the code you need, then return the plan."));
+    expect(plan?.lastUserText).toContain(`<comment id="${plain.id}"`);
+    expect(plan?.lastUserText).toMatch(
+      new RegExp(`<comment id="${plain.id}"[^>]*outcome="not read yet">`),
+    );
+    expect(plan?.lastUserText).toMatch(
+      new RegExp(`<comment id="${feedback.id}"[^>]*outcome="applied \\(t01\\)">`),
+    );
+    // The full re-plan records the plain comment's outcome, keeps the quote-reply's, and moves
+    // the mark past both.
+    const next = boardAt(published.sha) as typeof board;
+    expect(next.comments?.map((comment) => comment.id)).toEqual([plain.id, feedback.id]);
+    expect(next.comments?.[0]?.outcome).toEqual({
+      kind: "declined",
+      reason: "The docs stay short.",
+    });
+    expect(next.comments_read_through).toBe(feedback.id);
+    await run.dispose();
   }, 120_000);
 
   it("records a quote-reply the answer run skips as not read, with the factory's reason", async () => {

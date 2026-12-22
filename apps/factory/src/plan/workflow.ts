@@ -88,6 +88,7 @@ import {
   questionsOutputSchema,
   carriedQuestionsRound,
   clip,
+  commentReadMark,
   commentRecords,
   mergeComments,
   planFields,
@@ -939,8 +940,9 @@ function commentHistory(previousBoard: string | null, read: CommentRead): Commen
 /**
  * The comment record a planning run publishes: the previous board's records with this run's on
  * top (`mergeComments()`), one entry per comment the planner gave an outcome, and the mark moved
- * to the last comment the run read. Null when the run read no comment and recorded none, so a
- * board that records nothing keeps its text.
+ * to the last comment the run read, never over one it has no outcome for (`commentReadMark()`;
+ * the plan's checks refuse such a plan, so this holds the line on any path they miss). Null when
+ * the run read no comment and recorded none, so a board that records nothing keeps its text.
  */
 function publishedComments(
   previousBoard: string | null,
@@ -949,7 +951,13 @@ function publishedComments(
 ): { comments: BoardComment[]; mark: number } | null {
   const previous = previousComments(previousBoard);
   const records = mergeComments(previous.comments, commentRecords(read.comments ?? [], outcomes));
-  const mark = Math.max(previous.readThrough, read.read_through);
+  const mark =
+    commentReadMark({
+      previous: previous.readThrough,
+      through: read.read_through,
+      read: read.comments ?? [],
+      records,
+    }) ?? 0;
   return records.length === 0 && mark === 0 ? null : { comments: records, mark };
 }
 
@@ -3546,12 +3554,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           answerCommentOutcomes(resolved, quotes, board.questions),
         ),
       );
-      // The mark moves only over the comments the run gave an outcome: a plain comment stays
-      // above it, and the next full re-plan reads it as new.
-      const mark = records.reduce(
-        (high, record) => Math.max(high, record.id),
-        board.comments_read_through ?? 0,
-      );
+      // The mark moves only over the comments the run gave an outcome: it stops just below the
+      // first plain comment, even one that comes before a quote-reply the run recorded, so the
+      // next full re-plan reads it as new (`commentReadMark()`).
+      const mark = commentReadMark({
+        previous: board.comments_read_through,
+        through: read.read_through,
+        read: read.comments ?? [],
+        records,
+      });
       return {
         kind: "record" as const,
         tip,
@@ -3569,7 +3580,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           replan: board.phase === "questions" || effect === "patch" ? false : true,
           answers_read_through: readThrough,
           ...(records.length === 0 ? {} : { comments: records }),
-          ...(mark === 0 ? {} : { comments_read_through: mark }),
+          ...(mark === undefined || (mark === 0 && records.length === 0)
+            ? {}
+            : { comments_read_through: mark }),
         },
         patch: effect === "patch",
         notes,

@@ -187,7 +187,7 @@ const commentOutcomeField = z
   .array(commentOutcomeOutput)
   .optional()
   .describe(
-    "One outcome per writer comment you read: what you did with it. Every comment after the previous board's mark needs one; leave it out when there is no previous board",
+    "One outcome per writer comment you read: what you did with it. Every comment the previous board does not record needs one: on a first plan every comment, on a re-plan every comment after the previous board's mark it has no outcome for, and every comment whose text changed since the board recorded it. Leave it out only when no comment needs one",
   );
 
 /**
@@ -539,16 +539,19 @@ export interface Board extends ValidPlan {
   /** The highest issue comment id an answer run has read for quote-replies. */
   answers_read_through: number;
   /**
-   * The highest issue comment id a plan or questions run has read, like `answers_read_through`: a
-   * comment at or below it is one a run has read, and one above it is new to the next run. The
-   * `/plan` commands' own mark is `plans_read_through`, a different one. Absent on every board
-   * planned before the mark existed, and unchanged by an amend, which never moves it.
+   * The issue comment id up to which every writer comment a run read has an outcome, like
+   * `answers_read_through`: a comment at or below it is one a run has read, and one above it is
+   * new to the next run unless `comments` records it (`commentReadMark()`). A run that gave a later
+   * comment an outcome while an earlier one waits for a re-plan keeps the mark below the earlier
+   * one. The `/plan` commands' own mark is `plans_read_through`, a different one. Absent on every
+   * board planned before the mark existed, and unchanged by an amend, which never moves it.
    */
   comments_read_through?: number;
   /**
    * The writer comments a run read, each with what it did with them, oldest first and at most
-   * `MAX_BOARD_COMMENTS` of them (the oldest dropped first): one entry per comment up to
-   * `comments_read_through`. Absent on every board planned before the list existed.
+   * `MAX_BOARD_COMMENTS` of them (the oldest dropped first): one entry per comment a run gave an
+   * outcome, which may sit above `comments_read_through` when an earlier comment still waits for
+   * one. Absent on every board planned before the list existed.
    */
   comments?: BoardComment[];
   /**
@@ -1684,6 +1687,38 @@ export function mergeComments(
   return all.slice(Math.max(0, all.length - MAX_BOARD_COMMENTS));
 }
 
+/**
+ * The comment mark a run that read the writers' comments leaves on the board: as far as it read
+ * (`through`, past the previous mark), but never over a comment it read with no outcome among
+ * `records`, the records it publishes. The mark then sits just below the first such comment above
+ * the previous mark, so the next full re-plan reads it as new and gives it its outcome
+ * (`commentOutcomeErrors()` in `fit.ts`), while the records of later comments stay above the mark.
+ * It never moves back below `previous`. Undefined when there was no mark and the run read nothing.
+ */
+export function commentReadMark(input: {
+  /** The previous board's `comments_read_through`. */
+  previous: number | undefined;
+  /** The last comment id the run read, or undefined when it read none. */
+  through: number | undefined;
+  /** The writer comments the run read. */
+  read: readonly ReadComment[];
+  /** The comment records the run publishes (`mergeComments()`). */
+  records: readonly BoardComment[];
+}): number | undefined {
+  if (input.previous === undefined && input.through === undefined) return undefined;
+  const previous = input.previous ?? 0;
+  const recorded = new Set(input.records.map((record) => record.id));
+  let mark = Math.max(previous, input.through ?? 0);
+  // Each comment above the previous mark with no outcome pulls the mark just below it; the lowest
+  // one wins, whatever order the comments come in.
+  for (const comment of input.read) {
+    if (comment.id > previous && comment.id <= mark && !recorded.has(comment.id)) {
+      mark = comment.id - 1;
+    }
+  }
+  return mark;
+}
+
 /** A board's comment records, checked: the errors they have, and the records to write back. */
 interface CommentsCheck {
   errors: string[];
@@ -1751,8 +1786,9 @@ function checkSettled(
  * - its shape (`strictComment`): a comment's id, author and body hash, and one outcome whose
  *   reason, when it has one, is at most `MAX_COMMENT_REASON_CHARS` characters;
  * - at most `MAX_BOARD_COMMENTS` records, oldest first, each comment once;
- * - every id at or below `comments_read_through`, which the board holds when it has records: a
- *   comment above the mark is one no run has read.
+ * - `comments_read_through` present when the board has records: a record is a comment a run read.
+ *   A record may sit above the mark: a run that gave a later comment an outcome keeps the mark
+ *   below an earlier one it gave none (`commentReadMark()`).
  * A board with no `comments` passes with none, as every board did before the list existed.
  */
 function checkComments(board: BoardMeta): CommentsCheck {
@@ -1779,9 +1815,9 @@ function checkComments(board: BoardMeta): CommentsCheck {
         `${BOARD_FILE}: comments.${index} records comment ${entry.id}, after comments.${index - 1}'s ${before.id}; the list is oldest first, each comment once`,
       );
     }
-    if (readThrough === undefined || entry.id > readThrough) {
+    if (readThrough === undefined) {
       errors.push(
-        `${BOARD_FILE}: comments.${index} records comment ${entry.id}, but comments_read_through is ${readThrough === undefined ? "absent" : String(readThrough)}; a run records only the comments it read`,
+        `${BOARD_FILE}: comments.${index} records comment ${entry.id}, but comments_read_through is absent; a run records only the comments it read`,
       );
     }
   }
