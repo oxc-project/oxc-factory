@@ -1,0 +1,79 @@
+# Self-filing and the sweep
+
+The factory files issues for itself. Each one is a self-filed issue: it carries the label `factory: self-filed`, and a person decides what to do with it. A self-filed issue starts no run.
+
+The hourly sweep is the run that finds what only a clock finds: a red default branch, a stuck run, an idle pull request, a command nobody answered. It files those, and it keeps the red-main record that holds new builds while the default branch is red.
+
+Filing is off until a repository asks for it with `agents.self_filing`, and the sweep files nothing for a repository that leaves it off. See [Turning it on](#turning-it-on).
+
+## Self-filed issues
+
+- **One issue per problem.** A report's key names the problem: the kind and its source, and the issue, task, pull request, revision, run or comment it is about (`reportKey()` in `src/filing/report.ts`). The factory keeps the key → issue map, so a retried step, a re-delivered cron or a second sweep adds nothing.
+- **The label.** The factory creates `factory: self-filed` itself (`SELF_FILED` in `src/filing/labels.ts`). The body holds a marker of the report's key, and the factory looks for its own open issues by that marker before it creates one. So an issue it made and then lost the record of is found, not filed twice.
+- **It starts no run.** The App wrote the issue, so every route ignores the delivery, and triage's [fast path](triage.md#the-bug-fast-path) never builds one: an issue the App wrote, or one carrying a `factory:` label, is never approved by triage (`fastPathAllowed()`). A person decides what happens to it.
+- **No chains.** A report about an issue that already carries `factory:` and that the App wrote is a comment on that issue, never a second issue (`chainIssue()`). That holds for a build, a plan, a stuck run and an unanswered command.
+- **A repeat reopens once.** A key whose issue closed as completed within a day is reopened with a short comment. Closed as not planned, or closed longer ago, the issue is gone, and the next report of that key files a new one. A comment or a reopen happens at most once a day per issue.
+- **Where it files.** A problem with a repository (a red default branch, a broken environment, an idle App pull request) files in that repository, where its writers see it. A problem with one of the factory's own runs (a build or plan failure, a review that posted nothing, a stuck run, an unanswered command) files in the factory's own repository (`filingRepo()` in `src/filing/report.ts`).
+- **What it holds.** Only the factory's own facts: a kind, numbers and ids, and a structured failure. Never text copied from an issue, a pull request, a log or a command's output.
+
+## The kinds it files
+
+| Report                                               | When                                                                                                          | Files in          |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `build:sandbox-lost` `build:error` `build:no-report` | A build the scheduler gave up on: the sandbox was lost, a step errored, or the turn returned no report.       | The factory's own |
+| `plan:planner`                                       | A plan run failed in the planner's own steps.                                                                 | The factory's own |
+| `review:post-incomplete`                             | A review found its sandbox gone on every retry, so it posted nothing.                                         | The factory's own |
+| `main:red`                                           | The default branch's own required checks read red. Starts the [hold](#the-hold).                              | The repository    |
+| `env:broken`                                         | Two environment builds in a row failed with the same inputs.                                                  | The repository    |
+| `stuck:stuck`                                        | A build run sits in one stage past that stage's own time limit, so nothing will finish it.                    | The factory's own |
+| `idle:idle`                                          | One of the App's pull requests sat a day with no push, review or comment by a person, and waits on no person. | The repository    |
+| `command:unanswered`                                 | A command a queue took has had no answer from the factory, past the run's own timeouts.                       | The factory's own |
+
+The weekly dependency upgrade's issue is the factory's own too, and carries `factory: self-filed`. It is not a problem report: it spends none of the day's budget ([bump-deps](bump-deps.md)).
+
+## The day's cap
+
+- The repository sets `agents.self_filing: true` to ask for filing. It is off by default.
+- The day's budget is `self_filing_max_per_day` (1 to 20, default 5), cut to the deployment's `FACTORY_MAX_FILED_PER_DAY` (default 5). The repository's key only lowers the deployment's.
+- Two more issues a day are kept for `main:red` and a stuck run, which no other kind can spend (`RESERVED_ISSUE_BUDGET`).
+- A comment or a reopen spends nothing, and happens at most once a day per issue.
+- A report the cap turns away is not lost. It becomes a kept record for the day (at most 50), and the sweep logs them (`sweep-kept`), so the website shows them.
+- The counts turn over at midnight UTC.
+
+## The sweep
+
+The Worker's second cron, `0 * * * *`, starts one sweep every hour, all day, in UTC. A Worker cron has no working hours, so the sweep does not keep to them either.
+
+- One run per tick, and one at a time. The run id names the tick (`sweep-<YYYYMMDDTHHMM>`; `sweepRunId()` in `src/sweep/cron.ts`), so a re-delivered tick joins the run it started, and two sweeps never count one green read twice.
+- It reads the repositories `PLAN_REPO` lists. It reads each one's own `.agents/environment.json`, so a repository with `agents.self_filing` off gets nothing filed and keeps no hold.
+- Its steps, for each repository: `sweep-main` reads the default branch's current head and what its required checks say, then records the read when filing is on; `sweep-main-red` files a red read; `sweep-env` files a broken environment; `sweep-stuck` files a stuck run, `sweep-stuck-close` closes its issue once the run ended; `sweep-commands` files a command with no answer, and drops the record of one whose run ended; `sweep-idle` files an idle pull request; `sweep-close-main` closes the `main:red` issue the release no longer needs; `sweep-release` wakes every board in the registry; `sweep-kept` logs the day's kept reports.
+- A filing step that fails is logged and fails nothing. The sweep goes on with its other finds.
+- Every GitHub read and write is a step's, through `connectApp()`. The run itself holds no credential.
+
+The sweep also closes the issues it filed once the problem is gone: the `main:red` issue when the hold releases, and a stuck run's issue when its run has ended.
+
+## The hold
+
+A red default branch makes every build fail the same way. So while it is red, the factory holds new builds and fix rounds, and spends neither a retry nor a round on them.
+
+- **What waits.** Nothing new starts on a board: no build and no fix round (`BoardFacts.hold` in `src/plan/schedule.ts`). A run the scheduler started but cannot find is still triggered again, running runs finish, and their sandbox time still counts. A writer's granted `/fix` waits in the task's status for the release.
+- **No retry, no round.** A build that failed because the base was red goes back to `waiting` and spends no retry. A fix round that failed the same way gives its round back and goes back to `in-review`.
+- **What starts it.** A red read of the default branch's current head, by either reader: the sweep, or a run's advance judging a failed gate by the base's CI (`recordMainRead()` in `src/filing/main.ts`).
+- **What ends it.** Two sweeps in a row that read the head green (`RELEASE_GREEN_SWEEPS`). Only the sweep's green reads count: a green read by an advance never releases it. A pending or unknown read, or a read of a commit that is not the head, starts the count over and leaves the hold as it is.
+- **The release.** It sends an advance to every board in the filing object's registry, since no CI or push event reaches the factory for the default branch. A board whose queue is busy keeps to its own next advance. A board approved before the registry existed is registered by its next advance. The release also closes the `main:red` issue.
+- **A red read while the hold is off** starts it again.
+
+## The fixed limits
+
+The limits below are the factory's own. A repository cannot change them.
+
+- **An idle pull request: 24 hours.** One of the App's pull requests with no push, review or comment by a person for a day (`IDLE_MS` in `src/sweep/idle.ts`), counted from when the App opened it if no person has touched it. Only a planned task's pull request in review is judged: its review never answered. A task whose pull request is `ready` waits for a person's merge, and a bump-deps pull request that touches a path a person merges waits for a person too, so both are idle by design and never filed.
+- **A command with no answer: 2 hours past its run's own timeouts.** A `/fix`, `/review`, `/merge` or `@oxc-captain` request that a queue took, whose run has not ended, is filed once its run's own limits and two hours more have passed (`COMMAND_GRACE_MS` in `src/filing/command.ts`). The margin covers a run whose own limit under-counts its turns. A command whose run ended is the queue's to clear, and the sweep files nothing for it.
+- **A stuck run: past its stage's own step timeout.** The stage's real time limit, plus the back-off a prompt turn may wait on a transient model error (`stageLimits()` in `src/sweep/stuck.ts`). A run that waits for a slot has not started a stage, and a run that ended is not stuck.
+
+## Turning it on
+
+1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `SWEEP_WORKFLOW`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
+2. **Ask for it in the repository.** Set `agents.self_filing: true` in `.agents/environment.json`, and `self_filing_max_per_day` if the default 5 is too many. Both are in [Repository environments](environments.md).
+3. **Bound it in the deployment.** `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and a repository's key only lowers it.
+4. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx cf workflows instances get <id> --workflow-name sweep` show.

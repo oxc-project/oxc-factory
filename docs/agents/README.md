@@ -10,6 +10,10 @@ How each agent works, step by step, and how to use it on a repository.
 - [rebase](rebase.md): rebases labeled pull requests onto the default branch, one at a time, and hands them to review to merge.
 - [captain](captain.md): answers a maintainer's mention on an issue or pull request, read-only, with one reply.
 
+How the factory files issues for itself, and what the hourly sweep finds:
+
+- [Self-filing and the sweep](self-filing.md): the issues the factory files itself, the day's cap, the red-main hold and the hourly sweep.
+
 How we measure the factory's own model choices:
 
 - [eval](eval.md): scores a named Workers AI model on cases recorded from the factory's history. Use it to compare a model, prompt or limit change.
