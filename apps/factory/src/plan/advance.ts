@@ -6,9 +6,7 @@
 import { z } from "zod";
 import { type BaseCompare, type SiblingPull } from "../build/base-diff.ts";
 import { currentRunId } from "../build/trigger.ts";
-import type { RepositoryConfig } from "../environment.ts";
 import type { BoardRecord } from "../filing/agent.ts";
-import { filingEnabled } from "../filing/decide.ts";
 import type { MainRead } from "../filing/main.ts";
 import {
   buildFailureReport,
@@ -532,13 +530,11 @@ export function advanceMainRead(head: string, state: CheckState, now: number): M
 
 /**
  * `BoardFacts.hold`: whether new builds and fix rounds wait, read from the filing object's
- * red-main record (`mainHeld()` in `filing/main.ts`), and false with `agents.self_filing` off,
- * where there is no hold and nothing to read. A failed read is thrown, so the step that reads it
- * is retried, and is never read as "no hold" (§8).
+ * red-main record (`mainHeld()` in `filing/main.ts`), whatever `agents.self_filing` says: the
+ * hold is the factory's own record, not a filing, and the sweep's green reads release it either
+ * way. A failed read is thrown, so the step that reads it is retried, and is never read as "no
+ * hold" (§8).
  */
-export async function holdFact(
-  config: Pick<RepositoryConfig, "agents">,
-  read: () => Promise<boolean>,
-): Promise<boolean> {
-  return filingEnabled(config) ? await read() : false;
+export async function holdFact(read: () => Promise<boolean>): Promise<boolean> {
+  return await read();
 }
