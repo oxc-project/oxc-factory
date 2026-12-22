@@ -423,7 +423,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // handed-off value there would start the real hand-off.
     const shadowRecord: ShadowRecord | null =
       shadow && decided !== null
-        ? { handOff: decided, plan: config.plan, build: config.build }
+        ? { handOff: decided, plan: config.plan, build: config.build ?? true }
         : null;
 
     const state = finalState(investigation);
@@ -759,6 +759,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         fastPath: rules.fastPath,
         approved: decision.approved,
         rule: decision.rule,
+        // The reads whose retries are spent, whichever rule decided: the open pull requests are
+        // read for every bug, so a check that was skipped shows with the fast path off too.
+        unreadable: [
+          ...(pullsReadable ? [] : ["open-pulls"]),
+          ...(rules.fastPath && authorWrites === null ? ["author-access"] : []),
+        ],
       });
       return { status: "handed-off", approved: decision.approved, rule: decision.rule };
     });

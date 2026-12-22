@@ -982,6 +982,50 @@ describe("the triage Workflow", () => {
       expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
         approved: false,
         rule: "pulls-unreadable",
+        unreadable: ["open-pulls"],
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("names the open pull requests it could not read with the fast path off", async () => {
+    // The existing-pull-request rule covers every bug, so a read that failed is logged even where
+    // the fast path never applies.
+    await configure({ triage: { fast_path: false } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      github.failNext("GET", `/repos/${REPO}/pulls`);
+    }
+    const logs = captureLogs();
+    const trigger = opened("delivery-pulls-unreadable-off");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: false,
+        rule: null,
+        unreadable: ["open-pulls"],
       });
     } finally {
       await run.dispose();
