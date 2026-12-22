@@ -26,6 +26,12 @@ A design question is a question where a different option would give a different 
 
 A detail question is a question whose options change only how a task does its work inside its area. For a detail question, the agent recommends an option and plans on it. It writes the briefs of the tasks that it names as `per qN`, where the text of the option would go. It does not bake the recommendation in. A writer's answer to it is recorded without planning the tasks again, and the build reads it beside the brief, where it wins. When the agent is unsure, it leans toward detail.
 
+An answered question does not stay open. Every revision the factory publishes moves each answered question out of `questions` and `answers` and onto the board's `settled` list: the question whole, with its id, text, options, recommendation and kind, and the answer it got. So the caps of 5 open questions and 3 design questions count only what is still open, and a questions revision carries the settled list beside the design questions it asks. A settled question has no boxes in the status comment. A writer reopens one by quote-replying its `Question qN:` line (see [Answering questions](#answering-questions)). The build reads a settled detail question's answer beside every brief, as it reads an open one.
+
+A board holds at most 16 settled questions. The plan step refuses a plan whose carried settled list plus its open questions pass that cap, with an error that says how many questions are left to ask. Only a reword a writer asked for turns a settled entry back into an open question: the planner changes its text or options, and a comment by someone who can push, written after the answer, quotes or names it. That question is open again, so it still counts toward the cap. So at the cap a direction asks no new question, and the planner plans on recommendations.
+
+Question ids are `q1`, `q2` and so on, of one or two digits. A new question takes an id that no open question and no settled entry uses, so a planner that starts again at `q1` cannot collide with a settled answer.
+
 If the agent asks design questions, it returns:
 
 - a summary;
@@ -46,7 +52,7 @@ The agent returns:
 
 - a summary;
 - up to 12 tasks, each with a file area, a brief, done conditions and a size;
-- up to 5 questions with options.
+- up to 5 open questions with options. Answered questions ride the board's `settled` list beside them, and the caps count only the open ones (see [Design questions](#design-questions)).
 
 A re-plan that only task feedback asks for returns only the tasks the feedback changes, the tasks it adds and drops, or a declaration of a broader change. It never returns the whole board. See [Changing a task](#changing-a-task).
 
@@ -119,6 +125,10 @@ The factory records each answer on the board with who gave it, and plans again. 
 - On a questions revision, an answer run only records the answer. It uses no sandbox and no planner. It renders the status comment again. The revision keeps `phase: "questions"` and waits for no re-plan.
 - A tick on an option of a detail question is recorded without a re-plan too, as a **patch**. The run commits a revision with the answer and `replan: false`, with no sandbox, no planner and no `plan-started`. So the tasks stay as the planner wrote them, and the board can still be approved. An Other answer, a tick on a carried design question, task feedback, or a mix of them with a detail tick, plans again as before. So does a board that already waits for a re-plan.
 
+An answer is recorded in place: it goes on the board's `answers`, beside the open question it answers, with who gave it and when. The question stays open on that revision. The next revision the factory publishes moves it onto the `settled` list, whole with its answer, and out of `questions`. So a question is asked once: once answered, it stays settled until a writer reopens it.
+
+A quote-reply of a settled question's `Question qN:` line reopens it: the entry takes the writer's answer in place, with the comment recorded, and the run plans again. A reopen re-plans even when the same run also ticks a detail question's box, which alone would be recorded without a re-plan. An unrecorded reopen blocks `plan: approved`, as an unrecorded answer does.
+
 The comment also has one plan box, `- [ ] **Plan the tasks with these answers.**`. A writer who ticks it takes every recommendation that is still on. It is recorded as an `accepted` answer by the writer, beside the option ticks of the same edit. A tick of it on a tasks revision is noted and ignored.
 
 Once every design question has a writer's answer (`option`, `other` or `accepted`), a step of the answer run starts the **tasks run**:
@@ -128,9 +138,11 @@ Once every design question has a writer's answer (`option`, `other` or `accepted
 - Its `load-tasks` step reads the issue and its comments live. It ends skipped, as the skips of an answer run do, unless all of these hold: that tip is still the tip of the branch, the board passes the checks, it is a questions revision, and every design question has a writer's answer.
 - The queue can drop it, when another run is already waiting. Then the answer run posts a comment that says so. If the waiting run does not plan the tasks, a writer adds `plan: run`.
 - Then it goes through `plan-started`, `plan: planning` and the questions and plan steps of the plan run, with the answered questions revision as the previous board. It ends with `plan-ended` and cleanup.
-- Its tasks revision carries every answered design question in the same words, with `kind: "design"`, its answer and the round that asked it, so the cap holds. A new design question that its questions step finds publishes a second questions revision; one it asks again in the same words is already answered, so it asks nothing. Past the cap, the fix turn plans on the recommendations.
+- Its tasks revision carries every answered design question on the settled list, in the same words and with `kind: "design"`, its answer, and the round that asked it, so the cap holds. A new design question that its questions step finds publishes a second questions revision; one it asks again in the same words is already answered, so it asks nothing. Past the cap, the fix turn plans on the recommendations.
 
-A re-plan keeps only answers that people gave. It keeps them only for questions that it asks again in the same words (id, text and options), whatever the new recommendation is. A writer's comment after an answer can say otherwise. Then the question is reopened: the planner rewords it, so it is asked again. The recommendation of an unanswered question is decided again from the issue and its comments, so a comment can change it.
+A re-plan keeps every answer a writer gave. It carries the previous board's `settled` list onto the new revision as it is, and moves each answered open question onto it too, whether the new plan asks that question again in the same words or does not ask it at all. A `recommended` answer is nobody's choice, so it goes, unless the previous board was approved and its approval settles it (see [Approving](#approving)). The recommendation of an unanswered question is decided again from the issue and its comments, so a comment can change it.
+
+A question may be reworded only when a writer asked for it: a comment by someone who can push, written after the answer, that quotes or names the question (`q1` as a whole word, so `q10` is not `q1`). Then the settled entry goes and the planner asks the new question open. The plan step refuses any other reword, and its error names the next free id, so the planner can ask its question under a new one instead. It also refuses a plan that would drop an answer. These checks run in the plan step, whether or not the issue's title or body changed, so the planner's fix round can correct the output. A comment that quotes the whole status comment reopens nothing.
 
 The factory ignores these, with a note:
 
@@ -205,9 +217,13 @@ To approve, someone who can push adds the `plan: approved` label. It approves th
 - The person who added the label cannot push.
 - A check fails: every commit on the branch is its own, the board still passes its checks against the policy of the default branch, and the title and body of the issue have not changed since the plan.
 
-Then it commits `approval.json` on top, removes `plan: ready`, and starts building (below). It posts no comment of its own. The status comment says who approved what. It shows each question with the answer that was approved and who gave it, without boxes. The earlier "Plan ready" comments are minimized as outdated, as each new one minimizes those before it.
+An approval also settles the recommendations still on. A question that no writer answered, still on the planner's recommendation, is the approver's decision: the next revision the factory publishes reads `approval.json`, turns that answer into an `accepted` one by the approver, at the approval time, and carries it on the `settled` list beside the writers' answers. A re-plan may not drop or reword it without a writer's comment after it, as for any other answer. The approval writes no new revision and records no new answer: `approval.json` holds who approved and when, and `board.json` stays as it was. A board approved before this rule settles the same way, because its `approval.json` is already on the branch.
+
+Then it commits `approval.json` on top, removes `plan: ready`, and starts building (below). It posts no comment of its own. The status comment says who approved the board and when. It shows each open question with the answer it was approved with and who gave it, and each settled question with its answer, all without boxes. The earlier "Plan ready" comments are minimized as outdated, as each new one minimizes those before it.
 
 Before approval, quote-reply a task (above) to change it. To change more than a task, comment what should change, then add `plan: run` again. The new revision needs a new approval. To drop the plan, close the issue.
+
+An approved board records no new answer: answers after approval are ignored with a note. To answer a question or reopen a settled one, a writer stops the board with `plan: stop`, waits for nothing to run, adds `plan: run`, and answers the revision it publishes.
 
 ### The queue
 
