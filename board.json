@@ -51,25 +51,25 @@
     {
       "question": "q1",
       "asked_at": "2026-12-22T03:44:49.766Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Boshen",
+      "at": "2026-12-22T04:42:34Z",
       "comment": null
     },
     {
       "question": "q2",
       "asked_at": "2026-12-22T03:44:49.766Z",
-      "kind": "recommended",
+      "kind": "accepted",
       "option": "a",
       "text": null,
-      "by": null,
-      "at": null,
+      "by": "Boshen",
+      "at": "2026-12-22T04:42:34Z",
       "comment": null
     }
   ],
-  "settled": [],
   "replan": false,
-  "answers_read_through": 0
+  "answers_read_through": 7936096317,
+  "settled": []
 }
