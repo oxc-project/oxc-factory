@@ -8,7 +8,7 @@ How each agent works, step by step, and how to use it on a repository.
 - [plan](plan.md): turns a direction issue into an approved task board, and schedules its build.
 - [build](build.md): builds one task of an approved board, opens its pull request, and fixes it after review.
 - [rebase](rebase.md): rebases labeled pull requests onto the default branch, one at a time, and hands them to review to merge.
-- [captain](captain.md): answers a maintainer's mention on an issue or pull request, read-only, with one reply.
+- [captain](captain.md): answers a maintainer's mention on an issue or pull request with one reply, and does the writes the request asks for, each with its own check.
 
 How the factory files issues for itself, and what the hourly sweep finds:
 
