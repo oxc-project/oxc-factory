@@ -41,7 +41,7 @@ name: Factory relay
 #
 # oxc turns the rebase and captain agents off, so this file does not relay their events: there
 # is no `pull_request_target` `labeled` for `merge: run`, no `/merge` comment, and no
-# `@oxc-captain` mention. Turn an agent on in `.agents/environment.json` and add its clauses
+# `@oxc-factory` mention. Turn an agent on in `.agents/environment.json` and add its clauses
 # here from oxc-factory's own relay file.
 on:
   issues:

@@ -12,7 +12,7 @@ const OTHER_HEAD = "d".repeat(40);
 /** The rebase run that wrote `HEAD`, and another, for another pull request. */
 const RUN = "rebase-15-72d3162e";
 const OTHER_RUN = "rebase-16-9c4d5e";
-const BOT = "oxc-captain[bot]";
+const BOT = "oxc-factory[bot]";
 
 /** What `eligibility()` says of a head the factory rebased and no person has taken over. */
 const REFUSED = {

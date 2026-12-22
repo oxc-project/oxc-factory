@@ -91,7 +91,7 @@ describe("route", () => {
       ["issues", labeled(undefined)],
       ["issues", { ...labeled("plan: run"), repository: { full_name: "a/b" } }],
       ["issues", labeled("plan: run", { pr: true })],
-      ["issues", labeled("plan: run", { sender: "oxc-captain[bot]" })],
+      ["issues", labeled("plan: run", { sender: "oxc-factory[bot]" })],
       ["issues", labeled("plan: approved", { state: "closed" })],
     ];
     for (const [event, payload] of cases) {
@@ -858,7 +858,7 @@ describe("routeDefaultBranchMerged", () => {
   it("ignores a bot's delivery, a head in another repository, other actions and events", () => {
     const ignored = (event: string, payload: WebhookPayload) =>
       "ignore" in routeDefaultBranchMerged(event, payload, REPO);
-    expect(ignored("pull_request", mergedPull({ sender: "oxc-captain[bot]" }))).toBe(true);
+    expect(ignored("pull_request", mergedPull({ sender: "oxc-factory[bot]" }))).toBe(true);
     expect(ignored("pull_request", mergedPull({ headRepo: "eve/fork" }))).toBe(true);
     expect(ignored("pull_request", mergedPull({ headRepo: null }))).toBe(true);
     expect(ignored("pull_request", mergedPull({ action: "opened" }))).toBe(true);

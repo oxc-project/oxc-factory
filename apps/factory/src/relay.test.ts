@@ -115,7 +115,7 @@ const BOT = { login: "oxc-factory[bot]", type: "Bot" };
  * The App the factory runs as, whose login is `connectApp()`'s `botLogin`: it files the
  * factory's own issues.
  */
-const APP = { login: "oxc-captain[bot]", type: "Bot" };
+const APP = { login: "oxc-factory[bot]", type: "Bot" };
 const ISSUE_LABELS = [[], [PLAN_LABELS.ready.name], [STATE_LABELS.needsInfo.name], ["bug"]];
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";

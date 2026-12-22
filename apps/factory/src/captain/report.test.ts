@@ -180,14 +180,14 @@ describe("renderAnswer", () => {
     headSha: HEAD,
     comment: 900,
     subject: { kind: "issue" as const, number: 7 },
-    request: "@oxc-captain is #12 solved?\nIt looks like the old bug.",
+    request: "@oxc-factory is #12 solved?\nIt looks like the old bug.",
     answer: "Yes: #12 fixed it at abc1234, by @alice. See [the note](docs/note.md).",
   };
 
   it("marks the reply, quotes the request's first line and links its comment", () => {
     const reply = renderAnswer(input);
     expect(reply).toContain(replyMarker(RUN));
-    expect(reply).toContain("`@oxc-captain is #12 solved?`");
+    expect(reply).toContain("`@oxc-factory is #12 solved?`");
     expect(reply).toContain(`https://github.com/${REPO}/issues/7#issuecomment-900`);
     expect(reply).not.toContain("It looks like the old bug.");
   });

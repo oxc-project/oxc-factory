@@ -169,7 +169,7 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   }
 
   /**
-   * The command this queue records: the maintainer's `@oxc-captain` mention, which is the only
+   * The command this queue records: the maintainer's `@oxc-factory` mention, which is the only
    * trigger the captain takes.
    */
   protected override commandOf(trigger: Trigger): { issue: number; comment: number | null } {

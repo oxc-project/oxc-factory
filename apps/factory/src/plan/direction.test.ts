@@ -113,7 +113,7 @@ describe("writersComments", () => {
       [
         comment("bob", "first"),
         comment("eve", "ignore me"),
-        comment("oxc-captain[bot]", "plan"),
+        comment("oxc-factory[bot]", "plan"),
         comment("bob", "second"),
       ],
       async (login) => {
@@ -151,9 +151,9 @@ describe("writersComments", () => {
     const kept = await writersComments(
       [
         comment("bob", "first"),
-        comment("bob", "@oxc-captain is this still the right shape?"),
-        comment("carol", "  @oxc-captain please look at #12"),
-        comment("dave", "I asked @oxc-captain about this."),
+        comment("bob", "@oxc-factory is this still the right shape?"),
+        comment("carol", "  @oxc-factory please look at #12"),
+        comment("dave", "I asked @oxc-factory about this."),
       ],
       async (login) => {
         checked.push(login);
@@ -161,7 +161,7 @@ describe("writersComments", () => {
       },
     );
     // A comment that only mentions the captain later in it is direction.
-    expect(kept.map((c) => c.body)).toEqual(["first", "I asked @oxc-captain about this."]);
+    expect(kept.map((c) => c.body)).toEqual(["first", "I asked @oxc-factory about this."]);
     // A request's author is never checked for it, even a writer: it is not read at all.
     expect(checked.sort()).toEqual(["bob", "dave"]);
   });

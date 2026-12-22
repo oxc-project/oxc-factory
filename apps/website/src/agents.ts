@@ -61,7 +61,7 @@ export const AGENTS: readonly Agent[] = [
     id: "captain",
     name: "captain",
     description:
-      "Answers one maintainer's request when their comment starts with @oxc-captain on an issue or pull request, read-only: it reads the thread, the code, the checks and the logs, and asks for a sandbox or git history only when it needs them. It posts one reply and opens no issue, adds no label and changes nothing else.",
+      "Answers one maintainer's request when their comment starts with @oxc-factory on an issue or pull request, read-only: it reads the thread, the code, the checks and the logs, and asks for a sandbox or git history only when it needs them. It posts one reply and opens no issue, adds no label and changes nothing else.",
     workflow: "captain",
   },
 ];

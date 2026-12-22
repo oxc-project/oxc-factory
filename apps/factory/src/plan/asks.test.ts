@@ -3,7 +3,7 @@ import { askKind, commentIdOf, MAX_MINIMIZED, openAsks, supersededAsks } from ".
 import { renderBugReady, renderNotices, renderPlanReady, runMarker } from "./report.ts";
 import type { BuildStatus, TaskStatus } from "./status.ts";
 
-const BOT = "oxc-captain[bot]";
+const BOT = "oxc-factory[bot]";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 describe("askKind", () => {

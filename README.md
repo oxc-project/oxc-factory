@@ -15,7 +15,7 @@ An autonomous software factory for open source projects: AI agents that do a pro
 | [plan](docs/agents/plan.md)       | A maintainer labels an issue `plan: run`, or the Monday cron       | Turns a direction issue into a task board on a branch. When a maintainer adds `plan: approved`, it schedules the board's tasks, in dependency order, until each is merged. `implement: run` builds a scoped issue as one task, without a plan. Each week the cron files the dependency upgrade as an issue, and the plan agent writes its one-task board and approves it as the factory's own hand-off. |
 | [build](docs/agents/build.md)     | The plan agent schedules a task                                    | Builds one task of an approved board within its file area, and opens a pull request for review. It runs fix rounds on review findings, on conflicts, and on a writer's `/fix` comment on the pull request. A bump board's task is the weekly dependency upgrade, built under the bump-deps skill. By default, a person merges it.                                                                       |
 | [rebase](docs/agents/rebase.md)   | A writer labels a pull request `merge: run` or comments `/merge`   | Rebases the pull request onto the default branch's head, resolves its conflicts, and hands it to review to merge. Review merges it on the writer's label or `/merge`, or on the author's own push or `/review`. It uses GitHub's merge queue where the branch requires one.                                                                                                                             |
-| [captain](docs/agents/captain.md) | A maintainer comments `@oxc-captain …` on an issue or pull request | Answers that one request, read-only. It reads the issue or pull request, its code, its checks and its logs, and asks for a sandbox or git history only when it needs them. It posts one reply, and opens no issue, adds no label and changes nothing else.                                                                                                                                              |
+| [captain](docs/agents/captain.md) | A maintainer comments `@oxc-factory …` on an issue or pull request | Answers that one request, read-only. It reads the issue or pull request, its code, its checks and its logs, and asks for a sandbox or git history only when it needs them. It posts one reply, and opens no issue, adds no label and changes nothing else.                                                                                                                                              |
 
 Each agent follows a skill that the repository commits, `.agents/skills/<agent>/SKILL.md`, in the [Agent Skills](https://agentskills.io) format. The skill says what to do on that repository. Every agent's prompt also carries the factory's command reference, each command and label a person can write with where it works, who may use it and what blocks it, so the agent can point a person to the command that works even where a repository commits no skill. The factory enforces the rules that hold on every repository:
 
@@ -38,7 +38,7 @@ The models are on Workers AI, and the factory calls them through AI Gateway. The
   - plan: add the `plan: run` label to the issue. Approve with the `plan: approved` label, which starts building the board's tasks. `plan: stop` pauses the build, and `plan: approved` again resumes it. For a scoped issue, the `implement: run` label writes a one-task board and builds it without a plan.
   - build: only the plan agent's scheduler starts it, for a task of an approved board.
   - rebase: add the `merge: run` label to a pull request into the default branch, or comment `/merge` on it. The rebase queue runs one entry at a time, and hands each rebased pull request to review to merge.
-  - captain: comment `@oxc-captain <request>` on an issue or a pull request. The comment's first word must be the mention, and only a maintainer of the repository or a member of its organization gets an answer.
+  - captain: comment `@oxc-factory <request>` on an issue or a pull request. The comment's first word must be the mention, and only a maintainer of the repository or a member of its organization gets an answer.
 
 - **Inspect a run in the terminal**, with your `cf` login (see [Your shell](#your-shell)):
 
@@ -105,7 +105,7 @@ To set up a factory of your own, follow these steps:
 
 ## Configuration
 
-Each value has one name, the same for the GitHub Actions secret and the Worker secret. Its prefix says what it belongs to: `AI_GATEWAY_*` is the AI Gateway, `CLOUDFLARE_*` is the Cloudflare account the Workers run in, `CF_ACCESS_*` is Cloudflare Access in front of that account, and `FACTORY_*` is the factory itself. The one exception is the GitHub App's ID and key. They come from the `CAPTAIN_ID` and `CAPTAIN_KEY` secrets that other repositories share.
+Each value has one name, the same for the GitHub Actions secret and the Worker secret. Its prefix says what it belongs to: `AI_GATEWAY_*` is the AI Gateway, `CLOUDFLARE_*` is the Cloudflare account the Workers run in, `CF_ACCESS_*` is Cloudflare Access in front of that account, and `FACTORY_*` is the factory itself.
 
 Set the Actions secrets on the repository or the organization. A repository secret overrides an organization secret of the same name. The Deploy workflow uploads the Worker secrets with every version. CI needs no secrets.
 
@@ -130,10 +130,10 @@ Cloudflare Access, only if the Workers account puts Access in front of `workers.
 
 - `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` (secrets): an Access service token (step 4 of [Deploy](#deploy)). The relay and Run workflows send them as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. They are not Worker secrets. Service tokens expire, by default after one year.
 
-The GitHub App, which the factory acts as on GitHub:
+The GitHub App, which the factory acts as on GitHub ([`oxc-factory`](https://github.com/apps/oxc-factory) for this repository):
 
-- `CAPTAIN_ID` (secret): the App's ID. The Deploy workflow uploads it as the Worker secret `FACTORY_APP_ID`.
-- `CAPTAIN_KEY` (secret): the App's private key, the `.pem` file as GitHub downloads it. The Deploy workflow converts it to PKCS#8 and uploads it as `FACTORY_APP_PRIVATE_KEY`.
+- `FACTORY_APP_ID` (secret): the App's ID. The Deploy workflow uploads it as the Worker secret of the same name.
+- `FACTORY_APP_PRIVATE_KEY` (secret): the App's private key, the `.pem` file as GitHub downloads it. The Deploy workflow converts it to PKCS#8 and uploads it under the same name.
 
 The factory Worker uses the App only inside Workflow steps: to clone, commit, comment, label, assign, open pull requests, review and merge.
 

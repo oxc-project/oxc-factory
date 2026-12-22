@@ -362,7 +362,7 @@ describe("labels", () => {
 });
 
 describe("fastPathAllowed", () => {
-  const APP = "oxc-captain[bot]";
+  const APP = "oxc-factory[bot]";
   const issue = (author: string, type = "User", labels: string[] = []) => ({
     user: { login: author, type },
     labels: labels.map((name) => ({ name })),
@@ -376,7 +376,7 @@ describe("fastPathAllowed", () => {
 
   it("refuses an issue the App wrote, whichever case GitHub spells its login in", () => {
     expect(fastPathAllowed(issue(APP, "Bot"), APP)).toBe(false);
-    expect(fastPathAllowed(issue("Oxc-Captain[Bot]", "Bot"), APP)).toBe(false);
+    expect(fastPathAllowed(issue("Oxc-Factory[Bot]", "Bot"), APP)).toBe(false);
   });
 
   it("refuses any bot's issue when no App login is at hand", () => {
