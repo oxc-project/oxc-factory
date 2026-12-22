@@ -150,6 +150,7 @@ import {
   commandRefusal,
   isPlanCommand,
   parsePlanCommand,
+  planCommandSha256,
   type AmendRefusal,
 } from "./amend-command.ts";
 import {
@@ -174,6 +175,7 @@ import {
   readClosingPull,
   readEditTimes,
   readLabeled,
+  writersComments,
   type Direction,
   type DirectionRefusal,
   type Labeled,
@@ -219,8 +221,10 @@ import {
   replanRefusalReason,
   runMarker,
   statusMarker,
+  unreadComments,
   type RecordedApproval,
   type StatusLinks,
+  type UnreadComment,
 } from "./report.ts";
 import { committedBefore } from "./planning.ts";
 import {
@@ -1016,6 +1020,29 @@ function answerCommentOutcomes(
 }
 
 /**
+ * The writer comments the status comment shows as `not read yet`: the issue's comments that
+ * `writersComments()` would pass — not a bot's, no `/plan` command, no captain request, and by
+ * someone who can push, checked live — and that no record on `board` gives an outcome for, or that
+ * was edited since it did (`unreadComments()`). The step that renders the status comment reads
+ * them, so a comment posted while the run planned shows as not read yet, and none the planner never
+ * reads does.
+ */
+async function unreadWriterComments(
+  github: Octokit,
+  ref: RepoRef,
+  comments: readonly IssueComment[],
+  board: Board,
+): Promise<UnreadComment[]> {
+  const writers = await writersComments(comments, (login) => hasWriteAccess(github, ref, login));
+  const read: ReadComment[] = [];
+  for (const comment of writers) {
+    if (comment.id === undefined) continue;
+    read.push({ id: comment.id, by: comment.author, sha256: planCommandSha256(comment.body) });
+  }
+  return unreadComments(read, board);
+}
+
+/**
  * What `#publish()` writes: a questions revision, a plan's tasks, or a carry re-plan's merged
  * board, which is written as it is but for `planned_at`.
  */
@@ -1119,6 +1146,29 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       website: websiteUrl(this.env.WEBSITE_URL),
       progress: progressComments(comments, own, issue),
       drafts: draftComments(comments, own, issue),
+    };
+  }
+
+  /**
+   * The status comment's links and its `not read yet` lines, from one read of the issue's
+   * comments: the website's board page, each task's progress comment and each draft task's draft
+   * comment, and the writer comments above the board's mark that no run has read
+   * (`unreadWriterComments()`).
+   */
+  async #statusView(
+    github: Octokit,
+    issue: number,
+    board: Board,
+    ownLogins: readonly string[],
+  ): Promise<{ links: StatusLinks; unread: UnreadComment[] }> {
+    const comments = await github.paginate(github.rest.issues.listComments, {
+      ...this.#repo,
+      issue_number: issue,
+      per_page: 100,
+    });
+    return {
+      links: this.#statusLinks(comments, ownLogins, issue),
+      unread: await unreadWriterComments(github, this.#repo, comments, board),
     };
   }
 
@@ -2276,7 +2326,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (!published.ok) return this.#refusePlan(step, runId, input.issue, published.refused);
 
     const status = await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const view = await this.#statusView(github, input.issue, published.board, ownLogins);
       return upsertMarkedComment(
         github,
         this.#repo,
@@ -2289,7 +2340,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           sha: published.sha,
           branch,
           approval: null,
-          links: this.#statusLinks(),
+          links: view.links,
+          unread: view.unread,
         }),
       );
     });
@@ -2612,7 +2664,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     );
 
     await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const view = await this.#statusView(github, trigger.issue, checked.board, ownLogins);
       return upsertMarkedComment(
         github,
         this.#repo,
@@ -2625,7 +2678,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           sha,
           branch,
           approval: { by: loaded.by, sha, commit, at: loaded.labeled.at },
-          links: this.#statusLinks(),
+          links: view.links,
+          unread: view.unread,
         }),
       );
     });
@@ -5585,22 +5639,23 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
     const statusUrl = await step.do("advance-status", GITHUB_RETRY, async () => {
       const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const view = await this.#statusView(github, issue, advanced.board, ownLogins);
       return upsertMarkedComment(
         github,
         this.#repo,
         issue,
         botLogin,
         statusMarker(issue),
-        (comments) =>
-          renderStatus({
-            repo,
-            board: advanced.board,
-            sha: advanced.approvedSha,
-            branch,
-            approval: advanced.approval,
-            build: { status: advanced.status, tip: advanced.tip },
-            links: this.#statusLinks(comments, ownLogins, issue),
-          }),
+        renderStatus({
+          repo,
+          board: advanced.board,
+          sha: advanced.approvedSha,
+          branch,
+          approval: advanced.approval,
+          build: { status: advanced.status, tip: advanced.tip },
+          links: view.links,
+          unread: view.unread,
+        }),
       );
     });
     const notices = advanced.actions

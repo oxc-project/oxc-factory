@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import {
+  BOARD_FILE,
   MAX_ANSWER_CHARS,
+  MAX_BOARD_COMMENTS,
+  MAX_COMMENT_REASON_CHARS,
   MAX_PICK_FOLLOWS_CHARS,
   MAX_PICK_REASON_CHARS,
   MAX_PICK_VALUE_CHARS,
@@ -41,6 +44,8 @@ import {
   MAX_AMEND_IDS,
   MAX_CHANGED_ROWS,
   MAX_SHOWN_AMENDS,
+  MAX_SHOWN_COMMENTS,
+  MAX_SHOWN_UNREAD,
   SHOWN_TEXT_CHARS,
   renderStatus,
 } from "./report.ts";
@@ -239,6 +244,71 @@ describe("checkPlan", () => {
     const lines = (count: number) => render(count).split("\n").length;
     expect(lines(MAX_SHOWN_AMENDS + 1000)).toBe(lines(MAX_SHOWN_AMENDS + 1));
     expect(MAX_AMEND_IDS).toBeLessThan(MAX_TASKS);
+  });
+
+  it("counts the writer comments' outcome lines and the counting line, and a full record fits", () => {
+    const checked = checkPlan(plan(["brief", "brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const valid = checked.plan;
+    /** `count` records, each by the longest login, with a reason at its cap escaped to `&lt;`s. */
+    const records = (count: number): BoardComment[] =>
+      Array.from({ length: count }, (_, index) => ({
+        id: 999_999_999_000 + index,
+        by: "u".repeat(39),
+        sha256: "0".repeat(64),
+        outcome: { kind: "declined", reason: "<".repeat(MAX_COMMENT_REASON_CHARS) },
+      }));
+    const unread = Array.from({ length: MAX_SHOWN_UNREAD + 1 }, (_, index) => ({
+      id: 999_999_999_900 + index,
+      by: "u".repeat(39),
+    }));
+    const render = (comments: BoardComment[]) =>
+      renderStatus({
+        repo: "o/r",
+        board: { ...boardOf(valid), comments, comments_read_through: 999_999_999_999 },
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: null,
+        links: { website: `https://${"w".repeat(192)}`, progress: new Map() },
+        unread,
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const full = render(records(MAX_BOARD_COMMENTS));
+    // The newest lines are shown, each with a link, and the line after them counts the earlier ones.
+    expect(full.split("\n").filter((line) => line.startsWith("- [Comment]("))).toHaveLength(
+      MAX_SHOWN_COMMENTS + MAX_SHOWN_UNREAD,
+    );
+    expect(full).toContain(
+      `- ${MAX_BOARD_COMMENTS - MAX_SHOWN_COMMENTS} more comments are in \`${BOARD_FILE}\`.`,
+    );
+    // The bound counts them, and the longest record a board can hold stays inside the budget.
+    expect(bytes(full)).toBeLessThanOrEqual(worstStatusBytes(valid));
+    expect(bytes(full)).toBeLessThanOrEqual(STATUS_BUDGET);
+    // A board at the planner's caps keeps its comment inside the budget too: the lines take the
+    // room the rest of the comment leaves, and the count lines say what it does not hold.
+    const atCaps = checkPlan(
+      plan([], {
+        tasks: Array.from({ length: MAX_TASKS }, (_, index) => ({
+          ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+          title: "T".repeat(100),
+          done: Array.from({ length: 8 }, () => "x".repeat(300)),
+        })),
+      }),
+      NO_POLICY,
+    );
+    expect(atCaps.ok).toBe(true);
+    if (!atCaps.ok) return;
+    const capped = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(atCaps.plan), comments: records(MAX_BOARD_COMMENTS) },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: { website: `https://${"w".repeat(192)}`, progress: new Map() },
+      unread,
+    });
+    expect(bytes(capped)).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(worstStatusBytes(atCaps.plan)).toBeLessThanOrEqual(STATUS_BUDGET);
   });
 
   it("counts the longest task feedback a re-plan can show", () => {

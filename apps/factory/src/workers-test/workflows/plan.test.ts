@@ -2726,6 +2726,54 @@ describe("the plan Workflow", () => {
     await run.dispose();
   }, 120_000);
 
+  it("lists each writer comment's outcome under the board, and a comment after the read as not read yet", async () => {
+    // A writer's comment before the run reads the direction: the planner gives it an outcome.
+    const early = fakeGitHub().seedComment(ISSUE, {
+      body: "Please keep the docs short.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    scriptFullPlan({
+      ...PLAN,
+      comments: [{ comment: early.id, outcome: "declined", reason: "The docs stay short." }],
+    });
+    const run = await startPlan(planTrigger("delivery-200"));
+    // A writer comments again once the run has read the direction, so no run reads it before the
+    // status comment is rendered: it shows as not read yet.
+    await run.step("load-direction");
+    const late = fakeGitHub().seedComment(ISSUE, {
+      body: "And add a test.",
+      user: "maintainer",
+      createdAt: "2030-01-02T00:00:00Z",
+    });
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    const statusOf = () =>
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.find((comment) => comment.body.includes(statusMarker(ISSUE)))?.body ?? "";
+    expect(statusOf()).toContain("#### Writer comments");
+    expect(statusOf()).toContain(
+      `- [Comment](#issuecomment-${early.id}) by \`maintainer\`: declined (The docs stay short.).`,
+    );
+    expect(statusOf()).toContain(
+      `- [Comment](#issuecomment-${late.id}) by \`maintainer\`: not read yet.`,
+    );
+    // The late comment sits above the board's mark, so the next run reads it as new.
+    expect(boardAt(published.sha).comments_read_through).toBe(early.id);
+    await run.dispose();
+
+    // A plain comment above the mark blocks no approval: the board is approved and recorded. The
+    // run is stopped at the approval commit, before its reconcile starts a build.
+    approveBoard();
+    const approval = await startPlan(approveTrigger("delivery-201"));
+    const approvalCommit = (await approval.step("record")) as string;
+    expect(approvalCommit).not.toBe(published.sha);
+    await approval.terminate();
+    await approval.dispose();
+  }, 240_000);
+
   it("names the planner's cause when a carry turn's output does not fit the carry schema", async () => {
     await publishCarryBoard("delivery-50");
     const feedback = seedFeedback();
