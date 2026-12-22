@@ -13,6 +13,10 @@
  * a paragraph of its own (the briefs are on the board page). A comment that quote-replies it gives
  * feedback on
  * that task, which is recorded on the board like an answer and makes the factory plan again.
+ *
+ * A value the planner picked for an open ask it could not ask about (`PlanPick`) has a line
+ * `Pick pN: <value>`. A comment that quote-replies it answers that pick with its own text, which
+ * the board records as the pick's answer, and the factory plans again.
  */
 import { z } from "zod";
 import {
@@ -25,6 +29,8 @@ import {
   type BoardQuestion,
   type DirectionPin,
   type OptionLetter,
+  type PickAnswer,
+  type PlanPick,
   type SettledEntry,
 } from "./board.ts";
 import { isBot } from "../webhook.ts";
@@ -60,6 +66,15 @@ export function questionLine(id: string): string {
 /** The line a task starts with in the status comment, which a quote-reply quotes. */
 export function taskLine(id: string): string {
   return `Task ${id}:`;
+}
+
+/**
+ * The line a pick starts with in the status comment, which a quote-reply answers with the writer's
+ * own value. A pick's id runs to three digits (`PICK_ID` in `board.ts`), since a plan holds as many
+ * picks as it fits.
+ */
+export function pickLine(id: string): string {
+  return `Pick ${id}:`;
 }
 
 const BOX = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\*\*(q\d{1,2}) ([a-d]|other)\.\*\*/;
@@ -123,7 +138,7 @@ export function tickChanges(from: string, to: string): Tick[] {
 }
 
 const QUOTED_LINE =
-  /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d{1,2})\b|Task (t\d{2})\b(?: done (\d{1,2}):)?)(.*)$/;
+  /^[ \t]*>[ \t>]*(?:\*\*)?(?:Question (q\d{1,2})\b|Task (t\d{2})\b(?: done (\d{1,2}):)?|Pick (p\d{1,3})\b)(.*)$/;
 
 /**
  * A quoted line only a quote of the whole status comment holds, in the factory's own words: its
@@ -134,10 +149,13 @@ const QUOTED_LINE =
 const QUOTED_STATUS =
   /^[ \t]*>[ \t>]*(?:\|[ \t]*Task[ \t]*\|[ \t]*Title[ \t]*\|[ \t]*Depends on[ \t]*\||Board: \[?`?board\.json|Board revision: `?[0-9a-f]{40}|To approve this revision, someone who can push|<!-- oxc-factory:)/;
 
-/** What a comment says below one quoted line: an answer to a question, or a task's feedback. */
+/** What a comment says below one quoted line: an answer to a question or pick, or task feedback. */
 interface QuotedItem {
-  /** `done` for a quote of one done item's line, `Task tNN done M: ...`. */
-  kind: "question" | "task" | "done";
+  /**
+   * `done` for a quote of one done item's line, `Task tNN done M: ...`; `pick` for a pick's line,
+   * `Pick pN: ...`.
+   */
+  kind: "question" | "task" | "done" | "pick";
   id: string;
   /** The done item's number when the quote names one (`Task tNN done M:`), else null. */
   item: number | null;
@@ -150,10 +168,11 @@ interface QuotedItem {
 }
 
 /**
- * For each quoted question, task or done item line (`> Question qN: ...`, `> Task tNN: ...`,
- * `> Task tNN done M: ...`) in a comment, the comment's own lines after it, up to the next quoted
- * line. The rest of the quote is left out. A comment that quotes the status comment's own
- * structure (`quotesWholeStatus()`) quotes the whole comment, not one line, and answers nothing.
+ * For each quoted question, task, done item or pick line (`> Question qN: ...`, `> Task tNN: ...`,
+ * `> Task tNN done M: ...`, `> Pick pN: ...`) in a comment, the comment's own lines after it, up to
+ * the next quoted line. The rest of the quote is left out. A comment that quotes the status
+ * comment's own structure (`quotesWholeStatus()`) quotes the whole comment, not one line, and
+ * answers nothing.
  */
 function quotedItems(body: string): QuotedItem[] {
   if (quotesWholeStatus(body)) return [];
@@ -161,19 +180,21 @@ function quotedItems(body: string): QuotedItem[] {
   for (const line of body.split(/\r?\n/)) {
     const quoted = QUOTED_LINE.exec(line);
     if (quoted) {
-      const quotedText = quoted[4]!.replace(/^:/, "");
+      const quotedText = quoted[5]!.replace(/^:/, "");
       items.push(
         quoted[1] !== undefined
           ? { kind: "question", id: quoted[1], item: null, quoted: quotedText, lines: [] }
-          : quoted[3] !== undefined
-            ? {
-                kind: "done",
-                id: quoted[2]!,
-                item: Number(quoted[3]),
-                quoted: quotedText,
-                lines: [],
-              }
-            : { kind: "task", id: quoted[2]!, item: null, quoted: quotedText, lines: [] },
+          : quoted[4] !== undefined
+            ? { kind: "pick", id: quoted[4], item: null, quoted: quotedText, lines: [] }
+            : quoted[3] !== undefined
+              ? {
+                  kind: "done",
+                  id: quoted[2]!,
+                  item: Number(quoted[3]),
+                  quoted: quotedText,
+                  lines: [],
+                }
+              : { kind: "task", id: quoted[2]!, item: null, quoted: quotedText, lines: [] },
       );
       continue;
     }
@@ -213,6 +234,23 @@ export function quoteAnswers(body: string): QuoteAnswer[] {
   return quotedItems(body)
     .filter((item) => item.kind === "question")
     .map((item) => ({ question: item.id, text: item.text }));
+}
+
+/** A comment's answer to one pick: the text after the quoted pick line. */
+export interface QuotePick {
+  pick: string;
+  text: string;
+}
+
+/**
+ * The answers in a comment that quote-replies pick lines (`> Pick pN: ...`): for each quoted pick
+ * line, the comment's own lines after it, up to the next quoted question, task or pick line.
+ * Several picks can be answered in one comment.
+ */
+export function quotePicks(body: string): QuotePick[] {
+  return quotedItems(body)
+    .filter((item) => item.kind === "pick")
+    .map((item) => ({ pick: item.id, text: item.text }));
 }
 
 /** A comment's feedback on one task, or on one of its done items. */
@@ -282,7 +320,7 @@ export function sameTitle(quoted: string, title: string): boolean {
   return key.startsWith(titleKey(quoted) ?? "");
 }
 
-/** Whether a comment quotes a question or task line, so it may answer one or give feedback. */
+/** Whether a comment quotes a question, task or pick line, so it may answer one or give feedback. */
 export function hasQuoteAnswer(body: string): boolean {
   return body.split(/\r?\n/).some((line) => QUOTED_LINE.test(line));
 }
@@ -525,6 +563,12 @@ export interface Resolved {
    * when the caller gave the board no settled list, which reads as no change (`answerEffect()`).
    */
   settled?: SettledEntry[];
+  /**
+   * The board's picks with the answers quote-replies gave them: an answered pick holds the
+   * writer's text (`PlanPick.answer`), and a later answer to the same pick wins. Absent when the
+   * caller gave the board no picks, which reads as no change (`answerEffect()`).
+   */
+  picks?: PlanPick[];
   /** Whether any answer changed or any feedback was added. */
   changed: boolean;
   /**
@@ -553,12 +597,17 @@ export interface Resolved {
  * - a quote of a done item the task does not have (`Task tNN done M:`): the item's number is past
  *   the task's `done` list, its quoted text does not start that item's text now (`sameTitle()`: a
  *   quote copied from an old comment can name an item a re-plan has renumbered), or its line is
- *   written before the board was planned, has no text, is too long, or comes past `MAX_FEEDBACK`.
+ *   written before the board was planned, has no text, is too long, or comes past `MAX_FEEDBACK`;
+ * - a quote of a pick the board does not hold, one written before that pick was asked (`asked_at`,
+ *   or the board's `planned_at` on a pick published before picks were stamped), with no text, or
+ *   with more than `MAX_ANSWER_CHARS`.
  * A quote of a settled question's line reopens it in place (`settled`): the entry keeps the
  * question and takes the writer's `other` answer, with its comment recorded, so the run that
- * reads it plans again. A later answer to the same question wins. Feedback adds up: each quote
- * of a task or a done item is kept, with the revision `tip` it was given on, and the re-plan
- * gets them all.
+ * reads it plans again. A later answer to the same question wins. A quote of a pick's line records
+ * the writer's text as that pick's answer (`picks`), and a later answer to the same pick wins:
+ * a pick is never answered by a patch, so the run that reads it plans again. Feedback adds up:
+ * each quote of a task or a done item is kept, with the revision `tip` it was given on, and the
+ * re-plan gets them all.
  */
 export function resolveAnswers(input: {
   tip: string;
@@ -574,6 +623,12 @@ export function resolveAnswers(input: {
   phase?: "questions";
   /** The board's settled list, whose entries a quote-reply of their line reopens in place. */
   settled?: readonly SettledEntry[];
+  /**
+   * The board's picks, whose answers a quote-reply of their line records (`PlanPick.answer`). A
+   * pick with no `asked_at`, on a board published before the plan run stamped picks, counts as
+   * asked at `plannedAt`.
+   */
+  picks?: readonly PlanPick[];
   edit: TickEdit | null;
   comments: readonly AnswerComment[];
 }): Resolved {
@@ -581,6 +636,7 @@ export function resolveAnswers(input: {
   const answers = input.answers.map((answer) => ({ ...answer }));
   const feedback = input.feedback.map((item) => ({ ...item }));
   const settled = input.settled?.map((entry) => ({ ...entry }));
+  const picks = input.picks?.map((pick) => ({ ...pick }));
   const notes: Resolved["notes"] = [];
   const note = (text: string, comment: number | null = null) => notes.push({ comment, text });
   let changed = false;
@@ -780,11 +836,46 @@ export function resolveAnswers(input: {
       else settled![settledIndex] = { ...entry, answer: reopened };
       changed = true;
     }
+    for (const quote of quotePicks(comment.body)) {
+      const where = `${quote.pick} (comment ${comment.id} by ${comment.author})`;
+      const index = picks?.findIndex((pick) => pick.id === quote.pick) ?? -1;
+      const pick = index === -1 ? undefined : picks![index]!;
+      if (pick === undefined) {
+        note(`${where}: the board holds no such pick`, comment.id);
+        continue;
+      }
+      // A pick is asked when it was published, not when the board was planned: a carry sets a new
+      // `planned_at` and keeps its picks. A pick published before the plan run stamped one counts
+      // as asked at the board's `planned_at`.
+      if (!(Date.parse(comment.createdAt) > Date.parse(pick.asked_at ?? input.plannedAt))) {
+        note(`${where}: the pick was asked after that comment; answer it again`, comment.id);
+        continue;
+      }
+      if (quote.text === "") {
+        note(`${where}: no answer below the quote`, comment.id);
+        continue;
+      }
+      if (quote.text.length > MAX_ANSWER_CHARS) {
+        note(`${where}: the answer is over ${MAX_ANSWER_CHARS} characters`, comment.id);
+        continue;
+      }
+      picks![index] = {
+        ...pick,
+        answer: {
+          text: quote.text,
+          by: comment.author,
+          at: comment.createdAt,
+          comment: comment.id,
+        },
+      };
+      changed = true;
+    }
   }
   return {
     answers,
     feedback,
     ...(settled === undefined ? {} : { settled }),
+    ...(picks === undefined ? {} : { picks }),
     changed,
     notes,
   };
@@ -822,6 +913,31 @@ function sameSettled(a: readonly SettledEntry[], b: readonly SettledEntry[]): bo
   );
 }
 
+/** Whether two picks hold the same answer: the text a writer gave, who, when, and its comment. */
+function samePickAnswer(a: PickAnswer | undefined, b: PickAnswer | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.text === b.text && a.by === b.by && a.at === b.at && a.comment === b.comment;
+}
+
+/** Whether two pick lists hold the same picks, in the same order, with the same answers. */
+function samePicks(a: readonly PlanPick[], b: readonly PlanPick[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((pick, index) => {
+      const other = b[index]!;
+      return (
+        pick.id === other.id &&
+        pick.task === other.task &&
+        pick.value === other.value &&
+        pick.follows === other.follows &&
+        pick.reason === other.reason &&
+        (pick.asked_at ?? null) === (other.asked_at ?? null) &&
+        samePickAnswer(pick.answer, other.answer)
+      );
+    })
+  );
+}
+
 /**
  * What an answer run does with the answers it resolved on a tasks revision:
  * - `patch`: the run changed only option ticks on detail questions, so it records them in a
@@ -835,17 +951,22 @@ function sameSettled(a: readonly SettledEntry[], b: readonly SettledEntry[]): bo
  * feedback it holds, which `checkBoard()` refuses beside `replan: false`. A questions revision
  * never patches: its answers start the tasks run (`allAnswered()`). A reopen of a settled
  * question plans again too, even beside a detail tick that would patch on its own: the answer it
- * changed is one the tasks were planned from. A caller that passes no settled list, as every
- * caller did before the list, reads as no change.
+ * changed is one the tasks were planned from. An answered pick plans again for the same reason: a
+ * patch would never plan the writer's value into a brief. A caller that passes no settled list or
+ * no picks, as every caller did before each list, reads as no change.
  */
 export function answerEffect(
   board: Pick<Board, "phase" | "replan" | "questions" | "answers" | "feedback"> & {
     settled?: readonly SettledEntry[];
+    picks?: readonly PlanPick[];
   },
-  resolved: Pick<Resolved, "answers" | "feedback" | "settled">,
+  resolved: Pick<Resolved, "answers" | "feedback" | "settled" | "picks">,
 ): "patch" | "replan" {
   if (board.phase === "questions" || board.replan) return "replan";
   if (resolved.settled !== undefined && !sameSettled(board.settled ?? [], resolved.settled)) {
+    return "replan";
+  }
+  if (resolved.picks !== undefined && !samePicks(board.picks ?? [], resolved.picks)) {
     return "replan";
   }
   if (resolved.answers.length !== board.answers.length) return "replan";
@@ -903,8 +1024,8 @@ function editOf(comment: CarryComment): { edited: boolean; at: string | null } {
 
 /**
  * Whether a comment is a quote-reply of one line of the status comment: it quotes a
- * `> Question qN:` or `> Task tNN:` line (`quotedItems()`), nothing of the writer's own comes
- * before the first quote, and it does not quote the whole status comment
+ * `> Question qN:`, `> Task tNN:` or `> Pick pN:` line (`quotedItems()`), nothing of the writer's
+ * own comes before the first quote, and it does not quote the whole status comment
  * (`quotesWholeStatus()`), which says nothing about the line its text is about.
  */
 function isQuoteReply(body: string): boolean {
@@ -927,6 +1048,8 @@ function isQuoteReply(body: string): boolean {
  * - no answer was recorded after `planned_at` except a tick on a detail question, whose options
  *   only change how a task does its work: a design or Other answer may change the task list, and
  *   a carry would never plan it;
+ * - no pick on the previous board has an answer written after `planned_at`: a carry keeps the
+ *   tasks byte for byte, so the writer's value would never reach a brief;
  * - the direction's pin still names the same title and hash — its `updated_at` aside, which moves
  *   with every comment and label — and `base_sha` is the head the run reads;
  * - every writer comment created or edited after `planned_at` is a quote-reply
@@ -946,6 +1069,7 @@ export function carriesOnlyFeedback(input: {
     | "questions"
     | "answers"
     | "feedback"
+    | "picks"
     | "direction"
   >;
   /** What started the re-plan. */
@@ -968,6 +1092,11 @@ export function carriesOnlyFeedback(input: {
     if (answer.kind !== "option" || question === undefined || question.kind === "design") {
       return false;
     }
+  }
+  for (const pick of previous.picks ?? []) {
+    // A pick answered after `planned_at` is a value no planner has read: a carry would keep the
+    // tasks as they are and never plan it.
+    if (pick.answer !== undefined && after(pick.answer.at, previous.planned_at)) return false;
   }
   if (previous.direction.sha256 !== pin.sha256 || previous.direction.title !== pin.title) {
     return false;
@@ -997,6 +1126,24 @@ const previousShape = z.object({
   ),
   answers: z.array(z.custom<BoardAnswer>((value) => typeof value === "object" && value !== null)),
   answers_read_through: z.number().int().nonnegative(),
+  // A pick is carried whole, with the answer a writer gave it, so the re-plan can copy the answered
+  // ones and the checks can read them (`PlanPick`). `asked_at` is optional, as it is on a board
+  // published before the plan run stamped picks.
+  picks: z
+    .array(
+      z.object({
+        id: z.string(),
+        task: z.string(),
+        value: z.string(),
+        follows: z.string(),
+        reason: z.string(),
+        asked_at: z.string().optional(),
+        answer: z
+          .custom<PickAnswer>((value) => typeof value === "object" && value !== null)
+          .optional(),
+      }),
+    )
+    .optional(),
   // A settled entry is a question whole with its answer. Read too, so a question the board settled
   // is seen where an open one is (`answeredInSameWords()`, `carryAnswers()`), and so a re-plan can
   // carry the list on (`carrySettled()`).
@@ -1015,17 +1162,20 @@ const previousShape = z.object({
 });
 
 /**
- * The questions, answers, settled list and comment mark of the previous board's text, for
- * `carryAnswers()`, `carryQuestionKinds()` and the carry of a re-plan (`carrySettled()` in
- * `carry.ts`), or null if it has none in this shape (an answer is checked with the board when
- * approved). Each question keeps its kind, and `settled` is absent on a board that has settled
- * none.
+ * The questions, answers, settled list, picks and comment mark of the previous board's text, for
+ * `carryAnswers()`, `carryQuestionKinds()`, the carry of a re-plan (`carrySettled()` in
+ * `carry.ts`) and the publish step's copy of the answered picks, or null if it has none in this
+ * shape (an answer is checked with the board when approved). Each question keeps its kind,
+ * `settled` is absent on a board that has settled none, and `picks` is absent on a board that
+ * holds none: each pick comes whole, with its answer and, on a board published before the plan run
+ * stamped picks, no `asked_at`.
  */
 export function previousAnswers(text: string | null): {
   questions: BoardQuestion[];
   answers: BoardAnswer[];
   readThrough: number;
   settled?: SettledEntry[];
+  picks?: PlanPick[];
 } | null {
   if (text === null) return null;
   let json: unknown;
@@ -1043,6 +1193,7 @@ export function previousAnswers(text: string | null): {
     ...(parsed.data.settled === undefined
       ? {}
       : { settled: parsed.data.settled as SettledEntry[] }),
+    ...(parsed.data.picks === undefined ? {} : { picks: parsed.data.picks as PlanPick[] }),
   };
 }
 
@@ -1053,10 +1204,10 @@ export function previousAnswers(text: string | null): {
  * the board is an answer whose run has not recorded it yet, one whose trigger the queue dropped,
  * or a tick by someone who cannot push that no run has undone yet. A writer's quote-reply after
  * the board's `answers_read_through` (`quotes`) that would change an answer (`resolveAnswers()`)
- * is one no run has recorded yet, as is one that gives a task feedback the board does not hold;
- * so is a quote-reply that would reopen a settled question (`settled`), and any quote-reply whose
- * author was left unchecked (`unchecked`). Each reason names only question ids, letters, comment
- * ids and logins.
+ * is one no run has recorded yet, as is one that gives a task feedback the board does not hold,
+ * and one that answers a pick (`picks`); so is a quote-reply that would reopen a settled question
+ * (`settled`), and any quote-reply whose author was left unchecked (`unchecked`). Each reason
+ * names only question and pick ids, letters, comment ids and logins.
  */
 export function pendingAnswers(input: {
   tip: string;
@@ -1067,6 +1218,8 @@ export function pendingAnswers(input: {
   feedback: readonly BoardFeedback[];
   /** The board's settled list, whose entries a quote-reply may reopen in place. */
   settled?: readonly SettledEntry[];
+  /** The board's picks, whose answers a quote-reply may give. */
+  picks?: readonly PlanPick[];
   expected: string;
   live: string | null;
   quotes: readonly AnswerComment[];
@@ -1110,12 +1263,18 @@ export function pendingAnswers(input: {
       plannedAt: input.plannedAt,
       feedback: input.feedback,
       ...(input.settled === undefined ? {} : { settled: input.settled }),
+      ...(input.picks === undefined ? {} : { picks: input.picks }),
       edit: null,
       comments: input.quotes,
     });
     if (resolved.changed) {
       const ids = [...input.quotes].sort((a, b) => a.id - b.id).map((quote) => quote.id);
       reasons.push(`quote-replies not recorded yet (comments ${ids.join(", ")})`);
+    }
+    for (const pick of resolved.picks ?? []) {
+      const before = input.picks?.find((candidate) => candidate.id === pick.id);
+      if (samePickAnswer(before?.answer, pick.answer)) continue;
+      reasons.push(`pick ${pick.id}: a quote-reply answers it, which the board does not record`);
     }
   }
   if (input.unchecked) {
