@@ -1261,6 +1261,10 @@ function commentLines(board: Board, unread: readonly UnreadComment[], room: numb
     return kept;
   };
   const shownRecords = shown(records, MAX_SHOWN_COMMENTS);
+  // Every record shown: the floor's count line for them is not, so its room goes to the unread.
+  if (records.length > 0 && shownRecords.length === records.length) {
+    left += utf8Bytes(countLine(records.length, 1, `in \`${BOARD_FILE}\``)) + 1;
+  }
   const shownUnread = shown(unseen, MAX_SHOWN_UNREAD);
   const earlier = records.length - shownRecords.length;
   const more = unseen.length - shownUnread.length;
@@ -1301,6 +1305,7 @@ export function renderStatus(input: StatusInput): string {
     settled: settledFloor,
     picksFloor,
     picks: picksFloor,
+    commentsFloor,
     comments: commentsFloor,
   });
   if (settledFloor.length === 0 && picksFloor.length === 0 && commentsFloor.length === 0) {
@@ -1313,19 +1318,21 @@ export function renderStatus(input: StatusInput): string {
     settled,
     picksFloor,
     picks: picksFloor,
+    commentsFloor,
     comments: commentsFloor,
   });
   const picksRoom = STATUS_BUDGET - utf8Bytes(withSettled) + utf8Bytes(picksFloor.join("\n"));
   const picks = pickLines(input.board, where, picksRoom, planningAgain);
   // The writer comments take the room the rest leaves, done item lines included: the render with
   // the settled and picks sections in place and the section at its floor measures it. The done
-  // item lines in the final render get no more room than they had here, so the section never
-  // pushes the comment past its budget.
+  // item lines in the final render get the same room as here, the section's growth given back to
+  // them (`sectionGrowth()`), so the section never pushes the comment past its budget nor cuts them.
   const withPicks = statusBody(input, {
     settledFloor,
     settled,
     picksFloor,
     picks,
+    commentsFloor,
     comments: commentsFloor,
   });
   const commentsRoom = STATUS_BUDGET - utf8Bytes(withPicks) + utf8Bytes(commentsFloor.join("\n"));
@@ -1334,34 +1341,40 @@ export function renderStatus(input: StatusInput): string {
     settled,
     picksFloor,
     picks,
+    commentsFloor,
     comments: commentLines(input.board, unread, commentsRoom),
   });
 }
 
 /**
- * The settled and picks sections `renderStatus()` renders, each at its floor and as rendered in
- * the room the rest of the comment leaves: the settled section, then the picks as the board holds
- * them. The done item lines are cut to the room the comment leaves with both sections at their
- * floor (`statusBody()`), so they never give way to a settled question or an answered pick.
+ * The settled, picks and writer comments sections `renderStatus()` renders, each at its floor and
+ * as rendered in the room the rest of the comment leaves: the settled section, then the picks as
+ * the board holds them, then the writer comments. The done item lines are cut to the room the
+ * comment leaves with every section at its floor (`statusBody()`), so they never give way to a
+ * settled question, an answered pick or a writer comment.
  */
 interface StatusSections {
   settledFloor: readonly string[];
   settled: readonly string[];
   picksFloor: readonly string[];
   picks: readonly string[];
+  /** The writer comments section at its floor: its heading and count lines. */
+  commentsFloor: readonly string[];
   /** The writer comments section, at its floor and then in the room the rest leaves. */
   comments: readonly string[];
 }
 
 /**
- * The room the settled and picks sections took past their floors, in bytes: the room the done item
- * lines leave them, which `statusBody()` gives back to the lines it cuts.
+ * The room the settled, picks and writer comments sections took past their floors, in bytes: the
+ * room the done item lines leave them, which `statusBody()` gives back to the lines it cuts.
  */
 function sectionGrowth(sections: StatusSections): number {
+  const growth = (shown: readonly string[], floor: readonly string[]): number =>
+    utf8Bytes(shown.join("\n")) - utf8Bytes(floor.join("\n"));
   return (
-    utf8Bytes(sections.settled.join("\n")) -
-    utf8Bytes(sections.settledFloor.join("\n")) +
-    (utf8Bytes(sections.picks.join("\n")) - utf8Bytes(sections.picksFloor.join("\n")))
+    growth(sections.settled, sections.settledFloor) +
+    growth(sections.picks, sections.picksFloor) +
+    growth(sections.comments, sections.commentsFloor)
   );
 }
 

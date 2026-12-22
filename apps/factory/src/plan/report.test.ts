@@ -2511,4 +2511,53 @@ describe("renderStatus with writer comments and the other sections at once", () 
       expect(bytes(render("s".repeat(size), records))).toBeLessThanOrEqual(STATUS_BUDGET);
     }
   });
+  it("gives the room the writer comments take back to the done item lines, which it never cuts", () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    // Records whose lines differ in length only: the section's floor, its heading and count
+    // lines, is the same for both, so the done item lines get the same room.
+    const records = (reason: string): BoardComment[] =>
+      Array.from({ length: MAX_SHOWN_COMMENTS }, (_, index) => ({
+        id: 1000 + index,
+        by: "alice",
+        sha256: "0".repeat(64),
+        outcome: { kind: "declined", reason },
+      }));
+    // A long done item first: its share of the room cuts it, and the short ones after it leave
+    // the rest of the room to the sections.
+    const tasks = [
+      { ...board().tasks[1]!, id: "t01", depends_on: [], done: ["d".repeat(6000), "e", "f", "g"] },
+    ];
+    const render = (summary: string, comments: BoardComment[]) =>
+      renderStatus({
+        repo: REPO,
+        board: board({
+          questions: [],
+          answers: [],
+          out_of_scope: [],
+          summary,
+          tasks,
+          comments,
+          comments_read_through: comments.at(-1)!.id,
+        }),
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval: null,
+      });
+    const doneLines = (body: string) =>
+      body.split("\n").filter((line) => line.startsWith("Task t01 done "));
+    const shown = (body: string) =>
+      body.split("\n").filter((line) => line.startsWith("- [Comment](#issuecomment-")).length;
+    // A summary that leaves the done item lines about 5000 bytes: the long item's share cuts it,
+    // and the short items leave the sections room for every comment line.
+    const whole = bytes(render("", records("Short.")));
+    const summary = "s".repeat(STATUS_BUDGET - whole + 6000 - 1000);
+    const short = render(summary, records("Short."));
+    const long = render(summary, records("r".repeat(MAX_COMMENT_REASON_CHARS)));
+    expect(doneLines(short)[0]).not.toContain("d".repeat(6000));
+    expect(shown(short)).toBe(MAX_SHOWN_COMMENTS);
+    expect(shown(long)).toBeGreaterThan(0);
+    expect(doneLines(long)).toEqual(doneLines(short));
+    expect(bytes(short)).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(bytes(long)).toBeLessThanOrEqual(STATUS_BUDGET);
+  });
 });
