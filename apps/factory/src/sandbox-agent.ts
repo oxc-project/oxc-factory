@@ -64,6 +64,7 @@ import {
   modelCallMiddleware,
 } from "./model.ts";
 import { requiredToolCallMiddleware } from "./tool-choice.ts";
+import { VoidSandbox, voidSandboxes, voidSandboxId } from "./void-sandbox.ts";
 import {
   addCall,
   addSkillLoad,
@@ -255,6 +256,9 @@ const BOOTSTRAP_SCRIPT = [
  * record the failure.
  */
 const SNAPSHOT_RESERVE_MS = 2 * 60 * 1000;
+/** The registry name every class's snapshots share on a Void platform (`#snapshotRegistryName()`). */
+const VOID_SNAPSHOT_NAME = "sandbox";
+
 /** Default time limit for the bootstrap, in seconds. */
 const BOOTSTRAP_TIMEOUT_S = 600;
 /** Time limit for a clone or fetch, in seconds. */
@@ -596,6 +600,18 @@ export abstract class SandboxAgent extends Think<Env> {
   protected get sandbox(): Sandbox {
     if (this.ctx.storage.kv.get<string>(SANDBOX_BACKEND_KEY) === "runner") {
       return this.#runnerSandbox();
+    }
+    // On a Void platform the deployment's own sandbox is the platform's, not a container.
+    const platform = voidSandboxes();
+    if (platform) {
+      return new VoidSandbox({
+        id: voidSandboxId(this.snapshotName, this.ctx.id.toString()),
+        getSandbox: platform.getSandbox,
+        deleteSnapshot: platform.deleteSnapshot,
+        kv: this.ctx.storage.kv,
+        inactivityTimeoutMs: INACTIVITY_TIMEOUT_MS,
+        sleep: (ms) => scheduler.wait(ms),
+      });
     }
     return new ContainerSandbox(this.container);
   }
@@ -1355,7 +1371,7 @@ export abstract class SandboxAgent extends Think<Env> {
     const runner = (await this.#currentConfig()).sandbox.backend === "runner";
     let source: SandboxSource = runner
       ? { from: "image" }
-      : chooseSandboxSource(await registry.get(this.snapshotName), key, Date.now());
+      : chooseSandboxSource(await registry.get(this.#snapshotRegistryName()), key, Date.now());
     await phases.time("start", () => this.#startSandbox(source, "tools", attempt));
     try {
       await phases.time("bootstrap", () => this.#bootstrap(attempt, bootstrapTimeout()));
@@ -1379,7 +1395,7 @@ export abstract class SandboxAgent extends Think<Env> {
       // accept that, since nothing tells it apart from a broken snapshot, and keeping a broken
       // one would cost every run a failed restore. The image start below saves a replacement,
       // so only a failed save leaves the next run without one, and that run is just slower.
-      await registry.deleteIf(this.snapshotName, restored.id);
+      await registry.deleteIf(this.#snapshotRegistryName(), restored.id);
     }
     if (source.from === "snapshot") return { toolsCreatedAt: source.snapshot.createdAt };
     // Snapshot the tools only, before any repository files exist, so restores start clean.
@@ -1387,7 +1403,7 @@ export abstract class SandboxAgent extends Think<Env> {
       await phases
         .time("toolsSnapshot", () =>
           this.#saveSnapshot(
-            this.snapshotName,
+            this.#snapshotRegistryName(),
             { key },
             attempt,
             Math.min(SNAPSHOT_TIMEOUT_MS, deadline?.remainingMs() ?? SNAPSHOT_TIMEOUT_MS),
@@ -1454,7 +1470,22 @@ export abstract class SandboxAgent extends Think<Env> {
       createdAt: Date.now(),
       size: snapshot.size,
     };
-    await snapshotRegistry(this.env).put(name, stored);
+    const replaced = await snapshotRegistry(this.env).put(name, stored);
+    if (replaced && replaced.id !== stored.id && sandbox.deleteSnapshot) {
+      // The platform caps the snapshots a project keeps, so the one this replaces goes now.
+      await sandbox.deleteSnapshot(replaced.id).catch(async (error: unknown) =>
+        log(
+          "snapshot-delete-failed",
+          {
+            runId: await this.#currentRunId(),
+            name,
+            snapshotId: replaced.id,
+            error: String(error),
+          },
+          "warn",
+        ),
+      );
+    }
     log("snapshot-saved", {
       runId: await this.#currentRunId(),
       name,
@@ -1463,6 +1494,16 @@ export abstract class SandboxAgent extends Think<Env> {
       durationMs: Date.now() - started,
     });
     return stored;
+  }
+
+  /**
+   * The registry name of this class's tools snapshot, and the prefix of its environment
+   * snapshots. A container snapshot restores only into its own class's container, so each class
+   * keeps its own. On a Void platform every agent shares one image, and the project keeps 10
+   * snapshots in all, so the classes share theirs.
+   */
+  #snapshotRegistryName(): string {
+    return voidSandboxes() ? VOID_SNAPSHOT_NAME : this.snapshotName;
   }
 
   /** The current run's ID, from memory or (after the Durable Object restarted) storage. */
@@ -1863,7 +1904,7 @@ export abstract class SandboxAgent extends Think<Env> {
     const runId = await this.#currentRunId();
     const backend = (await this.#currentConfig()).sandbox.backend;
     const registry = snapshotRegistry(this.env);
-    const name = environmentSnapshotName(this.snapshotName, repo);
+    const name = environmentSnapshotName(this.#snapshotRegistryName(), repo);
     const key = await environmentKey(await snapshotKey(), repo, request);
     const failure = backend === "runner" ? null : await registry.getBuildFailure(name);
     const stored = backend === "runner" ? null : await registry.get(name);

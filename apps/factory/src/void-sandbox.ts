@@ -101,6 +101,7 @@ export class VoidSandbox implements Sandbox {
   readonly #kv: SyncKv;
   #inactivityTimeoutMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #deleteSnapshot: ((id: string) => Promise<void>) | undefined;
 
   constructor(options: {
     /** The sandbox's ID (`voidSandboxId()`). */
@@ -112,12 +113,15 @@ export class VoidSandbox implements Sandbox {
     inactivityTimeoutMs: number;
     /** Waits between `monitor()`'s checks; `scheduler.wait` in a Worker. */
     sleep: (ms: number) => Promise<void>;
+    /** `deleteSandboxSnapshot()` from `void/sandbox`. */
+    deleteSnapshot?: (id: string) => Promise<void>;
   }) {
     this.#id = options.id;
     this.#getSandbox = options.getSandbox;
     this.#kv = options.kv;
     this.#inactivityTimeoutMs = Math.min(options.inactivityTimeoutMs, VOID_SANDBOX_MAX_IDLE_MS);
     this.#sleep = options.sleep;
+    this.#deleteSnapshot = options.deleteSnapshot;
   }
 
   get running(): boolean {
@@ -239,6 +243,10 @@ export class VoidSandbox implements Sandbox {
     return { id, size };
   }
 
+  async deleteSnapshot(id: string): Promise<void> {
+    await this.#deleteSnapshot?.(id);
+  }
+
   #recorded(): Recorded {
     const recorded = this.#kv.get<Recorded>(VOID_SANDBOX_KEY);
     if (recorded === undefined) {
@@ -261,4 +269,26 @@ export class VoidSandbox implements Sandbox {
 
 function decode(bytes: ArrayBuffer | Uint8Array): string {
   return new TextDecoder().decode(bytes);
+}
+
+/** What a Void app gives the factory's agents: `getSandbox()` and `deleteSandboxSnapshot()`. */
+export interface VoidSandboxes {
+  getSandbox: GetVoidSandbox;
+  deleteSnapshot: (id: string) => Promise<void>;
+}
+
+let registered: VoidSandboxes | undefined;
+
+/**
+ * Makes every agent in this Worker run its sandbox on the Void platform's, in place of a
+ * Cloudflare container. The Void app (`apps/agents`) calls it once, at module load, before any
+ * agent reads its sandbox.
+ */
+export function useVoidSandboxes(sandboxes: VoidSandboxes): void {
+  registered = sandboxes;
+}
+
+/** The Void platform's sandboxes, when this Worker runs on one (`useVoidSandboxes()`). */
+export function voidSandboxes(): VoidSandboxes | undefined {
+  return registered;
 }

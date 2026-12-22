@@ -28,8 +28,11 @@ export class SnapshotRegistry extends DurableObject<Env> {
     return (await this.ctx.storage.get<StoredSnapshot>(name)) ?? null;
   }
 
-  async put(name: string, snapshot: StoredSnapshot): Promise<void> {
+  /** Stores `name`'s snapshot, and returns the one it replaced, for a backend to delete. */
+  async put(name: string, snapshot: StoredSnapshot): Promise<StoredSnapshot | null> {
+    const previous = (await this.ctx.storage.get<StoredSnapshot>(name)) ?? null;
     await this.ctx.storage.put(name, snapshot);
+    return previous;
   }
 
   /** Forgets `name`'s snapshot if it is still `id`, keeping one another run saved meanwhile. */

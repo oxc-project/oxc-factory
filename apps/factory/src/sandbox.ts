@@ -91,6 +91,12 @@ export interface Sandbox {
    * snapshot rejects with a fixed reason.
    */
   snapshot(options: { name: string }): Promise<SandboxSnapshot>;
+
+  /**
+   * Deletes a snapshot this backend took, for a backend whose platform caps how many it keeps (a
+   * Void platform keeps 10 per project). A backend without it lets snapshots expire on their own.
+   */
+  deleteSnapshot?(id: string): Promise<void>;
 }
 
 /**

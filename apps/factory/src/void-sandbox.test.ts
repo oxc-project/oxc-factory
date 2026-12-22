@@ -7,7 +7,9 @@ import {
   VOID_SANDBOX_KEY,
   VOID_SANDBOX_MAX_IDLE_MS,
   VOID_SANDBOX_RESTARTED_EXIT,
+  useVoidSandboxes,
   VoidSandbox,
+  voidSandboxes,
   voidSandboxId,
 } from "./void-sandbox.ts";
 
@@ -214,5 +216,33 @@ describe("VoidSandbox", () => {
       id: "snap-tools",
       size: 42,
     });
+  });
+
+  test("deletes a snapshot through the platform, and does nothing without one", async () => {
+    const deleted: string[] = [];
+    const platform = new FakePlatform();
+    const kv = new MapKv();
+    const withDelete = new VoidSandbox({
+      id: "x",
+      getSandbox: platform.getSandbox,
+      kv,
+      inactivityTimeoutMs: 1000,
+      sleep: async () => {},
+      deleteSnapshot: async (id) => {
+        deleted.push(id);
+      },
+    });
+    await withDelete.deleteSnapshot("old");
+    expect(deleted).toEqual(["old"]);
+    await expect(setup().sandbox.deleteSnapshot("old")).resolves.toBeUndefined();
+  });
+});
+
+describe("useVoidSandboxes", () => {
+  test("registers the platform's sandboxes for every agent in the Worker", () => {
+    expect(voidSandboxes()).toBeUndefined();
+    const sandboxes = { getSandbox: new FakePlatform().getSandbox, deleteSnapshot: async () => {} };
+    useVoidSandboxes(sandboxes);
+    expect(voidSandboxes()).toBe(sandboxes);
   });
 });
