@@ -88,7 +88,9 @@ import {
   endedStatus,
   isStuck,
   mergeStuck,
-  ownStuckIssue,
+  stuckCloseVerdicts,
+  type StuckClosing,
+  type StuckFind,
   runEnded,
   runningTasks,
   stuckKey,
@@ -427,15 +429,16 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
           repo,
           ...describeError(error),
         });
-        return [] as StuckRun[];
+        return [] as StuckFind[];
       });
     const filed: number[] = [];
     const recorded: StuckRun[] = [];
     for (const run of found) {
       const issue = await this.#fileStuck(repo, runId, step, run);
       if (issue === null) continue;
-      filed.push(issue);
-      recorded.push(run);
+      // A group's issue lists several runs: it is reported once.
+      if (!filed.includes(issue)) filed.push(issue);
+      recorded.push({ issue: run.issue, task: run.task, run: run.run });
     }
     await this.#recordStuck(repo, runId, step, recorded);
     const closed = await this.#closeStuck(repo, runId, step);
@@ -450,11 +453,11 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    * no branch, or a file that does not name its tasks, is left alone: the sweep reports no run on
    * a guess.
    */
-  async #readStuck(repo: string, runId: string, tick: number): Promise<StuckRun[]> {
+  async #readStuck(repo: string, runId: string, tick: number): Promise<StuckFind[]> {
     const ref = parseRepo(repo);
     const { github } = await connectApp(appCredentials(this.env), ref);
     const config = await readRepositoryConfig(github, repo, runId);
-    const stuck: StuckRun[] = [];
+    const stuck: StuckFind[] = [];
     for (const board of await filingAgent(this.env, repo).boards()) {
       const tip = await boardTip(github, ref, board.issue);
       if (tip === null) continue;
@@ -467,7 +470,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
         const record = progress?.runs.find((one) => one.runId === run.run) ?? null;
         const live = await this.#liveStatus(run.run);
         if (!isStuck({ run: record, live, now: tick, config, bump })) continue;
-        stuck.push(run);
+        stuck.push({ ...run, stage: record?.stage ?? "preparing" });
       }
     }
     log("sweep-stuck", { runId, repo, found: stuck.length });
@@ -494,14 +497,21 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     repo: string,
     runId: string,
     step: WorkflowStep,
-    run: StuckRun,
+    run: StuckFind,
   ): Promise<number | null> {
     return await this.#file(
       repo,
       runId,
       step,
       `sweep-stuck:${repo}:${run.issue}/${run.task}`,
-      stuckRunReport({ repo, issue: run.issue, task: run.task, run: run.run, agent: "build" }),
+      stuckRunReport({
+        repo,
+        issue: run.issue,
+        task: run.task,
+        run: run.run,
+        agent: "build",
+        stage: run.stage,
+      }),
     );
   }
 
@@ -537,9 +547,10 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   }
 
   /**
-   * Closes the stuck-run issues whose run has ended (§6): each entry of the object's record, read
-   * against the task's progress and the run's Workflow status, closed as completed where the key
-   * recorded an issue, and dropped from the record. A run still mid-stage stays for the next
+   * Closes the stuck-run issues whose runs have all ended (§6): each entry of the object's record,
+   * read against the task's progress and the run's Workflow status, closed as completed where the
+   * key recorded an issue and no run still stuck maps to the same issue (a cause's group lists
+   * several, `stuckCloseVerdicts()`), and dropped from the record. A run still mid-stage stays for the next
    * sweep. An issue that is the board's own direction issue is left open and dropped: the
    * no-chains rule put the report there as a comment (a bump board's direction issue is the
    * weekly upgrade issue the App filed itself), and closing it would close the board
@@ -553,25 +564,31 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
         const recorded = stuckRecord(await filing.getRecord(STUCK_RECORD));
         const closed: number[] = [];
         const kept: StuckRun[] = [];
+        const read: StuckClosing[] = [];
         for (const run of recorded) {
           const progress = await (
             await buildAgent(this.env, repo, run.issue, run.task)
           ).readProgress();
           const live = await this.#liveStatus(run.run);
-          if (!runEnded(progress, run.run) && !endedStatus(live)) {
-            kept.push(run);
-            continue;
-          }
-          const keyed = await filing.keyed(stuckKey(repo, run));
-          if (keyed === null) continue;
-          if (!ownStuckIssue(keyed, repo, run)) {
-            log("sweep-stuck-close-skipped", {
-              runId,
-              repo,
-              issue: keyed.issue,
-              task: run.task,
-              run: run.run,
-            });
+          const ended = runEnded(progress, run.run) || endedStatus(live);
+          if (!ended) kept.push(run);
+          read.push({ run, ended, keyed: await filing.keyed(stuckKey(repo, run)) });
+        }
+        const verdicts = stuckCloseVerdicts(repo, read);
+        for (const [index, { run, keyed }] of read.entries()) {
+          const verdict = verdicts[index];
+          if (keyed === null || verdict === "none" || verdict === "duplicate") continue;
+          if (verdict !== "close") {
+            log(
+              verdict === "own-issue" ? "sweep-stuck-close-skipped" : "sweep-stuck-close-waiting",
+              {
+                runId,
+                repo,
+                issue: keyed.issue,
+                task: run.task,
+                run: run.run,
+              },
+            );
             continue;
           }
           await closeIssue(this.env, keyed.repo, keyed.issue);
@@ -628,6 +645,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
           issue: command.issue,
           comment: command.comment,
           run: command.run,
+          agent: command.agent,
         }),
       );
       if (issue === null) continue;

@@ -3440,7 +3440,7 @@ describe("the plan Workflow's filing", () => {
       why: ERROR,
       base: null,
     })!;
-    expect(await filing().keyed(reportKey(report))).toEqual({ repo: REPO, issue: filed[0] });
+    expect(await filing().keyed(reportKey(report))).toMatchObject({ repo: REPO, issue: filed[0] });
 
     // The advance registered the board it advanced: its approved sha, and the revisions on the
     // board branch at the tip it wrote.
@@ -3640,7 +3640,10 @@ describe("the plan Workflow's filing", () => {
       run: planRunId(trigger),
       cause: { step: "questions", timedOut: false },
     })!;
-    expect(await filing().keyed(reportKey(report))).toEqual({ repo: REPO, issue: selfFiled()[0] });
+    expect(await filing().keyed(reportKey(report))).toMatchObject({
+      repo: REPO,
+      issue: selfFiled()[0],
+    });
     // The run's own notice still went up.
     expect(
       fakeGitHub()

@@ -7,7 +7,9 @@
  * reads GitHub and writes.
  *
  * No cap limits how many new issues a day opens: one key opens one issue, and a repeat of the key
- * comments or reopens, at most once a day per issue. That day's note is not part of the decision:
+ * comments or reopens, at most once a day per issue. A report of a kind that groups
+ * (`./group.ts`) whose key has no issue yet joins the open issue of its cause's group instead of
+ * opening one: the step edits that issue's run list, and posts no comment. That day's note is not part of the decision:
  * the step records it through `filing.filed()` once its write succeeded, so a write that fails is
  * tried again rather than counted as done. A repository that does not ask the factory to file
  * (`agents.self_filing`, off by default) gets no decision at all.
@@ -22,7 +24,19 @@ import {
   type IssueFacts,
   type Report,
 } from "./report.ts";
-import { reportBody, reportTitle } from "./text.ts";
+import {
+  groupAlive,
+  groupCause,
+  hasMember,
+  joinGroup,
+  leasedToOther,
+  GROUP_LEASE_MS,
+  startGroup,
+  type FilingGroup,
+  type GroupIssueRead,
+  type GroupedReport,
+} from "./group.ts";
+import { groupBody, groupTitle, reportBody, reportTitle } from "./text.ts";
 
 /** How long a decided open belongs to the caller that asked for it, in ms. */
 export const PENDING_OPEN_LEASE_MS = 5 * 60 * 1000;
@@ -78,10 +92,44 @@ export interface KeyedIssue {
   closedAt: number | null;
 }
 
+/** The group an open starts or takes over: its cause, its id, and how many members the body shows. */
+export interface OpenedGroup {
+  cause: string;
+  id: string;
+  shown: number;
+}
+
 /** What the filing step does with a report, and the ledger after it. */
 export type FilingDecision =
-  /** Open a new issue, titled and written by the factory, in `repo`. */
-  | { action: "open"; key: string; repo: string; title: string; body: string; ledger: FilingLedger }
+  /**
+   * Open a new issue, titled and written by the factory, in `repo`. For a report that groups, the
+   * issue is its cause's group's (`group`): the step reports it back with the group, and edits
+   * the body again when members joined while it was being created.
+   */
+  | {
+      action: "open";
+      key: string;
+      repo: string;
+      title: string;
+      body: string;
+      ledger: FilingLedger;
+      group?: OpenedGroup | undefined;
+    }
+  /**
+   * Add the report to its cause's open group, whose issue is `issue` in `repo` (null while another
+   * caller is still creating it). `sync` says this caller holds the group's lease and edits the
+   * issue's run list; without it another caller does, and its edit lists this member too. No
+   * comment: the once-a-day comment stays a repeat's.
+   */
+  | {
+      action: "join";
+      key: string;
+      repo: string;
+      issue: number | null;
+      group: string;
+      sync: boolean;
+      ledger: FilingLedger;
+    }
   /**
    * Add a repeat to the one comment on `issue` in `repo`: the issue the key already filed or
    * commented on, or the factory-filed issue the report came from (in its own repository).
@@ -108,6 +156,11 @@ export interface FilingAnswer {
    * decision writes no repeat, or waits on another caller's lease.
    */
   note: PendingNote | null;
+  /**
+   * The report's group after this ask, for the object to store; absent when the decision changed
+   * no group.
+   */
+  group?: FilingGroup | undefined;
 }
 
 /** Everything a decision needs, read by the step before it asks. */
@@ -131,6 +184,12 @@ export interface FilingAsk {
   now: number;
   /** The website's URL (`websiteUrl()`), for the body's link. */
   website?: string | undefined;
+  /** The report's group as the object holds it (`groupCause()`), or null. */
+  group?: FilingGroup | null | undefined;
+  /** What the step read of that group's issue before it asked, or null when it read none. */
+  groupIssue?: GroupIssueRead | null | undefined;
+  /** The caller that joined the key to its group, as the object recorded it, or null. */
+  keyedBy?: FilingCaller | null | undefined;
 }
 
 /** Whether the repository asks the factory to file its finds itself (`agents.self_filing`). */
@@ -198,18 +257,82 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       note,
     };
   };
-  const open = (spent: FilingLedger, pending: PendingOpen | null): FilingAnswer => ({
+  const cause = groupCause(ask.report);
+  const current = cause !== null && ask.group?.cause === cause ? ask.group : null;
+  const alive = current !== null && groupAlive(current, ask.groupIssue ?? null, now);
+  // An open of a report that groups opens its group's issue: written from the group's record,
+  // with this caller holding the group's lease until it reports the issue back.
+  const openGroup = (group: FilingGroup, pending: PendingOpen | null): FilingAnswer => ({
     decision: {
       action: "open",
       key,
-      repo: filingRepo(ask.report.kind, ask.repos),
-      title: reportTitle(ask.report),
-      body: reportBody(ask.report, { website: ask.website }),
-      ledger: spent,
+      repo: group.repo,
+      title: groupTitle(group),
+      body: groupBody(group, { website: ask.website }),
+      ledger,
+      group: { cause: group.cause, id: group.id, shown: group.count },
     },
     pending,
     note: null,
+    group,
   });
+  const open = (spent: FilingLedger, pending: PendingOpen | null): FilingAnswer => {
+    if (cause !== null) {
+      const member = { key, report: ask.report as GroupedReport, at: now };
+      if (!alive) {
+        const repo = filingRepo(ask.report.kind, ask.repos);
+        return openGroup(startGroup({ cause, repo, member, caller: ask.caller, now }), pending);
+      }
+      if (current.issue !== null || leasedToOther(current, ask.caller, now, sameCaller)) {
+        return join(current);
+      }
+      // The group's open is this caller's, or its lease passed: take it, with every member.
+      const joined = hasMember(current, key) ? current : joinGroup(current, member, ask.caller);
+      return openGroup(
+        { ...joined, lease: { caller: ask.caller, leaseUntil: now + GROUP_LEASE_MS } },
+        pending,
+      );
+    }
+    return {
+      decision: {
+        action: "open",
+        key,
+        repo: filingRepo(ask.report.kind, ask.repos),
+        title: reportTitle(ask.report),
+        body: reportBody(ask.report, { website: ask.website }),
+        ledger: spent,
+      },
+      pending,
+      note: null,
+    };
+  };
+  // A join of the report's live group: listed, and the run list's edit taken by this caller
+  // unless another holds the group's lease. A step retry of the same join (`again`, or a key the
+  // group already lists) adds nothing twice.
+  const join = (group: FilingGroup, again = false): FilingAnswer => {
+    const joined =
+      again || hasMember(group, key)
+        ? group
+        : joinGroup(group, { key, report: ask.report as GroupedReport, at: now }, ask.caller);
+    const other = leasedToOther(group, ask.caller, now, sameCaller);
+    const next: FilingGroup = other
+      ? joined
+      : { ...joined, lease: { caller: ask.caller, leaseUntil: now + GROUP_LEASE_MS } };
+    return {
+      decision: {
+        action: "join",
+        key,
+        repo: group.repo,
+        issue: group.issue,
+        group: group.cause,
+        sync: !other && group.issue !== null,
+        ledger,
+      },
+      pending: null,
+      note: null,
+      group: next,
+    };
+  };
 
   // The map is the truth: while the key's issue still takes a comment or a reopen, a pending open
   // is only a leftover. An open that replaces a closed issue is guarded like any other, so two
@@ -228,6 +351,18 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   const recorded = ask.keyed;
   if (recorded !== null) {
     const { repo, issue } = recorded;
+    // A step that joined the key to its group and is asking again (its edit failed, or it died
+    // after the join) is the same join, not a repeat: it gets the join again, and no comment.
+    if (
+      alive &&
+      recorded.open &&
+      current.issue === issue &&
+      current.repo === repo &&
+      ask.keyedBy != null &&
+      sameCaller(ask.keyedBy, ask.caller)
+    ) {
+      return join(current, true);
+    }
     if (recorded.open || reopens(recorded, now)) {
       if (notedToday(ledger, recorded, now)) {
         return {

@@ -23,6 +23,12 @@
  *
  * The day's note of a comment or a reopen is recorded through `filing.filed()` once the write
  * succeeded, so a write that fails is tried again rather than counted as done.
+ *
+ * A report of a kind that groups (`./group.ts`) may join its cause's open issue instead: the step
+ * edits that issue's title and run list from the group's record (`syncGroup()`), never comments,
+ * and only while it holds the group's lease. It edits again while members joined after the body it
+ * wrote, so the last edit lists every member; a caller that finds the lease held writes nothing,
+ * since the holder's next edit lists it.
  */
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { filingAgent } from "../agents.ts";
@@ -35,9 +41,10 @@ import {
   type FilingDecision,
   type KeyedIssue,
 } from "./decide.ts";
+import { groupCause, type GroupIssueRead } from "./group.ts";
 import { hasSelfFiledLabel, SELF_FILED, SELF_FILED_LABEL } from "./labels.ts";
 import { reportKey, type IssueFacts, type Report } from "./report.ts";
-import { hasFiledMarker, repeatComment, repeatMarker } from "./text.ts";
+import { groupBody, groupTitle, hasFiledMarker, repeatComment, repeatMarker } from "./text.ts";
 import { weekBody, weekKey, weekTitle } from "./weekly.ts";
 
 /** What a step gives the helper: its own client, the report, and what the repository asks for. */
@@ -66,9 +73,15 @@ export interface FilingStepInput {
 /** What the helper did: the decision (null with self filing off), and the issue the report is on. */
 export interface FilingStepResult {
   decision: FilingDecision | null;
-  /** The issue the report is filed or commented on, once it is known; null for a record or a wait. */
+  /**
+   * The issue the report is filed, commented on or listed in, once it is known; null for a record,
+   * a wait, or a join whose group's issue another caller is still opening.
+   */
   issue: number | null;
 }
+
+/** How many times one step edits a group's run list before it leaves the rest to the next. */
+export const MAX_GROUP_SYNC_ROUNDS = 5;
 
 /**
  * Files `input.report` as the repository's config allows, and answers the decision and the issue.
@@ -84,6 +97,15 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
   const recorded = await filing.keyed(key);
   const keyed = recorded === null ? null : await readKeyed(github, recorded.repo, recorded.issue);
   const own = await readOwnIssue(github, report, ownLogins);
+  const cause = groupCause(report);
+  const group = cause === null ? null : await filing.group(cause);
+  const groupIssue: GroupIssueRead | null =
+    group === null || group.issue === null
+      ? null
+      : {
+          issue: group.issue,
+          open: (await readKeyed(github, group.repo, group.issue))?.open ?? null,
+        };
   const answer = await filing.decide({
     report,
     config: input.config,
@@ -92,6 +114,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
     caller: input.caller,
     now,
     website: input.website ?? undefined,
+    groupIssue,
   });
   const decision = answer.decision;
   if (decision === null) return { decision: null, issue: null };
@@ -105,21 +128,41 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
   switch (decision.action) {
     case "open": {
       const ref = parseRepo(decision.repo);
-      const adopted = await adoptedIssue(github, ref, ownLogins, key);
-      if (adopted !== null) {
-        // The issue already holds this report: a lost record, or a step that died after the create.
-        await filing.filed({ key, repo: decision.repo, issue: adopted });
-        return { decision, issue: adopted };
+      const opened = decision.group;
+      const markers = opened === undefined ? [key] : [opened.id, key];
+      const adopted = await adoptedIssue(github, ref, ownLogins, markers);
+      let number = adopted;
+      if (number === null) {
+        await ensureLabels(github, ref, await repositoryLabels(github, ref), [SELF_FILED]);
+        const { data } = await github.rest.issues.create({
+          ...ref,
+          title: decision.title,
+          body: decision.body,
+          labels: [SELF_FILED_LABEL],
+        });
+        number = data.number;
       }
-      await ensureLabels(github, ref, await repositoryLabels(github, ref), [SELF_FILED]);
-      const { data } = await github.rest.issues.create({
-        ...ref,
-        title: decision.title,
-        body: decision.body,
-        labels: [SELF_FILED_LABEL],
+      // An adopted issue already holds this report: a lost record, or a step that died after the
+      // create.
+      const filed = await filing.filed({
+        key,
+        repo: decision.repo,
+        issue: number,
+        group: opened,
+        caller: input.caller,
+        now,
       });
-      await filing.filed({ key, repo: decision.repo, issue: data.number });
-      return { decision, issue: data.number };
+      if (opened !== undefined && (filed.resync || adopted !== null)) {
+        await syncGroup({ ...input, now }, filing, opened.cause, opened.id);
+      }
+      return { decision, issue: number };
+    }
+    case "join": {
+      if (decision.sync && cause !== null) {
+        const id = (await filing.group(cause))?.id;
+        if (id !== undefined) await syncGroup({ ...input, now }, filing, cause, id);
+      }
+      return { decision, issue: decision.issue };
     }
     case "comment":
       await writeRepeat(github, botLogin, decision.repo, decision.issue, key, now);
@@ -180,7 +223,7 @@ export async function fileWeeklyUpgrade(input: WeeklyStepInput): Promise<number>
     return recorded.issue;
   }
   const ref = parseRepo(input.repo);
-  const adopted = await adoptedIssue(input.github, ref, input.ownLogins, key);
+  const adopted = await adoptedIssue(input.github, ref, input.ownLogins, [key]);
   if (adopted !== null) {
     await filing.filed({ key, repo: input.repo, issue: adopted });
     return adopted;
@@ -207,16 +250,49 @@ async function repositoryLabels(github: Octokit, ref: RepoRef): Promise<string[]
 }
 
 /**
- * The open issue `key` already filed: the App's own (the current App's first, then each former
- * App's, `own`), labelled, holding the key's marker; else null. Only open issues count: the key's
- * recorded issue, when the decision replaced it, is closed and must not be adopted in place of the
- * new one.
+ * Writes the group's issue from its record: its title and its run list, while `input.caller`
+ * holds the group's lease (`FilingAgent.groupSnapshot()`), and again while members joined after
+ * the body it wrote (`groupSynced()`), at most `MAX_GROUP_SYNC_ROUNDS` times. An edit, never a
+ * comment. A caller that does not hold the lease writes nothing: the holder's edit lists it.
+ */
+async function syncGroup(
+  input: FilingStepInput & { now: number },
+  filing: ReturnType<typeof filingAgent>,
+  cause: string,
+  id: string,
+): Promise<void> {
+  const website = input.website ?? undefined;
+  for (let round = 0; round < MAX_GROUP_SYNC_ROUNDS; round++) {
+    const group = await filing.groupSnapshot({ cause, id, caller: input.caller, now: input.now });
+    if (group === null || group.issue === null) return;
+    await input.github.rest.issues.update({
+      ...parseRepo(group.repo),
+      issue_number: group.issue,
+      title: groupTitle(group),
+      body: groupBody(group, { website }),
+    });
+    log("self-filed-group", {
+      runId: input.caller.run,
+      step: input.caller.step,
+      repo: group.repo,
+      issue: group.issue,
+      count: group.count,
+    });
+    if (await filing.groupSynced({ cause, id, caller: input.caller, shown: group.count })) return;
+  }
+}
+
+/**
+ * The open issue one of `keys` already filed: the App's own (the current App's first, then each
+ * former App's, `own`), labelled, holding a key's marker; else null. Only open issues count: the
+ * key's recorded issue, when the decision replaced it, is closed and must not be adopted in place
+ * of the new one. A group's open passes its group's id first, then the report's own key.
  */
 async function adoptedIssue(
   github: Octokit,
   ref: RepoRef,
   own: OwnLogins,
-  key: string,
+  keys: readonly string[],
 ): Promise<number | null> {
   for (const login of own) {
     const issues = await github.paginate(github.rest.issues.listForRepo, {
@@ -232,7 +308,7 @@ async function adoptedIssue(
         hasSelfFiledLabel(
           issue.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
         ) &&
-        hasFiledMarker(issue.body, key),
+        keys.some((key) => hasFiledMarker(issue.body, key)),
     );
     if (match) return match.number;
   }

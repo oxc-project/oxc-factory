@@ -12,6 +12,7 @@ import {
   type PendingNote,
   type PendingOpen,
 } from "./decide.ts";
+import { GROUP_WINDOW_MS } from "./group.ts";
 import { SELF_FILED_LABEL } from "./labels.ts";
 import {
   buildFailureReport,
@@ -332,5 +333,164 @@ describe("filingDecision: the pending comment or reopen", () => {
       ask({ own: OWN, caller: other, notes: { [held.issue]: held } }),
     );
     expect(unrelated.decision?.action).toBe("comment");
+  });
+});
+
+describe("filingDecision: one issue per cause", () => {
+  const other: FilingCaller = { run: "build-2-bbbbbbbb", step: "file-failure" };
+
+  /** The group the first report of a cause starts, as the object stores it after the open. */
+  function opened(issue: number | null = 31) {
+    const answer = filingDecision(ask());
+    if (answer.group === undefined) throw new Error("expected a group");
+    return issue === null
+      ? answer.group
+      : { ...answer.group, issue, shown: 1, waiting: [], lease: null };
+  }
+
+  it("opens the cause's group with the first report, under the report's own title", () => {
+    const answer = filingDecision(ask());
+    expect(answer.decision?.action).toBe("open");
+    if (answer.decision?.action !== "open") return;
+    expect(answer.decision.group).toEqual({
+      cause: answer.group?.cause,
+      id: answer.group?.id,
+      shown: 1,
+    });
+    expect(answer.decision.title).toBe("Factory: #225 t01 build failed (error)");
+    expect(answer.decision.body).toContain(`build-225-aaaaaaaa`);
+  });
+
+  it("joins a second report of the same cause to the open issue: an edit, never a comment", () => {
+    const group = opened();
+    const answer = filingDecision(
+      ask({ report: failure(226), caller: other, group, groupIssue: { issue: 31, open: true } }),
+    );
+    expect(answer.decision).toMatchObject({ action: "join", issue: 31, sync: true });
+    expect(answer.group?.count).toBe(2);
+    expect(answer.group?.rows.map((row) => row.key)).toEqual([
+      `build:error:${REPO}#225/t01@${REV}`,
+      `build:error:${REPO}#226/t01@${REV}`,
+    ]);
+    expect(answer.group?.lease?.caller).toEqual(other);
+    // The day's note is untouched: a join is not a repeat.
+    expect(answer.decision?.ledger.noted).toEqual({});
+  });
+
+  it("opens a second issue for a different cause", () => {
+    const group = opened();
+    const report = buildFailureReport({
+      repo: REPO,
+      issue: 226,
+      task: "t01",
+      rev: REV,
+      run: "build-226-aaaaaaaa",
+      why: { kind: "error", step: "implement", timeout: false },
+      base: null,
+    });
+    if (report === null) throw new Error("expected a report");
+    // The object hands the decision only the report's own cause's group: another cause has none.
+    const answer = filingDecision(ask({ report, caller: other, group }));
+    expect(answer.decision?.action).toBe("open");
+    expect(answer.group?.cause).not.toBe(group.cause);
+  });
+
+  it("opens a new issue once the window passed with no new member, or the issue closed", () => {
+    const group = opened();
+    const late = filingDecision(
+      ask({
+        report: failure(226),
+        caller: other,
+        group,
+        groupIssue: { issue: 31, open: true },
+        now: NOW + GROUP_WINDOW_MS + 1,
+      }),
+    );
+    expect(late.decision?.action).toBe("open");
+    expect(late.group?.id).not.toBe(group.id);
+    expect(late.group?.count).toBe(1);
+    const closed = filingDecision(
+      ask({ report: failure(226), caller: other, group, groupIssue: { issue: 31, open: false } }),
+    );
+    expect(closed.decision?.action).toBe("open");
+  });
+
+  it("joins a report that comes while another caller is still opening the issue", () => {
+    const pendingGroup = opened(null);
+    const answer = filingDecision(
+      ask({ report: failure(226), caller: other, group: pendingGroup }),
+    );
+    expect(answer.decision).toMatchObject({ action: "join", issue: null, sync: false });
+    expect(answer.group?.count).toBe(2);
+    expect(answer.group?.waiting.map((one) => one.key)).toContain(
+      `build:error:${REPO}#226/t01@${REV}`,
+    );
+    // The opener's lease stands.
+    expect(answer.group?.lease?.caller).toEqual(CALLER);
+    // Once the opener's lease passed, the next report takes the open over, with every member.
+    const taken = filingDecision(
+      ask({
+        report: failure(227),
+        caller: other,
+        group: answer.group,
+        now: NOW + PENDING_OPEN_LEASE_MS + 1,
+      }),
+    );
+    expect(taken.decision?.action).toBe("open");
+    expect(taken.decision?.action === "open" && taken.decision.group?.shown).toBe(3);
+  });
+
+  it("leaves the run list's edit to the caller that holds the group's lease", () => {
+    const group = {
+      ...opened(),
+      lease: { caller: CALLER, leaseUntil: NOW + 60_000 },
+    };
+    const answer = filingDecision(
+      ask({ report: failure(226), caller: other, group, groupIssue: { issue: 31, open: true } }),
+    );
+    expect(answer.decision).toMatchObject({ action: "join", issue: 31, sync: false });
+    expect(answer.group?.lease?.caller).toEqual(CALLER);
+  });
+
+  it("answers a step that retries its join with the join again, not a comment", () => {
+    const group = filingDecision(
+      ask({
+        report: failure(226),
+        caller: other,
+        group: opened(),
+        groupIssue: { issue: 31, open: true },
+      }),
+    ).group;
+    const retry = filingDecision(
+      ask({
+        report: failure(226),
+        caller: other,
+        group,
+        groupIssue: { issue: 31, open: true },
+        keyed: keyed("open", 31),
+        keyedBy: other,
+      }),
+    );
+    expect(retry.decision).toMatchObject({ action: "join", issue: 31 });
+    expect(retry.group?.count).toBe(2);
+    // Another run's repeat of the same key is a repeat: one comment a day, as before.
+    const repeat = filingDecision(
+      ask({
+        report: failure(226),
+        caller: { run: "build-3-cccccccc", step: "file-failure" },
+        group,
+        groupIssue: { issue: 31, open: true },
+        keyed: keyed("open", 31),
+        keyedBy: other,
+      }),
+    );
+    expect(repeat.decision?.action).toBe("comment");
+  });
+
+  it("still comments on a factory-filed issue the report came from, before any group", () => {
+    const answer = filingDecision(
+      ask({ own: OWN, group: opened(), groupIssue: { issue: 31, open: true } }),
+    );
+    expect(answer.decision).toMatchObject({ action: "comment", issue: 225 });
   });
 });

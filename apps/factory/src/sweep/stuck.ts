@@ -265,6 +265,47 @@ export function ownStuckIssue(
   return keyed.repo !== repo || keyed.issue !== run.issue;
 }
 
+/** A stuck run the sweep found, with the stage it sits in, which its report's cause names. */
+export interface StuckFind extends StuckRun {
+  stage: string;
+}
+
+/** One recorded stuck run as the close step read it: whether it ended, and the issue its key maps to. */
+export interface StuckClosing {
+  run: StuckRun;
+  ended: boolean;
+  keyed: { repo: string; issue: number } | null;
+}
+
+/**
+ * What the close step does with each recorded run: `close` its issue; `none` for a run that has
+ * not ended or whose key filed nothing; `own-issue` for the board's own direction issue
+ * (`ownStuckIssue()`), never closed; `waiting` for an issue that still lists a run that has not
+ * ended, since a group's issue (`../filing/group.ts`) closes only once every run it lists has
+ * ended; `duplicate` for an issue an earlier run of the list already closes.
+ */
+export type StuckCloseVerdict = "close" | "none" | "own-issue" | "waiting" | "duplicate";
+
+/** The verdict for each of `runs`, in order (`StuckCloseVerdict`). */
+export function stuckCloseVerdicts(
+  repo: string,
+  runs: readonly StuckClosing[],
+): StuckCloseVerdict[] {
+  const id = (keyed: { repo: string; issue: number }) => `${keyed.repo}#${keyed.issue}`;
+  const open = new Set(
+    runs.flatMap((one) => (one.ended || one.keyed === null ? [] : [id(one.keyed)])),
+  );
+  const closing = new Set<string>();
+  return runs.map(({ run, ended, keyed }) => {
+    if (!ended || keyed === null) return "none";
+    if (!ownStuckIssue(keyed, repo, run)) return "own-issue";
+    if (open.has(id(keyed))) return "waiting";
+    if (closing.has(id(keyed))) return "duplicate";
+    closing.add(id(keyed));
+    return "close";
+  });
+}
+
 /** The key of the `stuck` report for `run` in `repo`, as `reportKey()` names it. */
 export function stuckKey(repo: string, run: StuckRun): string {
   return reportKey(
