@@ -11,11 +11,11 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 1,
-      "tasks": 4
+      "rounds": 2,
+      "tasks": 5
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 10
     }
   },
@@ -61,15 +61,15 @@
       "fix_cause": null,
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
-      "head": "41cc4cfeab62d3de27ff40d93dfbea9b98da786f",
+      "head": "5693043c70c843d94977073a378b262ed2248fc2",
       "id": "t03",
       "pr": 374,
-      "reason": "fix round 1 failed",
+      "reason": null,
       "review_counted": "41cc4cfeab62d3de27ff40d93dfbea9b98da786f",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -80,14 +80,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
