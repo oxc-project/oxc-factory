@@ -2,6 +2,7 @@ import { z } from "zod";
 import { agentMarkdown, fence, inlineCode } from "../markdown.ts";
 import type { IssueComment } from "./context.ts";
 import type { BugHandOff } from "../plan/webhook.ts";
+import { withinPattern } from "../policy.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
 
 /** What the agent returns after investigating. Every field is required; see the sentinels. */
@@ -80,10 +81,11 @@ export type Investigation = z.infer<typeof investigationSchema>;
  * which writes a one-task board for it (`BugTrigger`), or not, and why. A hand-off whose
  * repository's config opts in to building such a bug (`triage.fast_path`) approves the board it
  * writes (`bugHandOff()`), and carries `approved: true`; otherwise the board waits for a
- * writer's `plan: approved`.
+ * writer's `plan: approved`. `rule` is the rule that kept the fast path from approving the
+ * board, for the log and a shadow run's record; the comment does not print it.
  */
 export type HandOff =
-  | { status: "handed-off"; approved?: boolean }
+  | { status: "handed-off"; approved?: boolean; rule?: FastPathStop | null }
   | { status: "not-handed-off"; reason: string };
 
 /** Who decides a feature request, as the comment reports it. */
@@ -109,6 +111,16 @@ export function noHandOffReason(investigation: Investigation): string {
   return "the root cause is not certain enough";
 }
 
+/** The rule `shouldHandOff()` reads that a hand-off did not pass, named for the log. */
+export type NoHandOffRule = "kind" | "reproduction" | "confidence";
+
+/** Which rule of `shouldHandOff()` stopped the hand-off, for the log. */
+export function noHandOffRule(investigation: Investigation): NoHandOffRule {
+  if (investigation.kind !== "bug") return "kind";
+  if (investigation.reproduction.status !== "reproduced") return "reproduction";
+  return "confidence";
+}
+
 /**
  * Why a confirmed bug with assignees was not handed off, for the comment: the fix is theirs, as
  * a feature request with an assignee is left to them (`already-assigned`). The logins are the
@@ -118,6 +130,14 @@ export function assignedReason(assignees: readonly string[]): string {
   const names = assignees.map((login) => inlineCode(login, { comment: true })).join(", ");
   const them = assignees.length > 1 ? "them" : "that person";
   return `it is assigned to ${names}, so the fix stays with ${them}`;
+}
+
+/**
+ * Why a confirmed bug was not handed off, for the comment: a person's open pull request already
+ * closes the issue, so the work is under way. The number is GitHub's, never agent text.
+ */
+export function closingPullReason(pull: number): string {
+  return `pull request ${inlineCode(`#${pull}`, { comment: true })} already closes it`;
 }
 
 /**
@@ -159,6 +179,86 @@ export function bugHandOff(investigation: Investigation, approved = false): BugH
     files,
     approved,
   };
+}
+
+/** The rule that stopped the fast path, named for the `bug-approval` log and the shadow report. */
+export type FastPathStop =
+  /** `fastPathAllowed()`: the issue is the factory's own, or carries a `factory:` label. */
+  | "own-issue"
+  /** The open pull requests could not be read, so no rule could be checked. */
+  | "pulls-unreadable"
+  /** The issue author's push access could not be read. */
+  | "author-unreadable"
+  /** The issue's author can push, so a writer already owns the fix. */
+  | "author-can-push"
+  /** The investigation names no file the fix would change, and the config names paths. */
+  | "no-files"
+  /** A file the investigation names lies outside `triage.fast_path_paths`. */
+  | "outside-paths";
+
+/** What the fast path decided about a confirmed bug, and the rule that stopped it, if one did. */
+export interface FastPathDecision {
+  /** Whether the hand-off approves the board it writes. */
+  approved: boolean;
+  /** The rule that stopped it; null when it approved the board. */
+  rule: FastPathStop | null;
+}
+
+/** One sentence for each rule, for the shadow report. */
+const FAST_PATH_REASONS: Record<FastPathStop, string> = {
+  "own-issue": "the issue is the factory's own, or carries a `factory:` label",
+  "pulls-unreadable": "the repository's open pull requests could not be read",
+  "author-unreadable": "the issue author's push access could not be read",
+  "author-can-push": "the issue's author can push to the repository",
+  "no-files": "the investigation names no file the fix would change",
+  "outside-paths": "a file the investigation names lies outside the fast path's paths",
+};
+
+/** Why the fast path did not approve a board, in words the shadow report uses. */
+function fastPathStopReason(rule: FastPathStop): string {
+  return FAST_PATH_REASONS[rule];
+}
+
+/** What `fastPathDecision()` reads: the repository's opt-in, the issue and the investigation. */
+export interface FastPathInput {
+  /** `triage.fast_path`: whether the repository builds such a bug with no writer in between. */
+  enabled: boolean;
+  /** Whether `fastPathAllowed()` allows the issue: not the factory's own. */
+  allowed: boolean;
+  /** Whether the issue's author can push; null when that read failed. */
+  authorWrites: boolean | null;
+  /** Whether the open pull requests could be read; false when that read failed. */
+  pullsReadable: boolean;
+  /** `triage.fast_path_paths`: the patterns a fast-path bug may touch; null for every path. */
+  paths: readonly string[] | null;
+  /** The files the investigation names, as the agent returned them. */
+  files: readonly string[];
+}
+
+/**
+ * Whether the fast path approves the board a confirmed bug's hand-off writes, and the rule that
+ * stopped it if it does not. A writer's issue waits, an issue of the factory's own waits, and so
+ * does a bug whose reads failed: nothing approves a board without the rules checked. Where the
+ * config names `triage.fast_path_paths`, the investigation must name at least one file and every
+ * file must lie inside those patterns (`withinPattern()`, the matcher board areas use). Every
+ * non-blank entry of `files` counts, not `handOffFiles()`: a file the hand-off drops for its cap
+ * still says where the fix goes. `enabled` off answers `approved: false` with no rule: the
+ * repository never opted in, so no rule stopped anything.
+ */
+export function fastPathDecision(input: FastPathInput): FastPathDecision {
+  if (!input.enabled) return { approved: false, rule: null };
+  if (!input.allowed) return { approved: false, rule: "own-issue" };
+  if (!input.pullsReadable) return { approved: false, rule: "pulls-unreadable" };
+  if (input.authorWrites === null) return { approved: false, rule: "author-unreadable" };
+  if (input.authorWrites) return { approved: false, rule: "author-can-push" };
+  const { paths } = input;
+  if (paths !== null) {
+    const files = input.files.map((file) => file.trim()).filter((file) => file !== "");
+    if (files.length === 0) return { approved: false, rule: "no-files" };
+    const outside = files.some((file) => !paths.some((pattern) => withinPattern(file, pattern)));
+    if (outside) return { approved: false, rule: "outside-paths" };
+  }
+  return { approved: true, rule: null };
 }
 
 /** The next step a writer can take on an accepted feature request, as the comment suggests it. */
@@ -287,6 +387,8 @@ export interface CommentInput {
   duplicateOf: number | null;
   /** Who decides it, for a feature request; otherwise null. */
   owners: OwnerOutcome | null;
+  /** For a shadow run: what the hand-off would have decided, since it wrote nothing; else null. */
+  shadow?: ShadowRecord | null;
 }
 
 export function renderComment(input: CommentInput): string {
@@ -331,6 +433,8 @@ export function renderComment(input: CommentInput): string {
     lines.push("", "#### Owner", "", renderOwners(input.owners));
   } else if (handOff !== null) {
     lines.push("", "#### Hand-off", "", renderHandOff(handOff));
+  } else if (input.shadow) {
+    lines.push("", "#### Hand-off", "", renderShadow(input.shadow));
   }
 
   if (inv.reproduction.status === "needs-info" && inv.questions.length > 0) {
@@ -372,6 +476,60 @@ export function renderHandOff(handOff: HandOff): string {
     return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. This repository's config builds such a bug without waiting for a writer's approval, so the hand-off approves the board it writes: the build agent builds it, the review agent reviews its pull request, and a person still merges it.";
   }
   return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. The board waits for a writer: adding `plan: approved` to this issue has the build agent build it, and the review agent reviews its pull request.";
+}
+
+/**
+ * What a shadow run decided about a bug, for its log-only report: the hand-off it would have made,
+ * the rule behind the fast path's answer, and the repository's agent switches, which stop the
+ * hand-off before any rule does. A shadow run writes nothing and hands nothing over, so this is
+ * the only place its decision goes.
+ */
+export interface ShadowRecord {
+  /** What the hand-off would have done, with the rule that stopped the fast path if one did. */
+  handOff: HandOff;
+  /** Whether the repository's plan agent is on. */
+  plan: boolean;
+  /** Whether its build agent is on. */
+  build: boolean;
+}
+
+/** What the repository's agent switches would do to the hand-off, apart from what the rules say. */
+function agentsOffText(record: ShadowRecord): string {
+  if (!record.plan && !record.build) {
+    return "This repository turns the plan and build agents off, so nothing would be handed over and no board would be built.";
+  }
+  if (!record.plan) {
+    return "This repository turns the plan agent off, so nothing would be handed over.";
+  }
+  if (!record.build) {
+    return "This repository turns the build agent off, so a board would wait for it.";
+  }
+  return "";
+}
+
+/**
+ * The hand-off a shadow run would have made, as its log-only report says it: what the rules
+ * decide and the rule behind it, and, said apart, the agents its repository turns off. The run
+ * wrote nothing to GitHub and handed nothing over, whatever this says.
+ */
+export function renderShadow(record: ShadowRecord): string {
+  const { handOff } = record;
+  const rule = handOff.status === "handed-off" ? (handOff.rule ?? null) : null;
+  const decided =
+    handOff.status === "not-handed-off"
+      ? `I would not hand it to the plan agent: ${handOff.reason}.`
+      : handOff.approved
+        ? "I would hand it to the plan agent, and the fast path would approve the board it writes, so the build would start: its rules hold."
+        : rule === null
+          ? "I would hand it to the plan agent, and the board would wait for a writer's `plan: approved`."
+          : `I would hand it to the plan agent, and the board would wait for a writer's \`plan: approved\`: ${fastPathStopReason(rule)}.`;
+  return [
+    decided,
+    agentsOffText(record),
+    "This shadow run wrote nothing to GitHub and handed nothing over.",
+  ]
+    .filter((line) => line !== "")
+    .join(" ");
 }
 
 /** Owners are logins from CODEOWNERS, not agent text, and are left unlinked: assigning notifies them. */
