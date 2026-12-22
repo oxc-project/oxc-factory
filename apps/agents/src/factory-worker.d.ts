@@ -6,7 +6,8 @@
 import type { DurableObject, WorkflowEntrypoint } from "cloudflare:workers";
 
 type AgentClass = new (ctx: DurableObjectState, env: never) => DurableObject<never>;
-type WorkflowClass = new (ctx: ExecutionContext, env: never) => WorkflowEntrypoint<never, never>;
+// oxlint-disable-next-line typescript/no-explicit-any -- matches `indexed()`'s mixin constructor
+type WorkflowClass = new (ctx: ExecutionContext, env: any) => WorkflowEntrypoint<never, never>;
 
 export declare const TriageAgent: AgentClass;
 export declare const ReviewAgent: AgentClass;

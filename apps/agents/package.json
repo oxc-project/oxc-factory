@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
+    "test": "vp test",
+    "test:changed": "vp test --changed",
     "deploy": "void deploy --platform void --project oxc-factory-agents",
     "typegen": "void prepare"
   },
