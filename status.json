@@ -4,9 +4,9 @@
   "handled_resume": 40206509673,
   "measures": {
     "findings": {
-      "blocking": 0,
+      "blocking": 1,
       "question": 0,
-      "reviews": 0,
+      "reviews": 1,
       "suggestion": 0,
       "unknown": 0
     },
@@ -106,14 +106,15 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "review",
+      "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "19e38ed74b907d188644308255e5804d33b1bba9",
       "id": "t06",
       "pr": 357,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "19e38ed74b907d188644308255e5804d33b1bba9",
+      "state": "fixing"
     },
     {
       "attempt": 0,
