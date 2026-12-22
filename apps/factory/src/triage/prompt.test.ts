@@ -128,6 +128,20 @@ describe("investigatePrompt", () => {
     expect(prompt).toContain("The issue to triage, issue #7.");
   });
 
+  it("names the folder the repository's config chose for its skill", () => {
+    const prompt = investigatePrompt({
+      repo: REPO,
+      headSha: HEAD,
+      skill: "Triage well.",
+      skillPath: ".agents/skills/factory-triage/SKILL.md",
+      issue: ISSUE,
+    });
+    expect(prompt).toContain(
+      "The repository's triage skill, `.agents/skills/factory-triage/SKILL.md`:",
+    );
+    expect(prompt).not.toContain(SKILL_PATH);
+  });
+
   it("lists the index in <skills> below the skill, and nothing when there is none", () => {
     const index: SkillIndexEntry[] = [
       {

@@ -6,19 +6,23 @@ factory never commits to oxc, so a maintainer copies them into a pull request of
 
 ## What to copy where
 
-| File here           | Goes to oxc                           | What it is                                                                           |
-| ------------------- | ------------------------------------- | ------------------------------------------------------------------------------------ |
-| `triage-skill.md`   | `.agents/skills/triage/SKILL.md`      | The triage skill in the factory's format, built from the bot's four step files       |
-| `environment.json`  | `.agents/environment.json`            | oxc's toolchain, checks, pull request rules, labels, re-runs, agents and build cache |
-| `policy.json`       | `.agents/policy.json`                 | What the factory's own pull requests may change, and what only a person merges       |
-| `factory-relay.yml` | `.github/workflows/factory-relay.yml` | The relay that forwards oxc's issue and pull request events to the factory           |
-| `labels.md`         | nothing: create the labels it lists   | The factory's `triage:` labels, and the bot's labels to retire at cutover            |
+| File here           | Goes to oxc                              | What it is                                                                           |
+| ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `triage-skill.md`   | `.agents/skills/factory-triage/SKILL.md` | The triage skill in the factory's format, built from the bot's four step files       |
+| `environment.json`  | `.agents/environment.json`               | oxc's toolchain, checks, pull request rules, labels, re-runs, agents and build cache |
+| `policy.json`       | `.agents/policy.json`                    | What the factory's own pull requests may change, and what only a person merges       |
+| `factory-relay.yml` | `.github/workflows/factory-relay.yml`    | The relay that forwards oxc's issue and pull request events to the factory           |
+| `labels.md`         | nothing: create the labels it lists      | The factory's `triage:` labels, and the bot's labels to retire at cutover            |
 
-`triage-skill.md` replaces the bot's skill, which asks for a `step` argument and writes a
-`triage/gh-<issue>` directory. The factory runs one investigation instead of four stages, keeps
-nothing the agent writes, and hands a confirmed bug to the plan agent. The other step files
-(`reproduce.md`, `diagnose.md`, `verify.md`, `fix.md`) and the playground and snapshot skills they
-name stay where they are: the new skill still uses `ast-grep`, `cargo-insta` and the crate guides.
+`triage-skill.md` goes beside the bot's skill, not over it. The bot's action loads the skill named
+`triage` from `.agents/skills/triage/`, with a `step` argument, so the shadow week needs both:
+`environment.json` sets `"triage": { "skill": "factory-triage" }`, which makes the factory read its
+core skill from `.agents/skills/factory-triage/SKILL.md`, and the skill's front matter names it
+`factory-triage`, so a tool that finds skills by name never mixes the two up. The bot's
+`SKILL.md` and its step files (`reproduce.md`, `diagnose.md`, `verify.md`, `fix.md`) stay where they
+are until cutover. The factory runs one investigation instead of four stages, keeps nothing the
+agent writes, and hands a confirmed bug to the plan agent; its skill still uses `ast-grep`,
+`cargo-insta` and the crate guides.
 
 ## Apply steps
 
@@ -68,6 +72,8 @@ name stay where they are: the new skill still uses `ast-grep`, `cargo-insta` and
    maintainer changes (issue #225's "Done when"). Then, in one pull request:
    - set `"shadow": false` in `.agents/environment.json`;
    - delete `.github/workflows/triage.yml` and the `oxc-captain` App's secrets it used;
+   - delete the bot's skill (`.agents/skills/triage/` with its step files), and, if you like, move
+     the factory's skill there and drop `triage.skill` from `.agents/environment.json`;
    - delete the bot's `triage:` labels that the factory does not use, and `triage: failed` if its
      description should be the factory's;
    - keep the bot installed for nothing else, or uninstall it.

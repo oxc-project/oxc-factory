@@ -34,7 +34,8 @@
       "any_comment": true
     },
     "fast_path": true,
-    "shadow": true
+    "shadow": true,
+    "skill": "factory-triage"
   },
   "agents": {
     "build": true,

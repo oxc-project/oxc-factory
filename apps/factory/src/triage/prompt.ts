@@ -50,6 +50,8 @@ export interface InvestigateInput {
   repo: string;
   headSha: string;
   skill: string;
+  /** The repository path `skill` was read from; `SKILL_PATH` unless the config names a folder. */
+  skillPath?: string;
   /**
    * The skills the triager may load with `load_skill`, as the `<skills>` block lists them: the
    * extras at `headSha`. Absent or empty lists none, so a prompt with no extras reads as it did
@@ -120,6 +122,7 @@ export function investigatePrompt({
   repo,
   headSha,
   skill,
+  skillPath = SKILL_PATH,
   index,
   issue,
   rules = NO_LABEL_RULES,
@@ -128,7 +131,7 @@ export function investigatePrompt({
   return [
     `Repository: ${repo} (cloned at /workspace, commit ${headSha}).`,
     "",
-    `The repository's triage skill, \`${SKILL_PATH}\`:`,
+    `The repository's triage skill, \`${skillPath}\`:`,
     "",
     "<skill>",
     skill.trim(),
