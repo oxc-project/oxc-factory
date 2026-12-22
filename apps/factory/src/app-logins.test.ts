@@ -20,6 +20,10 @@ describe("formerAppLogins", () => {
       FORMER,
     ]);
   });
+
+  it("leaves out an entry in another case, which no exact comparison would match", () => {
+    expect(formerAppLogins("Oxc-Captain[bot],oxc-captain[bot]")).toEqual([FORMER]);
+  });
 });
 
 describe("ownLogins", () => {

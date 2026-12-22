@@ -15,11 +15,12 @@
 export type OwnLogins = readonly [current: string, ...former: string[]];
 
 /** A GitHub App's login, `<slug>[bot]`: what `FACTORY_FORMER_APP_LOGINS` may name. */
-const APP_LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})\[bot\]$/i;
+const APP_LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})\[bot\]$/;
 
 /**
  * The former App logins `value` names, comma separated, each an App's `<slug>[bot]` as GitHub
- * spells it (the factory compares logins exactly, `isOwnLogin()`). Absent or
+ * spells it, in lower case (the factory compares logins exactly, `isOwnLogin()`, so an entry in
+ * another case would match nothing and is left out). Absent or
  * empty names none, and an entry that is not an App's login is left out, so a typo never widens
  * what the factory trusts to a person's account.
  */
