@@ -994,8 +994,9 @@ async function readConfigFile(github: Octokit, repo: string, runId: string): Pro
   try {
     head = await defaultBranchHead(github, ref);
   } catch (error) {
-    // An empty repository has no default branch to read (404 on the branch, 409 on its contents):
-    // it has no config, so it is not served. Any other failure throws, as a failed read must.
+    // An empty repository has no default branch to read (404 on the branch, 409 on its contents),
+    // and a repository deleted, renamed or no longer open to the App answers 404 too: none of them
+    // has a config, so none is served. Any other failure throws, as a failed read must.
     const status = httpStatus(error);
     if (status !== 404 && status !== 409) throw error;
     log(
