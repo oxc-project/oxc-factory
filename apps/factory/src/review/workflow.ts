@@ -12,7 +12,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
-import { planAgent, rebaseQueueAgent, servesRepository } from "../agents.ts";
+import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import { websiteUrl } from "../build/progress.ts";
 import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
@@ -25,6 +25,7 @@ import {
   type FixRefusal,
 } from "../fix-command.ts";
 import { describeError, log } from "../log.ts";
+import { agentServes } from "../served.ts";
 import { fanOutMerged } from "../plan/merged.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
 import type { RepoPolicy } from "../policy.ts";
@@ -244,6 +245,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    */
   #repository = "";
 
+  /**
+   * Whether the plan agent works on this repository: the factory serves it and its config leaves
+   * the plan agent on. Read once, in the run's read-plan-switch step, so a replay reads the same.
+   */
+  #plansHere = false;
+
   get #repo(): RepoRef {
     return parseRepo(this.#repository);
   }
@@ -270,6 +277,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     };
     let reviewed: Reviewed;
     try {
+      // Whether a build pull request's board is this repository's plan agent's to advance: read
+      // once, before anything that asks (`#planned()`), from the repository's config.
+      this.#plansHere = await step.do("read-plan-switch", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        const on = await agentServes(github, this.env, this.#repository, "plan", runId);
+        log("plan-switch", { runId, repo: this.#repository, plan: on });
+        return on;
+      });
       // A writer's `/fix` starts no sandbox and prompts nothing: the run reads the pull request
       // and the comment live, answers a request that no longer stands, and hands the rest to the
       // issue's plan agent. A short run of its own, so the pull request's queue holds it like any
@@ -741,7 +756,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       const own = pr.user.login === botLogin;
       const sameRepo = pr.head.repo?.full_name.toLowerCase() === this.#repository.toLowerCase();
       // As `#planned()`: an advance only reaches a plan agent that works on this repository.
-      const plansHere = servesRepository(this.env.PLAN_REPO, this.#repository);
+      const plansHere = this.#plansHere;
       if (!plansHere || pr.state !== "open" || !planned || !own || !sameRepo) {
         const skip = !plansHere
           ? "the plan agent does not work on this repository"
@@ -828,7 +843,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    * since an advance only makes the scheduler read GitHub again.
    */
   #planned(pr: PullRequestContext): { issue: number; task: string } | null {
-    if (!servesRepository(this.env.PLAN_REPO, this.#repository)) return null;
+    if (!this.#plansHere) return null;
     return parseBuildBranch(pr.headRef);
   }
 
@@ -875,7 +890,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    * reads the same.
    */
   async #wakeBoards(step: ThinkWorkflowStep, pr: PullRequestContext, runId: string): Promise<void> {
-    if (!servesRepository(this.env.PLAN_REPO, this.#repository)) return;
+    if (!this.#plansHere) return;
     await step
       // No retries: a wake that fails is logged with the run, and every board's own next advance
       // reads the default branch again.

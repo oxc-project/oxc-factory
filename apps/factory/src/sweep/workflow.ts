@@ -35,7 +35,7 @@
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { BUMP_DEPS_BRANCH } from "../branches.ts";
-import { buildAgent, filingAgent, planAgent, repositories } from "../agents.ts";
+import { buildAgent, filingAgent, planAgent } from "../agents.ts";
 import { websiteUrl } from "../build/progress.ts";
 import {
   defaultBranchHead,
@@ -72,6 +72,7 @@ import { BOARD_FILE } from "../plan/board.ts";
 import { planBranch } from "../plan/branch.ts";
 import { STATUS_FILE } from "../plan/status.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
+import { listServedRepositories } from "../served.ts";
 import { snapshotRegistry } from "../snapshots.ts";
 import { GITHUB_RETRY, readPolicyFile } from "../steps.ts";
 import { brokenEnvironmentReport, environmentFailureNames } from "./env.ts";
@@ -237,10 +238,11 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
   async run(event: WorkflowEvent<SweepParams>, step: WorkflowStep): Promise<SweepResult> {
     const runId = event.instanceId;
     const tick = event.payload.tick;
-    // The repository list and its log are a step's: code outside steps runs again on every
-    // replay, so a log there would repeat (AGENTS.md, Workflows).
-    const repos = await step.do("sweep-repositories", async () => {
-      const listed = repositories(this.env.PLAN_REPO);
+    // The repositories the factory serves with the plan agent on, listed from the App's
+    // installation in a step, as is its log: code outside steps runs again on every replay, so a
+    // log there would repeat (AGENTS.md, Workflows). A failed read fails the step, which retries.
+    const repos = await step.do("sweep-repositories", GITHUB_RETRY, async () => {
+      const listed = await listServedRepositories(this.env, "plan", runId);
       if (listed.length === 0) log("sweep-no-repository", { runId, tick }, "warn");
       return listed;
     });

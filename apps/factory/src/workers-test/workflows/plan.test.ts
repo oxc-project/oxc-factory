@@ -989,6 +989,9 @@ describe("the plan Workflow", () => {
   });
 
   it("runs a plan from load-direction to cleanup, and writes its board, status and labels", async () => {
+    // No config, so prepare builds no environment and starts the one sandbox this test counts.
+    // The run starts here, not from a delivery, and nothing in it reads an agent's switch.
+    fakeGitHub().seedNoConfig();
     // An earlier run's ask to approve its board, which this run's board supersedes.
     const earlier = fakeGitHub().seedComment(ISSUE, {
       body: "<!-- oxc-factory:plan run=plan-earlier -->\nPlan ready: `abc`. A writer reviews it.",

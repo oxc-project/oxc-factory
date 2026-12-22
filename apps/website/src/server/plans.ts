@@ -3,9 +3,9 @@
  * any git client would: the branch's tip from the repository's ref advertisement, then each file
  * at that commit from raw.githubusercontent.com, so all three come from the same commit.
  *
- * The page serves the repositories the factory plans (`PLAN_REPOS`), and each board comes from
- * the repository the route names: a repository the factory does not plan has no page, as an issue
- * with no board branch has none.
+ * The page serves the repositories of the factory's owner (`planRepo()`), and each board comes
+ * from the repository the route names: another owner's repository has no page, as an issue with
+ * no board branch has none.
  */
 import { notFound } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";

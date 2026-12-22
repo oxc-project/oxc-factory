@@ -536,8 +536,22 @@ const configSchema = z.strictObject(configFields);
 
 export type RepositoryConfig = z.infer<typeof configSchema>;
 
-/** The config of a repository with no `.agents/environment.json`: every key's default. */
+/**
+ * Every key's default: what a repository's `.agents/environment.json` reads as for each key it
+ * leaves out, `{}` included.
+ */
 export const DEFAULT_CONFIG: RepositoryConfig = configSchema.parse({});
+
+/**
+ * The config of a repository the factory does not serve, one with no `.agents/environment.json`
+ * or an invalid one: every key's default, with every agent switched off, so no agent acts on it.
+ */
+export const UNSERVED_CONFIG: RepositoryConfig = {
+  ...DEFAULT_CONFIG,
+  agents: Object.fromEntries(
+    Object.keys(DEFAULT_CONFIG.agents).map((key) => [key, false]),
+  ) as RepositoryConfig["agents"],
+};
 
 const environmentSchema = z.strictObject({
   /**
@@ -958,47 +972,77 @@ interface ReadConfig {
 }
 
 /**
- * The repository's config at its default branch's head, through the GitHub API: never from a
- * sandbox or a pull request, so a pull request cannot change the config it is run with. Null when
- * there is no file, or when it is invalid (logged), in which case the run goes on as if there
- * were none.
+ * What the repository's `.agents/environment.json` at its default branch's head reads as: a file
+ * that parsed, no file, or a file that does not parse (with why).
  */
-async function readConfigFile(
-  github: Octokit,
-  repo: string,
-  runId: string,
-): Promise<ReadConfig | null> {
+type ConfigFile =
+  | ({ status: "ok" } & ReadConfig)
+  | { status: "missing"; commit: string }
+  | { status: "invalid"; commit: string; error: string };
+
+/**
+ * The repository's config file at its default branch's head, through the GitHub API: never from a
+ * sandbox or a pull request, so a pull request cannot change the config it is run with. A missing
+ * file and an invalid one are logged (`environment-missing`, `environment-invalid`). A failed read
+ * throws, so it never reads as a missing file.
+ */
+async function readConfigFile(github: Octokit, repo: string, runId: string): Promise<ConfigFile> {
   const ref = parseRepo(repo);
   const { defaultBranch, commit } = await defaultBranchHead(github, ref);
   const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
-  if (text === null) return null;
+  if (text === null) {
+    log("environment-missing", { runId, repo, path: ENVIRONMENT_PATH, commit }, "warn");
+    return { status: "missing", commit };
+  }
   const parsed = parseEnvironment(text);
   if (!parsed.ok) {
     log(
       "environment-invalid",
-      { runId, path: ENVIRONMENT_PATH, commit, error: parsed.error },
+      { runId, repo, path: ENVIRONMENT_PATH, commit, error: parsed.error },
       "warn",
     );
-    return null;
+    return { status: "invalid", commit, error: parsed.error };
   }
   // `parseEnvironment()` has accepted `text` as JSON, so this cannot throw.
   const raw: unknown = JSON.parse(text);
-  return { environment: parsed.environment, raw, defaultBranch, commit, ref };
+  return { status: "ok", environment: parsed.environment, raw, defaultBranch, commit, ref };
+}
+
+/**
+ * Whether the repository has a valid config, and the config when it does: what decides whether the
+ * factory serves it (`readServed()` in `./served.ts`). A failed read throws.
+ */
+export type ConfigRead =
+  | { status: "ok"; config: RepositoryConfig }
+  | { status: "missing" }
+  | { status: "invalid"; error: string };
+
+/** The repository's config (`ConfigRead`), as `readRepositoryConfig()` reads it. */
+export async function readConfig(
+  github: Octokit,
+  repo: string,
+  runId: string,
+): Promise<ConfigRead> {
+  const read = await readConfigFile(github, repo, runId);
+  if (read.status === "missing") return { status: "missing" };
+  if (read.status === "invalid") return { status: "invalid", error: read.error };
+  return { status: "ok", config: read.environment };
 }
 
 /**
  * The repository's config (`RepositoryConfig`), from `ENVIRONMENT_PATH` at its default branch's
  * head through the GitHub API, for a step that needs it and not the environment snapshot
  * (`prepare()` reads that with `readEnvironment()`). A repository with no file, or an invalid
- * one, gets `DEFAULT_CONFIG`: every key's default, as the factory hard-codes them.
+ * one, is not served: it gets `UNSERVED_CONFIG`, every agent off. A failed read throws, so the
+ * step retries it and it never reads as either.
  */
 export async function readRepositoryConfig(
   github: Octokit,
   repo: string,
   runId: string,
 ): Promise<RepositoryConfig> {
-  const read = await readConfigFile(github, repo, runId);
-  return read?.environment ?? DEFAULT_CONFIG;
+  const read = await readConfig(github, repo, runId);
+  return read.status === "ok" ? read.config : UNSERVED_CONFIG;
 }
 
 /**
@@ -1013,7 +1057,7 @@ export async function readEnvironment(
   runId: string,
 ): Promise<EnvironmentRequest | null> {
   const read = await readConfigFile(github, repo, runId);
-  if (read === null) return null;
+  if (read.status !== "ok") return null;
   const unread = unreadConfigKeys(read.raw);
   if (unread.length > 0) {
     log(

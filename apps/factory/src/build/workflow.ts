@@ -1,7 +1,7 @@
 import { NonRetryableError } from "cloudflare:workflows";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { buildAgent, planAgent, reviewAgent, servesRepository } from "../agents.ts";
+import { buildAgent, planAgent, reviewAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import {
   alreadyOnBranch,
@@ -33,6 +33,7 @@ import {
 } from "../github.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
+import { agentServes } from "../served.ts";
 import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
@@ -1491,8 +1492,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       }
       return { ...loaded, fix: { cause, pr, head, mergeBase, report } };
     }
-    // The review agent records verdicts only for the repositories it reviews.
-    if (!servesRepository(this.env.REVIEW_REPO, this.#repository)) {
+    // The review agent records verdicts only where the repository leaves it on.
+    if (!(await agentServes(github, this.env, this.#repository, "review", runId))) {
       return { kind: "refused", reason: "the review agent does not review this repository" };
     }
     const review = await reviewAgent(this.env, this.#repository, pr);
@@ -2033,10 +2034,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    * the relay skips the App's own events. Best effort: a `/review` from a writer reviews it too.
    */
   async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
-    if (!servesRepository(this.env.REVIEW_REPO, this.#repository)) return;
     await step
       .do("request-review", GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, this.#repo);
+        // Only where the repository leaves the review agent on, read live in this step.
+        if (!(await agentServes(github, this.env, this.#repository, "review", runId))) {
+          log("review-not-requested", { runId, pr, reason: "the repository turns review off" });
+          return;
+        }
         const { data } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
         const trigger: ReviewTrigger = {
           pr,

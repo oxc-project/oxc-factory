@@ -44,6 +44,18 @@ interface FakeHold {
   released: boolean;
 }
 
+/**
+ * The repository's config file, which the fake answers as `DEFAULT_CONFIG_TEXT` where a commit
+ * has none.
+ */
+const CONFIG_PATH = ".agents/environment.json";
+
+/** The smallest valid config: `setup` is the one key a file must have. */
+const DEFAULT_CONFIG_TEXT = '{"setup": "true"}';
+
+/** The blob id the fake gives the config it answers for a commit that does not have one. */
+const DEFAULT_CONFIG_SHA = "c0".repeat(20);
+
 /** The git object id that says a ref does not exist, as `src/changes.ts` writes it. */
 const NO_REF = "0".repeat(40);
 
@@ -438,8 +450,15 @@ export class FakeGitHub {
   #installations = new Map<number, { id: number; slug: string; appId: string }>();
   #tokens: string[] = [];
   #tokenRequests: FakeTokenRequest[] = [];
-  /** Other repositories the App is installed on, and whether they are private. */
-  #installed = new Map<string, { private: boolean }>();
+  /** Other repositories the App is installed on, and whether they are private or archived. */
+  #installed = new Map<string, { fullName: string; private: boolean; archived: boolean }>();
+  /**
+   * Whether the repository's `.agents/environment.json` reads as the smallest valid config
+   * (`DEFAULT_CONFIG_TEXT`) at a commit that has none,
+   * so a test that seeds no config works on a repository the factory serves, as every test did
+   * before a missing file stopped every agent. `seedNoConfig()` turns it off.
+   */
+  #defaultConfig = true;
   #appSlug = "oxc-factory";
   #requests: { method: string; url: string }[] = [];
   /** The check runs on each commit, oldest first, as `checks.listForRef` lists them. */
@@ -531,6 +550,7 @@ export class FakeGitHub {
     this.#tokens = [];
     this.#tokenRequests = [];
     this.#installed.clear();
+    this.#defaultConfig = true;
     this.#requests = [];
     this.#checkRuns = [];
     this.#statuses = [];
@@ -612,8 +632,24 @@ export class FakeGitHub {
    * what the captain's allowlist may name, since a listed repository must be installed on and
    * public to be read.
    */
-  seedInstalledRepository(fullName: string, options: { private?: boolean } = {}): this {
-    this.#installed.set(fullName.toLowerCase(), { private: options.private ?? false });
+  seedInstalledRepository(
+    fullName: string,
+    options: { private?: boolean; archived?: boolean } = {},
+  ): this {
+    this.#installed.set(fullName.toLowerCase(), {
+      fullName,
+      private: options.private ?? false,
+      archived: options.archived ?? false,
+    });
+    return this;
+  }
+
+  /**
+   * Makes the repository's `.agents/environment.json` missing at every commit that does not have
+   * it, as GitHub reads it, instead of the smallest valid config the fake answers by default.
+   */
+  seedNoConfig(): this {
+    this.#defaultConfig = false;
     return this;
   }
 
@@ -1007,7 +1043,9 @@ export class FakeGitHub {
 
   /**
    * Refuses every installation token that names permissions, with GitHub's message, even ones the
-   * installation lists: a refusal the factory cannot foresee, which it must still explain.
+   * installation lists: a refusal the factory cannot foresee, which it must still explain. A token
+   * that asks for contents read alone is still made: the webhook's config read asks for one, so a
+   * delivery still reaches the run whose token the test refuses.
    */
   seedTokenRefusal(): this {
     this.#refuseTokens = true;
@@ -1098,6 +1136,9 @@ export class FakeGitHub {
       http.post(`${API}/graphql`, async ({ request }) => await this.#graphql(request)),
       http.get(`${API}/repos/:owner/:repo/installation`, ({ params }) =>
         this.#installation(String(params.owner), String(params.repo)),
+      ),
+      http.get(`${API}/installation/repositories`, ({ request }) =>
+        this.#installationRepositories(new URL(request.url)),
       ),
       http.post(`${API}/app/installations/:id/access_tokens`, async ({ params, request }) =>
         this.#accessToken(
@@ -2519,6 +2560,34 @@ export class FakeGitHub {
     return sha;
   }
 
+  /**
+   * The repositories the App's installation lists, as `GET /installation/repositories` pages
+   * them: the repository itself, then every installed one in the order it was seeded, with a
+   * `Link` header to the next page while there is one.
+   */
+  #installationRepositories(url: URL) {
+    const all = [
+      { ...this.#repoJson(), archived: false },
+      ...[...this.#installed.values()].map((installed) => ({
+        ...this.#installedRepoJson(installed.fullName, installed.private),
+        archived: installed.archived,
+      })),
+    ];
+    const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30) || 30, 100);
+    const page = Math.max(Number(url.searchParams.get("page") ?? 1) || 1, 1);
+    const repositories = all.slice((page - 1) * perPage, page * perPage);
+    const headers: Record<string, string> = {};
+    if (page * perPage < all.length) {
+      const next = new URL(url);
+      next.searchParams.set("page", String(page + 1));
+      headers.link = `<${next.toString()}>; rel="next"`;
+    }
+    return HttpResponse.json(
+      { total_count: all.length, repository_selection: "selected", repositories },
+      { headers },
+    );
+  }
+
   #contents(params: Record<string, string | readonly string[] | undefined>, ref: string | null) {
     if (!this.#owned(params)) return notFound("repository");
     const sha = this.#resolve(ref ?? undefined);
@@ -2536,6 +2605,17 @@ export class FakeGitHub {
         size: blob?.size ?? 0,
         encoding: "base64",
         content: blob?.content ?? "",
+        html_url: `https://github.com/${this.#owner}/${this.#repo}/blob/${sha}/${path}`,
+      });
+    }
+    if (entry === undefined && path === CONFIG_PATH && this.#defaultConfig) {
+      return HttpResponse.json({
+        type: "file",
+        path,
+        sha: DEFAULT_CONFIG_SHA,
+        size: DEFAULT_CONFIG_TEXT.length,
+        encoding: "base64",
+        content: btoa(DEFAULT_CONFIG_TEXT),
         html_url: `https://github.com/${this.#owner}/${this.#repo}/blob/${sha}/${path}`,
       });
     }
@@ -2597,7 +2677,12 @@ export class FakeGitHub {
     // As GitHub does: a token that asks for a permission the installation lacks is refused whole.
     const held = this.#appPermissions();
     const lacking = Object.keys(body.permissions ?? {}).filter((name) => held[name] === undefined);
-    if (lacking.length > 0 || (this.#refuseTokens && body.permissions !== undefined)) {
+    const contentsOnly =
+      JSON.stringify(body.permissions ?? {}) === JSON.stringify({ contents: "read" });
+    if (
+      lacking.length > 0 ||
+      (this.#refuseTokens && body.permissions !== undefined && !contentsOnly)
+    ) {
       return HttpResponse.json(
         { message: "The permissions requested are not granted to this installation." },
         { status: 422 },

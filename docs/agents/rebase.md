@@ -8,7 +8,7 @@ The label or the comment is also the merge instruction. To withdraw the merge, t
 
 ## The queue
 
-Every labeled pull request enters the repository's rebase queue. So does every pull request a writer comments `/merge` on. The queue is one Durable Object per repository (`REBASE_REPO`). It holds the entries in order and runs one entry at a time. So each rebase lands on the default head that includes the previous entry's merge. Each entry reads the pull request live before it touches anything. So a stale delivery starts at most a run that refuses what it finds.
+Every labeled pull request enters the repository's rebase queue. So does every pull request a writer comments `/merge` on. The queue is one Durable Object per repository the factory serves. It holds the entries in order and runs one entry at a time. So each rebase lands on the default head that includes the previous entry's merge. Each entry reads the pull request live before it touches anything. So a stale delivery starts at most a run that refuses what it finds.
 
 - The factory checks live who added the label. The queue checks the write access of the delivery's sender before it keeps an entry. It ignores a bot's delivery. So a label from someone who cannot push to the repository holds no slot and starts no run. The run then reads the pull request's own label events again. It refuses unless the last person who added the label is a person who can push. If GitHub cannot answer, the delivery fails. It is not dropped.
 - The factory checks who commented `/merge` in the same way. The queue checks the comment's author live before it keeps an entry. The run reads the comment again by its id. It refuses unless the comment is still on the pull request, is still exactly `/merge`, and was written by a person who can push.
@@ -87,11 +87,11 @@ How it merges follows the repository's own configuration, read live on every run
 
 ## Using it on a repository
 
-1. Set `REBASE_REPO` in `apps/factory/cloudflare.config.ts`. The `REBASE_AGENT`, `REBASE_QUEUE_AGENT` and `REBASE_WORKFLOW` bindings go with it.
+1. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.rebase` on. Without the file, or with an invalid one, every agent is off there. The deployment's `REBASE_AGENT`, `REBASE_QUEUE_AGENT` and `REBASE_WORKFLOW` bindings serve every repository.
 2. Commit a skill at `.agents/skills/rebase/SKILL.md`. [This repository's skill](../../.agents/skills/rebase/SKILL.md) is an example. Without one, the factory's default stands in, which says less about your repository.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage and review, so the repository's pull request events reach the factory.
    - It forwards pull request comments that contain `/merge` from `issue_comment`. That runs from the default branch for every pull request, conflicted ones too, and needs no Actions policy.
    - It also forwards the `merge: run` label from `pull_request_target` `labeled` events, and no other label. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, and conflicted pull requests are what the rebase is for.
    - `pull_request_target` runs the relay from the default branch, so a pull request cannot change it. GitHub restricts it on public repositories by default. Allow it in the repository's Actions policy, or those runs fail at startup.
 4. The factory matches labels by name. `merge: run` and `rebase: skip` must exist in the repository before anyone can add them. The factory does not create them (see the README's Deploy steps). Adding `rebase: skip` to a pull request keeps the factory off it. A writer who wants a merge that review cannot make merges the pull request by hand.
-5. `REBASE_REPO` is a list, and each repository has its own queue, so one deployment can rebase for several repositories. A repository turns its deliveries off with `agents.rebase: false`, and its `checks` decide what the rebase verifies ([environments](environments.md)).
+5. Each repository has its own queue, so one deployment can rebase for several repositories. A repository turns its deliveries off with `agents.rebase: false`, and its `checks` decide what the rebase verifies ([environments](environments.md)).

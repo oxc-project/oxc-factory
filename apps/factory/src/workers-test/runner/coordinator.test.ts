@@ -41,9 +41,9 @@ const STATE_KEY = "coordinator";
 /** The repository the coordinator serves: its numeric id, which is the object's name. */
 const REPOSITORY_ID = "1234";
 /**
- * Another repository the deployment serves. `REPO` is what `PLAN_REPO` names in the workers-test
- * config, so a run recorded for this one pins that the coordinator asks about the run's own
- * repository and not the deployment's plan repository.
+ * Another repository the deployment serves. `REPO` is what `FACTORY_REPO` names in the
+ * workers-test config, so a run recorded for this one pins that the coordinator asks about the
+ * run's own repository and not the factory's own.
  */
 const OTHER_REPOSITORY = "oxc-project/oxc";
 const OWNER_ID = "99";

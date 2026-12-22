@@ -1,17 +1,16 @@
 import {
+  type AgentName,
   agentEnabled,
   captainAgent,
-  matchRepository,
   planAgent,
   rebaseQueueAgent,
-  repositories,
   reviewAgent,
   runnerCoordinator,
   triageAgent,
 } from "./agents.ts";
 import { route as routeCaptain, sha256Hex } from "./captain/webhook.ts";
-import { readRepositoryConfig, type RepositoryConfig } from "./environment.ts";
-import { weeklyRunId } from "./filing/weekly.ts";
+import type { RepositoryConfig } from "./environment.ts";
+import { weeklyListRunId } from "./filing/weekly.ts";
 import type { WeeklyParams } from "./filing/weekly-workflow.ts";
 import { appCredentials, connectApp, createScopedToken, Octokit, parseRepo } from "./github.ts";
 import { describeError, log } from "./log.ts";
@@ -36,6 +35,14 @@ import {
   type Trigger as ReviewTrigger,
 } from "./review/webhook.ts";
 import { SANDBOX_PATH, sandboxRoute } from "./runner/route.ts";
+import {
+  canonicalRepository,
+  factoryRepository,
+  type NotServedReason,
+  ownedByFactory,
+  readDeliveryServed,
+  type Served,
+} from "./served.ts";
 import { cronJobs } from "./sweep/cron.ts";
 import { startSweep } from "./sweep/start.ts";
 import {
@@ -82,58 +89,45 @@ async function authorized(request: Request, env: Env): Promise<boolean> {
   );
 }
 
-/** One repository's weekly run: the `weekly` Workflow instance the entry created or joined. */
-interface WeeklyStart {
-  repo: string;
-  id: string;
-}
-
 /**
- * Starts the weekly dependency upgrade (#208) in each repository `PLAN_REPO` lists: one `weekly`
- * Workflow instance per repository (`WeeklyWorkflow`), whose steps read the repository's config,
- * file or find the week's issue and enqueue the `bump` trigger on its plan agent. The entry only
+ * Starts the weekly dependency upgrade (#208): one `weekly` Workflow instance, the list run
+ * (`weeklyListRunId()`), whose steps list the repositories the factory serves with the upgrade on
+ * and start one `weekly` run in each (`WeeklyWorkflow`), which reads the repository's config, files
+ * or finds the week's issue and enqueues the `bump` trigger on its plan agent. The entry only
  * creates the instance: it holds no credential and calls GitHub never. The instance's id is built
- * from the repository and `deliveryId` (`weeklyRunId()`), so a re-delivered cron joins the run it
- * started. A repository whose start fails is logged and left to the next run; the others start.
+ * from `deliveryId`, so a re-delivered cron joins the run it started. Answers the list run's id.
  */
-async function startWeeklyUpgrades(
-  env: Env,
-  week: string,
-  deliveryId: string,
-): Promise<WeeklyStart[]> {
-  const started: WeeklyStart[] = [];
-  for (const repo of repositories(env.PLAN_REPO)) {
-    const id = weeklyRunId(repo, deliveryId);
-    const params: WeeklyParams = { repo, week, deliveryId };
-    try {
-      await env.WEEKLY_WORKFLOW.create({ id, params });
-      log("weekly-started", { runId: id, repo, week });
-      started.push({ repo, id });
-    } catch (error) {
-      // A re-delivered cron: the instance already exists, and the run it started goes on.
-      if (error instanceof Error && /already exists/i.test(error.message)) {
-        log("weekly-joined", { runId: id, repo, week });
-        started.push({ repo, id });
-        continue;
-      }
-      log("weekly-start-failed", { runId: id, repo, week, ...describeError(error) }, "error");
-    }
+async function startWeeklyUpgrades(env: Env, week: string, deliveryId: string): Promise<string> {
+  const id = weeklyListRunId(deliveryId);
+  const params: WeeklyParams = { week, deliveryId };
+  try {
+    await env.WEEKLY_WORKFLOW.create({ id, params });
+    log("weekly-started", { runId: id, week });
+  } catch (error) {
+    // A re-delivered cron: the instance already exists, and the run it started goes on.
+    if (!(error instanceof Error && /already exists/i.test(error.message))) throw error;
+    log("weekly-joined", { runId: id, week });
   }
-  return started;
+  return id;
 }
 
 /**
  * `POST /run`: the weekly dependency upgrade now, instead of waiting for the Monday cron. It is
- * the cron's flow, in each repository `PLAN_REPO` lists, with a manual delivery id, so a manual
- * run never collides with the cron's run; a plan run whose week's board is already there joins
- * it. It answers the first `weekly` run's id, and every run it started.
+ * the cron's flow, with a manual delivery id, so a manual run never collides with the cron's run;
+ * a plan run whose week's board is already there joins it. It answers the list run's id, whose
+ * steps start one run per served repository.
  */
 async function runWeeklyUpgrade(env: Env): Promise<Response> {
   const now = new Date();
   const week = now.toISOString().slice(0, 10);
-  const started = await startWeeklyUpgrades(env, week, `manual-${now.getTime()}`);
-  log("bump-week-started", { week, trigger: "manual", runs: started.length });
-  return Response.json({ id: started[0]?.id ?? null, runs: started }, { status: 202 });
+  try {
+    const id = await startWeeklyUpgrades(env, week, `manual-${now.getTime()}`);
+    log("bump-week-started", { week, trigger: "manual", runId: id });
+    return Response.json({ id }, { status: 202 });
+  } catch (error) {
+    log("weekly-start-failed", { week, trigger: "manual", ...describeError(error) }, "error");
+    return new Response("Could not start the weekly run", { status: 500 });
+  }
 }
 
 /** The `{"issue": N, "repo": "owner/repo"}` request body, or null. `repo` may be left out. */
@@ -147,39 +141,65 @@ async function requestedRun(request: Request): Promise<{ issue: number; repo: un
   return { issue, repo: body?.repo };
 }
 
+/** The answer to a delivery or request whose repository the factory cannot read the config of now. */
+function configUnavailable(): Response {
+  return new Response("Could not read the repository's config; deliver it again", {
+    status: 503,
+  });
+}
+
+/** The reason a not-served answer gives, by `NotServedReason`. */
+const NOT_SERVED: Record<NotServedReason, string> = {
+  owner: "the factory serves only its own owner's repositories",
+  "not-installed": "the App is not installed on the repository",
+  "no-config": "the repository has no .agents/environment.json",
+  "invalid-config": "the repository's .agents/environment.json is invalid",
+};
+
 /**
  * `POST /triage` with `{"issue": N, "repo": "owner/repo"}`: triage an issue now, as a maintainer
- * would. `repo` names which of the repositories `TRIAGE_REPO` lists, and a request that names
- * none means the one repository when the binding lists only one, as a deployment of one
- * repository had it.
+ * would. `repo` must be a repository the factory serves; a request that names none means the
+ * factory's own (`FACTORY_REPO`). A repository it does not serve, or one that turns triage off,
+ * starts nothing; one whose config cannot be read now answers 503.
  */
 async function runTriage(request: Request, env: Env): Promise<Response> {
   const requested = await requestedRun(request);
   if (requested === null) return new Response('Expected {"issue": <number>}', { status: 400 });
-  const listed = repositories(env.TRIAGE_REPO);
-  const repository =
-    requested.repo === undefined
-      ? listed.length === 1
-        ? (listed[0] ?? null)
-        : null
-      : typeof requested.repo === "string"
-        ? matchRepository(env.TRIAGE_REPO, requested.repo)
-        : null;
-  if (repository === null) {
-    return new Response('Expected {"repo": "owner/repo"} that TRIAGE_REPO lists', { status: 400 });
+  if (requested.repo !== undefined && typeof requested.repo !== "string") {
+    return new Response('Expected {"repo": "owner/repo"}', { status: 400 });
+  }
+  let repository: string;
+  try {
+    repository = canonicalRepository(env, requested.repo ?? factoryRepository(env));
+    parseRepo(repository);
+  } catch {
+    return new Response('Expected {"repo": "owner/repo"}', { status: 400 });
   }
   const trigger: Trigger = {
     issue: requested.issue,
     kind: "manual",
     deliveryId: `manual-${Date.now()}`,
   };
+  let served: Served;
+  try {
+    served = await readDeliveryServed(env, repository, trigger.deliveryId);
+  } catch (error) {
+    log(
+      "config-read-failed",
+      { deliveryId: trigger.deliveryId, repo: repository, ...describeError(error) },
+      "error",
+    );
+    return configUnavailable();
+  }
+  if (!served.served) {
+    log("not-served", { repo: repository, trigger, agent: "triage", reason: served.reason });
+    const reason = NOT_SERVED[served.reason];
+    return new Response(`Expected {"repo": "owner/repo"} the factory serves: ${reason}`, {
+      status: 400,
+    });
+  }
   // A repository may turn triage off: the request then starts nothing, and the log says so.
-  const config = await switchConfig(
-    repositoryConfig(env, repository, trigger.deliveryId),
-    repository,
-    trigger.deliveryId,
-  );
-  if (config !== null && !agentEnabled(config, "triage")) {
+  if (!agentEnabled(served.config, "triage")) {
     log("agent-off", { repo: repository, trigger, agent: "triage" });
     return Response.json(
       { disposition: "ignored", reason: "the repository turns triage off" },
@@ -192,62 +212,14 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * The repository's config (`RepositoryConfig`), from its default branch's head through the GitHub
- * API (`readRepositoryConfig()`), never from the delivery or a pull request: on a contents:read
- * token for that repository alone, which reads its config and default branch and nothing else,
- * made here and revoked after the read. A failed read throws, so the delivery fails and GitHub
- * delivers it again; it never reads as another repository's config.
+ * Thrown when a delivery's repository config cannot be read now: the handler answers 503, so the
+ * relay's job fails where a person sees it and an App delivery is delivered again. It never reads
+ * as served or as not served.
  */
-async function repositoryConfig(
-  env: Env,
-  repository: string,
-  deliveryId: string,
-): Promise<RepositoryConfig> {
-  const token = await createScopedToken(appCredentials(env), parseRepo(repository), {
-    contents: "read",
-  });
-  try {
-    const github = new Octokit({ auth: token.token });
-    return await readRepositoryConfig(github, repository, deliveryId);
-  } finally {
-    await token.revoke().catch((error: unknown) => {
-      log("config-token-revoke-failed", { deliveryId, ...describeError(error) }, "warn");
-    });
+class ConfigUnavailable extends Error {
+  constructor(cause: unknown) {
+    super("The repository's config could not be read", { cause });
   }
-}
-
-/**
- * The repository's config (`RepositoryConfig`) for a switch, or null when its read failed. A
- * switch keeps today's behaviour when it cannot be read: the agent stays on, as a repository with
- * no config has it, and the log says the read failed. The re-run rules never read that way
- * (`triageRerun()`): a failed read fails their delivery instead.
- */
-async function switchConfig(
-  read: Promise<RepositoryConfig>,
-  repository: string,
-  deliveryId: string,
-): Promise<RepositoryConfig | null> {
-  try {
-    return await read;
-  } catch (error) {
-    log("config-read-failed", { deliveryId, repository, ...describeError(error) }, "warn");
-    return null;
-  }
-}
-
-/**
- * The re-run rules (`triage.rerun`) of the repository a triage delivery names, read live from its
- * config (`readRepositoryConfig()`), never from the delivery: only for a person's new comment on an
- * open issue of a repository `TRIAGE_REPO` lists, the one delivery they decide.
- */
-async function triageRerun(
-  repository: string | null,
-  event: string,
-  payload: WebhookPayload,
-  configOf: (repository: string) => Promise<RepositoryConfig>,
-): Promise<RerunRules | undefined> {
-  if (repository === null || !readsRerunRules(event, payload)) return undefined;
-  return (await configOf(repository)).triage.rerun;
 }
 
 /**
@@ -262,9 +234,9 @@ async function reviewScopeRules(
   event: string,
   payload: WebhookPayload,
   deliveryId: string,
-  config: RepositoryConfig | null,
+  config: RepositoryConfig,
 ): Promise<ScopeRules> {
-  const scope = config?.review.scope ?? DEFAULT_SCOPE;
+  const scope = config.review.scope;
   if (scope === DEFAULT_SCOPE || event !== "issue_comment" || payload.issue === undefined) {
     return { scope };
   }
@@ -282,37 +254,40 @@ async function reviewScopeRules(
 }
 
 /**
- * Wakes every open approved board after a pull request merged into the plan repository's default
+ * Wakes every open approved board after a pull request merged into the repository's default
  * branch, whatever the delivery's primary route decided (`routeDefaultBranchMerged()`): most
- * merges wake no board otherwise, since the relay forwards no merge the App made. Best effort: its
- * errors are logged, and the delivery's response keeps the primary route's result and its 202.
+ * merges wake no board otherwise, since the relay forwards no merge the App made. Only where the
+ * factory serves the repository with the plan agent on (`planOn()`, whose failed read throws
+ * `ConfigUnavailable`). Best effort past that: the fan-out's errors are logged, and the delivery's
+ * response keeps the primary route's result and its 202.
  */
 async function wakeBoards(
   env: Env,
   event: string,
   payload: WebhookPayload,
-  planRepo: string | null,
+  repository: string,
   deliveryId: string,
+  planOn: () => Promise<boolean>,
 ): Promise<void> {
-  if (planRepo === null) return;
-  const route = routeDefaultBranchMerged(event, payload, planRepo);
+  const route = routeDefaultBranchMerged(event, payload, repository);
   if ("ignore" in route) return;
+  if (!(await planOn())) return;
   const merged: MergedPull = route.merged;
   try {
-    const { github } = await connectApp(appCredentials(env), parseRepo(planRepo));
+    const { github } = await connectApp(appCredentials(env), parseRepo(repository));
     const result = await fanOutMerged({
       github,
-      repo: planRepo,
+      repo: repository,
       merged,
       deliveryId,
       wake: async (trigger) =>
-        (await planAgent(env, planRepo, trigger.issue)).enqueueIfIdle(trigger),
+        (await planAgent(env, repository, trigger.issue)).enqueueIfIdle(trigger),
     });
-    log("plan-fan-out", { repo: planRepo, pr: merged.number, deliveryId, ...result });
+    log("plan-fan-out", { repo: repository, pr: merged.number, deliveryId, ...result });
   } catch (error) {
     log(
       "plan-fan-out-failed",
-      { repo: planRepo, pr: merged.number, ...describeError(error) },
+      { repo: repository, pr: merged.number, ...describeError(error) },
       "error",
     );
   }
@@ -320,15 +295,19 @@ async function wakeBoards(
 
 /**
  * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to the rebase queue (the merge label a writer adds to a pull request of
- * `REBASE_REPO`, or a writer's `/merge` comment on one), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an issue,
- * answers and close-outs in a plan's status comment, and a build branch's pull request
+ * delivery to the rebase queue (the merge label a writer adds to a pull request, or a writer's
+ * `/merge` comment on one), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an
+ * issue, answers and close-outs in a plan's status comment, and a build branch's pull request
  * closing), to triage (other issue events) or to review (other pull request events, a writer's
  * `/review` and `/fix` comments included; review hands a `/fix` to the issue's plan agent, which
  * decides whether a fix round starts), and hands the trigger to the queue, issue's or pull
  * request's agent, which starts or queues the run.
- * The repository's own config decides which agents are on and what the review handles: a delivery
- * for a switched-off agent, or one a `factory` review scope leaves alone, starts nothing.
+ *
+ * Only a repository the factory serves starts anything (`src/served.ts`): one of another owner is
+ * answered at once, and one with no valid `.agents/environment.json` once its config is read. The
+ * repository's own config then decides which agents are on and what the review handles: a
+ * delivery for a switched-off agent, or one a `factory` review scope leaves alone, starts nothing.
+ * A config the handler cannot read now answers 503, so the delivery can be delivered again.
  * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -360,25 +339,95 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Invalid JSON", { status: 400 });
   }
 
-  // One deployment serves several repositories: each list binding names the ones its agent
-  // serves, and the run it starts works on the delivery's own. A delivery from a repository a
-  // route's binding does not list is ignored, as a single binding always ignored another's.
-  const repository = payload.repository?.full_name;
-  const captainRepo = matchRepository(env.CAPTAIN_REPO, repository);
+  const fullName = payload.repository?.full_name;
+  if (fullName === undefined) {
+    const reason = "repository (none)";
+    log("webhook-ignored", { event, action: payload.action, deliveryId, reason });
+    return Response.json({ disposition: "ignored", reason }, { status: 202 });
+  }
+  // A repository of another owner is never served, so it costs no GitHub read.
+  if (!ownedByFactory(env, fullName)) {
+    log("webhook-not-served", {
+      // Not `event`, which would replace the log's own name.
+      githubEvent: event,
+      action: payload.action,
+      deliveryId,
+      repo: fullName,
+      reason: "owner",
+    });
+    return Response.json({ disposition: "ignored", reason: NOT_SERVED.owner }, { status: 202 });
+  }
+  const repository = canonicalRepository(env, fullName);
+  try {
+    return await routeDelivery(env, event, payload, repository, deliveryId);
+  } catch (error) {
+    if (!(error instanceof ConfigUnavailable)) throw error;
+    log(
+      "webhook-config-unavailable",
+      {
+        githubEvent: event,
+        action: payload.action,
+        deliveryId,
+        repo: repository,
+        ...describeError(error.cause),
+      },
+      "error",
+    );
+    return configUnavailable();
+  }
+}
 
-  // The repository's config, read at most once per repository and delivery, by whichever decision
-  // needs it: a route's agent switch, the review's scope, or triage's re-run rules.
-  const configs = new Map<string, Promise<RepositoryConfig>>();
-  const configOf = (repo: string): Promise<RepositoryConfig> => {
-    let config = configs.get(repo);
-    if (!config) {
-      config = repositoryConfig(env, repo, deliveryId);
-      configs.set(repo, config);
-    }
-    return config;
+/**
+ * Routes a signed delivery from `repository`, a repository of the factory's owner, to the agent it
+ * is for, once the repository's config says the factory serves it and leaves that agent on. The
+ * config is read at most once per delivery, by whichever decision needs it first: a route's agent
+ * switch, the review's scope, triage's re-run rules or the merge's fan-out. A failed read throws
+ * `ConfigUnavailable`.
+ */
+async function routeDelivery(
+  env: Env,
+  event: string,
+  payload: WebhookPayload,
+  repository: string,
+  deliveryId: string,
+): Promise<Response> {
+  let read: Promise<Served> | undefined;
+  const served = (): Promise<Served> =>
+    (read ??= readDeliveryServed(env, repository, deliveryId).catch((error: unknown) => {
+      throw new ConfigUnavailable(error);
+    }));
+  const planOn = async (): Promise<boolean> => {
+    const config = await served();
+    return config.served && agentEnabled(config.config, "plan");
   };
-  const switchOf = (repo: string): Promise<RepositoryConfig | null> =>
-    switchConfig(configOf(repo), repo, deliveryId);
+  const notServed = (agent: AgentName, reason: NotServedReason): Response => {
+    log("webhook-not-served", {
+      // Not `event`, which would replace the log's own name.
+      githubEvent: event,
+      action: payload.action,
+      deliveryId,
+      repo: repository,
+      agent,
+      reason,
+    });
+    return Response.json({ disposition: "ignored", reason: NOT_SERVED[reason] }, { status: 202 });
+  };
+  /**
+   * The repository's config when the factory serves it with `agent` on; otherwise the answer that
+   * says why not, logged. `name` is how the answer names the agent.
+   */
+  const gate = async (agent: AgentName, name: string): Promise<RepositoryConfig | Response> => {
+    const config = await served();
+    if (!config.served) return notServed(agent, config.reason);
+    if (!agentEnabled(config.config, agent)) {
+      log("agent-off", { action: payload.action, deliveryId, repo: repository, agent });
+      return Response.json(
+        { disposition: "ignored", reason: `the repository turns ${name} off` },
+        { status: 202 },
+      );
+    }
+    return config.config;
+  };
 
   // The captain's mention is the captain's alone, so its route comes first: a request on a
   // `plan:` issue is never read as an answer, and one on a pull request is never a review. The
@@ -389,22 +438,16 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const captain = routeCaptain(
     event,
     payload,
-    captainRepo ?? "",
+    repository,
     deliveryId,
     await sha256Hex(payload.comment?.body),
   );
   if ("trigger" in captain) {
     const trigger = captain.trigger;
     // A repository may turn the captain off: its delivery starts nothing, and the log says so.
-    const captainConfig = await switchOf(captainRepo!);
-    if (captainConfig !== null && !agentEnabled(captainConfig, "captain")) {
-      log("agent-off", { action: payload.action, deliveryId, repo: captainRepo, agent: "captain" });
-      return Response.json(
-        { disposition: "ignored", reason: "the repository turns the captain off" },
-        { status: 202 },
-      );
-    }
-    const result = await (await captainAgent(env, captainRepo!, trigger.issue)).enqueue(trigger);
+    const gated = await gate("captain", "the captain");
+    if (gated instanceof Response) return gated;
+    const result = await (await captainAgent(env, repository, trigger.issue)).enqueue(trigger);
     log("webhook-routed", {
       event,
       action: payload.action,
@@ -416,22 +459,19 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   }
 
   // A pull request event goes to the rebase queue when it adds the merge label to a pull
-  // request of REBASE_REPO or comments `/merge` on one, and to the plan agent when it closes a build branch's pull request.
-  // Issue events go to the plan agent when they add a plan label, and to triage otherwise; other
-  // pull request events go to review, as a `/review` comment and a `/fix` one do: a `/fix` asks
-  // for a fix round, which review's short run hands to the issue's plan agent to decide.
-  const planRepo = matchRepository(env.PLAN_REPO, repository);
-  const reviewRepo = matchRepository(env.REVIEW_REPO, repository);
-  const triageRepo = matchRepository(env.TRIAGE_REPO, repository);
-  const rebaseRepo = matchRepository(env.REBASE_REPO, repository);
+  // request or comments `/merge` on one, and to the plan agent when it closes a build branch's
+  // pull request. Issue events go to the plan agent when they add a plan label, and to triage
+  // otherwise; other pull request events go to review, as a `/review` comment and a `/fix` one do:
+  // a `/fix` asks for a fix round, which review's short run hands to the issue's plan agent to
+  // decide.
   const prEvent = isPullRequestEvent(event, payload);
-  const rebase = prEvent ? routeRebase(event, payload, rebaseRepo ?? "", deliveryId) : null;
+  const rebase = prEvent ? routeRebase(event, payload, repository, deliveryId) : null;
   const plan =
     rebase && "trigger" in rebase
       ? null
       : prEvent
-        ? routeBuildClosed(event, payload, planRepo ?? "", deliveryId)
-        : routePlan(event, payload, planRepo ?? "", deliveryId);
+        ? routeBuildClosed(event, payload, repository, deliveryId)
+        : routePlan(event, payload, repository, deliveryId);
   // A `/merge` comment the rebase route ignores is still the queue's to explain, not review's.
   const mergeCommand = event === "issue_comment" && isMergeCommand(payload.comment?.body);
   const agent =
@@ -442,33 +482,38 @@ async function webhook(request: Request, env: Env): Promise<Response> {
         : prEvent
           ? "review"
           : "triage";
-  // The review's scope is the repository's to ask for, so the route reads it before it decides,
-  // as triage's route reads its re-run rules.
-  const reviewRules: ScopeRules =
-    agent === "review" && reviewRepo !== null
-      ? await reviewScopeRules(
-          env,
-          reviewRepo,
-          event,
-          payload,
-          deliveryId,
-          await switchOf(reviewRepo),
-        )
-      : { scope: DEFAULT_SCOPE };
+  // The review's scope and triage's re-run rules are the repository's to ask for, so the route
+  // reads them before it decides: a repository the factory does not serve has none.
+  let reviewRules: ScopeRules = { scope: DEFAULT_SCOPE };
+  let rerun: RerunRules | undefined;
+  if (agent === "review" || (agent === "triage" && readsRerunRules(event, payload))) {
+    const config = await served();
+    if (!config.served) {
+      const answer = notServed(agent, config.reason);
+      await wakeBoards(env, event, payload, repository, deliveryId, planOn);
+      return answer;
+    }
+    if (agent === "review") {
+      reviewRules = await reviewScopeRules(
+        env,
+        repository,
+        event,
+        payload,
+        deliveryId,
+        config.config,
+      );
+    } else {
+      rerun = config.config.triage.rerun;
+    }
+  }
   const routed =
     agent === "rebase"
       ? rebase!
       : agent === "plan"
         ? plan!
         : agent === "review"
-          ? routeReview(event, payload, reviewRepo ?? "", deliveryId, reviewRules)
-          : routeTriage(
-              event,
-              payload,
-              triageRepo ?? "",
-              deliveryId,
-              await triageRerun(triageRepo, event, payload, configOf),
-            );
+          ? routeReview(event, payload, repository, deliveryId, reviewRules)
+          : routeTriage(event, payload, repository, deliveryId, rerun);
   if ("ignore" in routed) {
     log("webhook-ignored", {
       event,
@@ -477,51 +522,37 @@ async function webhook(request: Request, env: Env): Promise<Response> {
       agent,
       reason: routed.ignore,
     });
-    // A merge into the plan repository's default branch wakes the boards even when the primary
-    // route ignores it, as review's route ignores a closed pull request.
-    await wakeBoards(env, event, payload, planRepo, deliveryId);
+    // A merge into the repository's default branch wakes the boards even when the primary route
+    // ignores it, as review's route ignores a closed pull request.
+    await wakeBoards(env, event, payload, repository, deliveryId, planOn);
     return Response.json({ disposition: "ignored", reason: routed.ignore }, { status: 202 });
   }
   const trigger = routed.trigger;
-  // A route answers with a trigger only when the delivery's repository is one its binding lists,
-  // so each of these names the repository that route matched.
-  const agentRepo =
-    agent === "rebase"
-      ? rebaseRepo!
-      : agent === "plan"
-        ? planRepo!
-        : agent === "review"
-          ? reviewRepo!
-          : triageRepo!;
   // A repository may turn the agent off: a delivery for a switched-off agent starts nothing, and
   // the log names the switch that did it. Read from the repository's config, never the delivery.
-  const config = await switchOf(agentRepo);
-  if (config !== null && !agentEnabled(config, agent)) {
-    log("agent-off", { action: payload.action, deliveryId, repo: agentRepo, agent });
-    await wakeBoards(env, event, payload, planRepo, deliveryId);
-    return Response.json(
-      { disposition: "ignored", reason: `the repository turns ${agent} off` },
-      { status: 202 },
-    );
+  const gated = await gate(agent, agent);
+  if (gated instanceof Response) {
+    await wakeBoards(env, event, payload, repository, deliveryId, planOn);
+    return gated;
   }
   const result =
     agent === "rebase"
-      ? await rebaseQueueAgent(env, rebaseRepo!).add(trigger as RebaseTrigger)
+      ? await rebaseQueueAgent(env, repository).add(trigger as RebaseTrigger)
       : agent === "review"
         ? await (
-            await reviewAgent(env, reviewRepo!, (trigger as ReviewTrigger).pr)
+            await reviewAgent(env, repository, (trigger as ReviewTrigger).pr)
           ).enqueue(trigger as ReviewTrigger)
         : agent === "plan"
           ? await (
-              await planAgent(env, planRepo!, (trigger as PlanTrigger).issue)
+              await planAgent(env, repository, (trigger as PlanTrigger).issue)
             ).enqueue(trigger as PlanTrigger)
           : await (
-              await triageAgent(env, triageRepo!, (trigger as Trigger).issue)
+              await triageAgent(env, repository, (trigger as Trigger).issue)
             ).enqueue(trigger as Trigger);
   log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
   // After the primary enqueue, so the board whose own pull request merged is not started beside
   // its own advance.
-  await wakeBoards(env, event, payload, planRepo, deliveryId);
+  await wakeBoards(env, event, payload, repository, deliveryId, planOn);
   return Response.json(result, { status: 202 });
 }
 
@@ -531,10 +562,9 @@ export default {
    *   FACTORY_WEBHOOK_SECRET).
    * - `POST /run`, `POST /triage`: manual runs, with
    *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/run` starts the weekly dependency upgrade
-   *   now, as the cron does, in each repository `PLAN_REPO` lists: it files the week's issue and
-   *   starts its board. `/triage` takes `{"issue": N, "repo": "owner/repo"}`;
-   *   `repo` may be left out only when `TRIAGE_REPO` lists one repository, and then the run is
-   *   on that one.
+   *   now, as the cron does, in each repository the factory serves with it on: it files the
+   *   week's issue and starts its board. `/triage` takes `{"issue": N, "repo": "owner/repo"}`,
+   *   a repository the factory serves; left out, `repo` is the factory's own (`FACTORY_REPO`).
    * - `GET /sandbox`: the relay's WebSocket upgrade, carrying the run's GitHub OIDC token in
    *   `x-factory-oidc`. The route verifies it and forwards the upgrade to the repository's
    *   coordinator, which claims the run (`src/runner/route.ts`).
@@ -586,10 +616,14 @@ export default {
     if (!jobs.includes("weekly")) return;
     // The week's date, and the delivery id too, so a cron delivered twice starts one run.
     const week = new Date(controller.scheduledTime).toISOString().slice(0, 10);
-    // One `weekly` run per repository `PLAN_REPO` lists, which files the week's issue and starts
-    // it as a board the factory approves itself (#208). A repository whose start fails is logged
-    // and left to the next cron; the others still run.
-    const started = await startWeeklyUpgrades(env, week, week);
-    log("bump-week-started", { week, trigger: "cron", runs: started.length });
+    // The list run, which starts one `weekly` run per repository the factory serves with the
+    // upgrade on; each files the week's issue and starts it as a board the factory approves
+    // itself (#208). A start that fails is logged and left to the next cron.
+    try {
+      const id = await startWeeklyUpgrades(env, week, week);
+      log("bump-week-started", { week, trigger: "cron", runId: id });
+    } catch (error) {
+      log("weekly-start-failed", { week, trigger: "cron", ...describeError(error) }, "error");
+    }
   },
 } satisfies ExportedHandler<Env>;

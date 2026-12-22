@@ -2,12 +2,12 @@
  * The agents' Durable Objects, by what each one is for. The bindings refer to this Worker by
  * name, so their generated types are untyped.
  *
- * One deployment may serve several repositories: `TARGET_REPO`, `TRIAGE_REPO`, `REVIEW_REPO`,
- * `PLAN_REPO`, `REBASE_REPO` and `CAPTAIN_REPO` list them (see `repositories()`), and every
- * instance is named after the repository it serves (`${repository}#${issue}`), so two
- * repositories' issues with the same number never share a conversation, a sandbox or a run
- * queue. The lookups below take the repository their run works on, and each agent answers its
- * own (`repositoryOf()` of its name).
+ * One deployment serves several repositories: every repository of the factory's owner that has
+ * the App installed and a valid `.agents/environment.json` (`src/served.ts`). Every instance is
+ * named after the repository it serves (`${repository}#${issue}`), so two repositories' issues
+ * with the same number never share a conversation, a sandbox or a run queue. The lookups below
+ * take the repository their run works on, and each agent answers its own (`repositoryOf()` of its
+ * name).
  */
 import { getAgentByName } from "agents";
 import type { BuildAgent } from "./build/agent.ts";
@@ -22,26 +22,6 @@ import type { RunnerCoordinator } from "./runner/coordinator.ts";
 import type { TriageAgent } from "./triage/agent.ts";
 
 /**
- * The repositories a list binding names: `owner/repo` values separated by commas, or by any
- * whitespace. A binding that names one repository is a list of one.
- */
-export function repositories(binding: string): string[] {
-  return binding.split(/[\s,]+/).filter((repository) => repository !== "");
-}
-
-/** The repository `binding` lists that `fullName` names, in the list's own spelling, or null. */
-export function matchRepository(binding: string, fullName: string | undefined): string | null {
-  if (fullName === undefined) return null;
-  const wanted = fullName.toLowerCase();
-  return repositories(binding).find((repository) => repository.toLowerCase() === wanted) ?? null;
-}
-
-/** Whether `binding` lists `repository`, whatever the case of either. */
-export function servesRepository(binding: string, repository: string): boolean {
-  return matchRepository(binding, repository) !== null;
-}
-
-/**
  * An agent a repository may turn off: the names of `.agents/environment.json`'s `agents` keys
  * that stand for an agent of the factory (`self_filing` is not one: it is what the runs do, not
  * an agent of its own). Each is also the name its agent logs under (`agentName`).
@@ -49,9 +29,10 @@ export function servesRepository(binding: string, repository: string): boolean {
 export type AgentName = "build" | "bump-deps" | "captain" | "plan" | "rebase" | "review" | "triage";
 
 /**
- * Whether the repository's config leaves `agent` on (`agents` in `.agents/environment.json`),
- * which every switch is by default: a repository that names none behaves as the factory always
- * has. Read from the repository's default branch, never from a delivery that would start the run.
+ * Whether the repository's config leaves `agent` on (`agents` in `.agents/environment.json`):
+ * a key the file leaves out is on, and a repository with no valid file has every switch off
+ * (`UNSERVED_CONFIG`). Read from the repository's default branch, never from a delivery that would
+ * start the run.
  */
 export function agentEnabled(config: Pick<RepositoryConfig, "agents">, agent: AgentName): boolean {
   return config.agents[agent];

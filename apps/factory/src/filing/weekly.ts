@@ -21,6 +21,16 @@ export function weeklyRunId(repo: string, deliveryId: string): string {
   return `weekly-${repo}-${deliveryId}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 100);
 }
 
+/**
+ * The instance id of the weekly run that lists the served repositories for `deliveryId` and starts
+ * each one's run (`weeklyRunId()`): one per delivery, so a re-delivered cron joins it. It never
+ * names a repository's run: after `weekly-` a repository's id has its owner's name, which GitHub
+ * never starts with `-`.
+ */
+export function weeklyListRunId(deliveryId: string): string {
+  return `weekly--list-${deliveryId}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 100);
+}
+
 /** The week's issue's key: one issue per week, whatever day of it a run files. */
 export function weekKey(week: string): string {
   return `bump:week:${week}`;

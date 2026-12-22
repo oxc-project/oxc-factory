@@ -35,10 +35,10 @@ So when a request needs a write, the reply says in one line what a maintainer wo
 
 ## Using it on a repository
 
-1. Set `CAPTAIN_REPO` in `apps/factory/cloudflare.config.ts` to the repository the captain answers on.
+1. Make sure the factory serves the repository: the factory's owner owns it, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.captain` on. Without the file, or with an invalid one, every agent is off there.
 2. Commit a skill at `.agents/skills/captain/answer/SKILL.md`. [This repository's skill](../../.agents/skills/captain/answer/SKILL.md) is an example. Without one, the factory's default stands in.
 3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), so the repository's comment events reach the factory (step 4 of [Deploy](../../README.md#deploy)).
-4. The captain also reads the other public repositories that `.agents/captain.json` in `CAPTAIN_REPO` lists. Commit the file there:
+4. The captain also reads the other public repositories that `.agents/captain.json` in the factory's own repository (`FACTORY_REPO`) lists. Commit the file there:
 
    ```json
    { "repositories": ["owner/one", "owner/two"] }
