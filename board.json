@@ -5,12 +5,12 @@
   "direction": {
     "title": "Triage says less: short comments, and nothing on a writer's own feature request",
     "sha256": "2113cdb0dfb259b69450c1e7a98b080c966441bf69350e59bd2b8ace2bf5965f",
-    "updated_at": "2026-12-22T12:19:14Z"
+    "updated_at": "2026-12-22T15:01:52Z"
   },
-  "base_sha": "2069f4721b858bafb0b78788f2bdd1513ab78901",
-  "plan_run": "plan-378-actions-51055677285",
-  "planned_at": "2026-12-22T12:33:52.406Z",
-  "summary": "Triage says less, before the factory writes on oxc. A report shows the headline, a summary cut at 60 words, one sentence each for the hand-off, owner, duplicate and next step, and the questions in full; the reproduction, root cause and reasons fold into one escaped section. Two new keys, `triage.comment_on_writer_features` and `triage.assign_owners` (default true), leave a writer's own feature request with labels only — only a command run still comments (q1: a) — and can assign nobody. A comment's run flips no state label unless its judgment is new or it fails; the oxc pack sets both keys false.",
+  "base_sha": "1e6bbf01057ae18b7c7e63f9730ef55f0e80d05e",
+  "plan_run": "plan-378-actions-51089922586",
+  "planned_at": "2026-12-22T15:11:18.695Z",
+  "summary": "Triage says less, before the factory writes on oxc. A report shows the headline, a summary cut at 60 words, one sentence each for hand-off, owner, duplicate and next step, and the questions in full; the reproduction, root cause and reasons fold into one escaped section. Two new keys, `triage.comment_on_writer_features` and `triage.assign_owners` (default true), leave a writer's own feature request with labels only — only a command run still comments (q1: a) — and can assign nobody. A comment's run flips no state label unless its judgment is new or it fails; the oxc pack sets both keys false.",
   "questions": [
     {
       "id": "q2",
@@ -64,23 +64,26 @@
         "apps/factory/src/triage/report.ts",
         "apps/factory/src/triage/report.test.ts",
         "apps/factory/src/triage/prompt.test.ts",
-        "apps/factory/src/workers-test/workflows/triage.test.ts"
+        "apps/factory/src/workers-test/workflows/triage.test.ts",
+        "apps/factory/src/markdown.ts"
       ],
       "changes": [
         "apps/factory/src/triage/report.ts",
         "apps/factory/src/triage/report.test.ts",
         "apps/factory/src/triage/prompt.test.ts",
-        "apps/factory/src/workers-test/workflows/triage.test.ts"
+        "apps/factory/src/workers-test/workflows/triage.test.ts",
+        "apps/factory/src/markdown.ts"
       ],
-      "brief": "Rework `renderComment()` in `apps/factory/src/triage/report.ts` so a report reads in seconds, with the evidence one click away. This task is the renderer only, and every repository gets it: the direction decides there is no switch. Read `renderComment()`, `renderHandOff()`, `renderOwners()`, `nextStep()` and the tests in `report.test.ts` first; `noHtml()` in `apps/factory/src/plan/report.ts` shows the escaping.\n\n**Visible:** the `### Triage:` headline, as today; the summary, cut to at most 60 words — keep its last whole sentence that fits, and when the first sentence alone is too long, cut at a word with an ellipsis; the status line (`**Kind:** … finding … **Confidence:** … **Label:** …`); at most one sentence each for the hand-off or the owner, a possible duplicate, and the next step; the reporter's questions, in full, under `#### What I need`.\n\n**One folded `<details>` section** holds the full summary when it was cut, the reproduction steps, the fenced reproduction evidence, the root cause, the feature's `rationale`, and `nextStep()`'s reason.\n\nAgent prose inside the folded section cannot close it or swallow the footer: escape every `<` outside code spans the way `noHtml()` does, and close a code fence the agent left open.\n\nKeep `commentMarker()`, the footer and `failureComment()` as they are; `agentMarkdown` still renders agent text with `comment: true`. Each one-sentence line keeps what it must say: for the hand-off, whether the bug went to the plan agent and what starts the build (an approved board or a writer's `plan: approved`), or why not — keeping the pull request's number when an open one stopped the hand-off (`closingPullReason()`); for the owner, who was assigned or that a maintainer decides; for a duplicate, the issue number; for the next step, the label to add and that only a writer adds it.\n\nAdd an `OwnerOutcome` status meaning the repository's config turned assignment off, whose sentence says a maintainer decides; t03 returns it, for a quiet run's logged report too. `triage/prompt.test.ts` asserts `renderHandOff()`'s text and `workers-test/workflows/triage.test.ts` asserts posted comment bodies: update their assertions on today's comment text, or `vp run ready` cannot pass. What a bug hand-off carries (`bugHandOff()`, `handOffFiles()`, their caps) does not change.",
+      "brief": "Rework `renderComment()` in `apps/factory/src/triage/report.ts` so a report reads in seconds, with the evidence one click away. This task is the renderer only, and every repository gets it: the direction decides there is no switch. Read `renderComment()`, `renderHandOff()`, `renderOwners()`, `renderShadow()`, `nextStep()` and the tests in `report.test.ts` first. `noHtml()` in `apps/factory/src/plan/report.ts` shows the `<` escaping; `fence()` and `fencedBlocks()` (private) in `apps/factory/src/markdown.ts` show the fence handling, and `prose()` in `plan/report.ts` the whole-text fallback.\n\n**Visible:** the `### Triage:` headline, as today; the summary, cut to at most 60 words — keep its last whole sentence that fits, and when the first sentence alone is too long, cut at a word with an ellipsis. A sentence ends only where whitespace or the end of the text follows its full stop, so `file.rs:12` and `v1.2` end none. Then the status line (`**Kind:** … finding … **Confidence:** … **Label:** …`); at most one sentence each for the hand-off or the owner, a possible duplicate, and the next step; the reporter's questions, in full, under `#### What I need`.\n\n**One folded `<details>` section** holds the full summary when it was cut, the reproduction steps, the fenced reproduction evidence, the root cause, the feature's `rationale`, and `nextStep()`'s reason.\n\n**Escaping.** Agent prose must not close the folded section or swallow the footer. Escape `<` the way `noHtml()` does, but only outside fenced code blocks: text inside a fence keeps its `<` as written, so `Vec<u8>` in a closed ```rust block stays `Vec<u8>`. Where the fences are uncertain — unclosed, indented, nested or `~~~`, the cases `fencedBlocks()` answers with none — show the whole text with `fence()`, as `prose()` does. `apps/factory/src/markdown.ts` is in this task's area: export `fencedBlocks()` and put the fence-aware escape beside it, or keep the escape local to `triage/report.ts`; do not copy `fencedBlocks()`'s logic. The visible summary gets the same treatment after the cut: a cut inside a fence leaves it open, so the cut text becomes one `fence()` block and swallows neither the status line, the folded section nor the footer. `renderShadow()` stays visible in full, as today; the one-sentence rule does not cover it.\n\nKeep `commentMarker()`, the footer and `failureComment()` as they are; `agentMarkdown` still renders agent text with `comment: true`. Each one-sentence line keeps what it must say: for the hand-off, whether the bug went to the plan agent and what starts the build (an approved board or a writer's `plan: approved`), or why not — keeping the pull request's number when an open one stopped the hand-off (`closingPullReason()`); for the owner, who was assigned or that a maintainer decides; for a duplicate, the issue number; for the next step, the label to add and that only a writer adds it.\n\nAdd an `OwnerOutcome` status meaning the repository's config turned assignment off, whose sentence says a maintainer decides; t03 returns it, for a quiet run's logged report too. `triage/prompt.test.ts` asserts `renderHandOff()`'s text and `workers-test/workflows/triage.test.ts` asserts posted comment bodies: update their assertions on today's comment text, or `vp run ready` cannot pass. What a bug hand-off carries (`bugHandOff()`, `handOffFiles()`, their caps) does not change.",
       "done": [
         "`vp run ready` passes, with `triage/prompt.test.ts` and `workers-test/workflows/triage.test.ts` updated to the new comment text.",
         "`report.test.ts` renders the visible part of every kind of report: a confirmed bug, not reproduced, needs info with questions, a feature accepted, declined and discussed, and a duplicate.",
-        "A test cuts an over-long summary after its last whole sentence that fits, and another at a word with an ellipsis when the first sentence is too long; each shows the full summary in the folded section.",
+        "A test cuts an over-long summary after its last whole sentence that fits, and another at a word with an ellipsis when the first is too long; a full stop followed by anything but whitespace or the text end, as in `file.rs:12` or `v1.2`, ends no sentence; each cut shows the full summary folded.",
         "A test keeps the reporter's questions visible in full, and shows the reproduction steps, evidence, root cause, `nextStep()`'s reason and the recommendation's reasons only in the folded section.",
         "A test renders one-sentence hand-off, owner, duplicate and next-step lines, including the assignment-off owner sentence and the hand-off line keeping the closing pull request's number.",
         "A test shows a root cause holding `</details>`, and one holding an unclosed code fence, cannot close the folded section or swallow the footer.",
-        "`bugHandOff()` and what a hand-off carries are unchanged."
+        "A test shows a closed ```rust block holding `Vec<u8>` and a blank line keeps `Vec<u8>` as written, and a summary cut inside a fence swallows nothing below it.",
+        "`renderShadow()` stays visible in full; `bugHandOff()` and what a hand-off carries are unchanged."
       ],
       "size": "M",
       "build": "factory",
@@ -106,14 +109,14 @@
         "apps/factory/src/triage/report.ts",
         "apps/factory/src/workers-test/workflows/triage.test.ts"
       ],
-      "brief": "Wire the behavior the two keys and the direction ask for, in the triage agent's own code. t01 provides the config keys, t02 the short renderer and the assignment-off owner outcome. Read `TriageWorkflow.#triage()` in `apps/factory/src/triage/workflow.ts` (the `read-config`, `load-issue`, `keep-triage`, `comment`, `labels` and `shadow-report` steps, `#assignOwners()` and the #377 hand-off rules), `SYSTEM_PROMPT`, `rerunText()` and `investigatePrompt()` in `triage/prompt.ts`, `loadIssue()` in `triage/issue.ts`, and the feature, comment-rerun and shadow tests in `workers-test/workflows/triage.test.ts` first.\n\n1. **Quiet on writers' feature requests.** When `comment_on_writer_features` is false, the investigation's kind is `feature`, the issue's author can push — `hasWriteAccess()` called live in a step, never read from issue text — and the trigger is per the settled q1 (answer a): only a command run (`/triage` or any command the repository names) comments; an opening, a reopening, any comment, the author's reply and a manual start all stay quiet. A quiet run posts no comment, assigns nobody, runs the `labels` step as usual (the state label and the classification labels), records the run end, and logs the rendered report so the run's page shows it, as a shadow run logs `shadow-report`; the logged report uses t02's assignment-off owner outcome. Per q2: whether a quiet run whose investigation ends `triage: needs info`, with questions for the author, posts the comment with them. Shadow wins: a quiet run in shadow mode writes no labels, and its logged report keeps the shadow record (#377's fast-path decision).\n2. **`assign_owners` false:** `#assignOwners()` assigns nobody; the owner outcome is the assignment-off one, whose sentence says a maintainer decides. An issue that already has an assignee keeps today's `already-assigned` outcome and its assignees.\n3. **A `comment` trigger's run sets no `triage: in progress`** in `load-issue`. When the model judges the comment changes nothing, `keep-triage` then writes nothing to GitHub: the kept state label was never removed. It still records the run end and logs the skip. Every other trigger keeps today's labels, and a failed run still sets `triage: failed` and posts `failureComment()` as today.\n4. **A `reply` on an issue no longer `triage: needs info`** — which `loadIssue()` skips today — goes on as a `comment` run when `any_comment` is on: a comment's run now leaves the label while it works, so the author's reply would otherwise be skipped. The downgraded run follows every comment-run rule: kept state, rerun text, no label flip.\n5. **`read-config`:** carry both keys in its flat result; a replay of a run whose `read-config` ran before the keys existed means `true`, as `skillPath` and `fastPathPaths` do.\n6. **`rerunText()`:** the prompt must not claim an earlier report exists when the issue has none. `loadIssue()` must tell the workflow whether a report comment exists among all the comments it read, not only the recent slice it returns (`lastReportAt()`), and `investigatePrompt()` must word the three cases: an earlier report, one older than the comments shown, and none.\n7. **Neutral text:** `SYSTEM_PROMPT` (\"the code owners the factory assigns\"), the prompt's step 4 (\"The factory assigns the issue to those files' code owners\") and the schema text for `feature.paths` in `report.ts` say the factory assigns only where the repository's config asks.\n\nAdd workflow tests next to the existing feature, comment-rerun and shadow tests, using `configure()` and `fakeGitHub().seedPermission()`: both keys on and off, for a feature request whose author can push and one who cannot; a writer's `/triage` still commenting; the needs-info case per q2; a \"thanks\" comment under `any_comment: true` leaving the issue's labels and label events untouched (the fake records `labeled`/`unlabeled` events for the App's writes); a comment with new facts on a quiet issue — one the factory left with labels only — setting the new state label; the reply downgrade; a quiet run in shadow mode. Extend `workers-test/fakes/github.ts` only where a test needs it. `bugHandOff()` and the fast-path rules do not change.",
+      "brief": "Wire the behavior the two keys and the direction ask for, in the triage agent's own code. t01 provides the config keys, t02 the short renderer, the fence-aware escape and the assignment-off owner outcome. Read `TriageWorkflow.#triage()` in `apps/factory/src/triage/workflow.ts` (the `read-config`, `load-issue`, `keep-triage`, `comment`, `labels` and `shadow-report` steps, `#assignOwners()` and the #377 hand-off rules), `SYSTEM_PROMPT`, `rerunText()` and `investigatePrompt()` in `triage/prompt.ts`, `loadIssue()` in `triage/issue.ts`, `rerunRefusal()` and `MAX_FAILED_RUNS` in `triage/webhook.ts`, and the feature, comment-rerun and shadow tests in `workers-test/workflows/triage.test.ts` first.\n\n1. **Quiet on writers' feature requests.** When `comment_on_writer_features` is false, the investigation's kind is `feature`, the issue's author can push — `hasWriteAccess()` called live in a step, never read from issue text — and the trigger is per the settled q1 (answer a): only a command run (`/triage` or any command the repository names) comments; an opening, a reopening, any comment, the author's reply and a manual start all stay quiet. A quiet run posts no comment, assigns nobody, runs the `labels` step as usual (the state label and the classification labels), records the run end, and logs the rendered report so the run's page shows it, as a shadow run logs `shadow-report`; the logged report uses t02's assignment-off owner outcome. Per q2: whether a quiet run whose investigation ends `triage: needs info`, with questions for the author, posts the comment with them. A quiet run in shadow mode is a plain shadow run: it writes nothing and logs `shadow-report`. Quiet runs are feature requests, and a feature has no shadow record.\n2. **`assign_owners` false:** `#assignOwners()` assigns nobody; the owner outcome is the assignment-off one, whose sentence says a maintainer decides. An issue that already has an assignee keeps today's `already-assigned` outcome and its assignees.\n3. **A `comment` trigger's run sets no `triage: in progress`** in `load-issue`. When the model judges the comment changes nothing, `keep-triage` then writes nothing to GitHub: the kept state label was never removed. It still records the run end and logs the skip. Every other trigger keeps today's labels, and a failed run still sets `triage: failed` and posts `failureComment()` as today.\n4. **A `reply` on an issue no longer `triage: needs info`** — which `loadIssue()` skips today — goes on as a `comment` run when `any_comment` is on: a comment's run now leaves the label while it works, so the author's reply would otherwise be skipped. The downgraded run follows every comment-run rule: kept state, rerun text, no label flip. It is still the author's reply, so the stop after three failed runs in a row (`MAX_FAILED_RUNS` in `rerunRefusal()`) does not apply to it.\n5. **`read-config`:** carry both keys in its flat result; a replay of a run whose `read-config` ran before the keys existed means `true`, as `skillPath` and `fastPathPaths` do.\n6. **`rerunText()`:** the prompt must not claim an earlier report exists when the issue has none. `loadIssue()` must tell the workflow whether a report comment exists among all the comments it read, not only the recent slice it returns (`lastReportAt()`), and `investigatePrompt()` must word the three cases: an earlier report, one older than the comments shown, and none.\n7. **Neutral text:** `SYSTEM_PROMPT` (\"advice to the code owners the factory assigns\"), the prompt's investigate step 4 (\"The factory assigns the issue to those files' code owners\") and the schema text for `feature.paths` in `report.ts` say the factory assigns the code owners unless the repository's config turns it off, since `assign_owners` defaults to on.\n\nAdd workflow tests next to the existing feature, comment-rerun and shadow tests, using `configure()` and `fakeGitHub().seedPermission()`: both keys on and off, for a feature request whose author can push and one who cannot; a writer's `/triage` still commenting; the needs-info case per q2; a \"thanks\" comment under `any_comment: true` leaving the issue's labels and label events untouched (the fake records `labeled`/`unlabeled` events for the App's writes); a comment with new facts on a quiet issue — one the factory left with labels only — setting the new state label; the reply downgrade, exempt from the three-failures stop; a quiet run in shadow mode. Extend `workers-test/fakes/github.ts` only where a test needs it. `bugHandOff()` and the fast-path rules do not change.",
       "done": [
         "`vp run ready` passes.",
-        "Workflow tests cover `comment_on_writer_features` on and off for an author who can push and one who cannot: off plus a non-command trigger means labels, no comment, no assignee and the report in the run's log; a command run still comments; the needs-info case behaves per q2.",
+        "Workflow tests cover `comment_on_writer_features` on and off for an author who can push and one who cannot: off plus a non-command trigger means labels, no comment, no assignee and the report in the run log; a command run still comments; the needs-info case behaves per q2.",
         "A workflow test with `assign_owners: false` shows no assignee and the comment's owner sentence says a maintainer decides; with the key on, the owner is assigned as today.",
-        "A workflow test shows a \"thanks\" comment under `any_comment: true` posts nothing and leaves the issue's labels and label events unchanged; a comment with new facts on a quiet issue sets the new state label.",
-        "A workflow test shows a `reply` on an issue no longer labeled `triage: needs info` goes on as a `comment` run under `any_comment`, with kept state and rerun text.",
-        "A workflow test shows a quiet run in shadow mode writes no labels and its logged report keeps the shadow record.",
+        "A workflow test shows a thanks comment under `any_comment: true` posts nothing and leaves the issue's labels and label events unchanged; a comment with new facts on a quiet issue sets the new state label.",
+        "A workflow test shows a `reply` on an issue no longer labeled `triage: needs info` goes on as a `comment` run under `any_comment`, with kept state and rerun text; the stop after three failed runs in a row does not apply to it.",
+        "A workflow test shows a quiet run in shadow mode writes nothing and logs `shadow-report`, as any shadow run; a feature has no shadow record.",
         "`triage/prompt.test.ts` covers a comment run's prompt with an earlier report, with one older than the comments shown, and with none, claiming an earlier report only where one exists.",
         "`read-config` carries both keys in its flat result, `true` on a replay that lacks them; `bugHandOff()` and the fast-path rules are unchanged."
       ],
@@ -149,15 +152,15 @@
         "README.md",
         "apps/website/src/agents.ts"
       ],
-      "brief": "The board's last task: it builds after the others merged, so its clone holds their code. Bring the words up to date with what landed; no code changes. Read AGENTS.md's `### triage` section (line 322), `docs/agents/triage.md`, `docs/agents/environments.md`'s key table, the oxc pack in `docs/onboarding/oxc/`, the default skill `.agents/skills/triage/SKILL.md`, `README.md`'s agents table (its triage row) and `apps/website/src/agents.ts` first.\n\n- **AGENTS.md, `### triage`:** the short comment with its folded section and the 60-word cut; the two keys and what each switches; that a comment-triggered run sets no state label until its judgment is new or it fails. Keep its bullets true: the one on feature assignees (`find-owners`) now follows `assign_owners`, and `nextStep()`'s reason sits in the folded section.\n- **`docs/agents/triage.md`:** the comment's visible part and folded section; the quiet rule on a writer's own feature request (labels only, the report on the run's page); assignment off, the comment saying a maintainer decides; the `any_comment` paragraph's new label behavior; and the `Using it on a repository` step 5 listing both keys.\n- **`docs/agents/environments.md`:** a row for each key next to `triage.fast_path`, default `true`.\n- **The oxc pack:** `docs/onboarding/oxc/environment.json` sets both keys to `false`; `README.md` and `triage-skill.md` describe the quiet behavior and stop saying the factory assigns code owners (oxc's area label sorts the issue, per the direction's Decided 3).\n- **`.agents/skills/triage/SKILL.md`:** the factory assigns an issue to its code owners unless the repository's config turns it off — the key defaults to on.\n- **`README.md` and `apps/website/src/agents.ts`:** the triage row and the website's agent text say feature requests are assigned to their code owners only where the repository's config asks.",
+      "brief": "The board's last task: it builds after the others merged, so its clone holds their code. Bring the words up to date with what landed; no code changes. Read AGENTS.md's `### triage` section (line 322), `docs/agents/triage.md`, `docs/agents/environments.md`'s key table, the oxc pack in `docs/onboarding/oxc/`, the default skill `.agents/skills/triage/SKILL.md`, `README.md`'s agents table (its triage row) and `apps/website/src/agents.ts` first.\n\n- **AGENTS.md, `### triage`:** the short comment with its folded section and the 60-word cut; the two keys and what each switches; that a comment-triggered run sets no state label until its judgment is new or it fails; that a reply that goes on as a `comment` run is still the author's reply, so the three-failures stop does not apply to it. Keep its bullets true: the one on feature assignees (`find-owners`) now follows `assign_owners`, and `nextStep()`'s reason sits in the folded section.\n- **`docs/agents/triage.md`:** the comment's visible part and folded section; the quiet rule on a writer's own feature request (labels only, the report on the run's page); assignment off, the comment saying a maintainer decides; the `any_comment` paragraph's new label behavior and the reply downgrade; and the `Using it on a repository` step 5 listing both keys.\n- **`docs/agents/environments.md`:** a row for each key next to `triage.fast_path`, default `true`.\n- **The oxc pack:** `docs/onboarding/oxc/environment.json` sets both keys to `false`; `README.md` and `triage-skill.md` describe the quiet behavior and stop saying the factory assigns code owners (oxc's area label sorts the issue, per the direction's Decided 3).\n- **`.agents/skills/triage/SKILL.md`:** the factory assigns an issue to its code owners unless the repository's config turns it off — the key defaults to on.\n- **`README.md` and `apps/website/src/agents.ts`:** the triage row and the website's agent text use the same words: the factory assigns feature requests to their code owners unless the repository's config turns it off.",
       "done": [
         "`vp run ready` passes.",
         "`docs/agents/environments.md` documents `triage.comment_on_writer_features` and `triage.assign_owners`, each with its default `true`, next to `triage.fast_path`.",
-        "`docs/agents/triage.md` describes the comment's visible part and folded section, the quiet rule on writers' feature requests, assignment off, and a comment run's state label.",
+        "`docs/agents/triage.md` describes the comment's visible part and folded section, the quiet rule on writers' feature requests, assignment off, a comment run's state label, and the reply that goes on as a comment run.",
         "`docs/onboarding/oxc/environment.json` sets both keys to `false`.",
         "`docs/onboarding/oxc/README.md` and `triage-skill.md` describe the quiet behavior and no longer say the factory assigns code owners for oxc.",
-        "AGENTS.md's `### triage` section matches the new behavior; `.agents/skills/triage/SKILL.md` says the factory assigns code owners unless the config turns it off.",
-        "`README.md`'s triage row and `apps/website/src/agents.ts` say feature requests are assigned to their code owners only where the repository's config asks."
+        "AGENTS.md's `### triage` section matches the new behavior; `.agents/skills/triage/SKILL.md` says the factory assigns code owners unless the repository's config turns it off.",
+        "`README.md`'s triage row and `apps/website/src/agents.ts` say the factory assigns feature requests to their code owners unless the repository's config turns it off."
       ],
       "size": "M",
       "build": "factory",
@@ -179,7 +182,7 @@
   "settled": [],
   "replan": false,
   "answers_read_through": 0,
-  "comments_read_through": 7950580736,
+  "comments_read_through": 7955846392,
   "comments": [
     {
       "id": 7950580736,
@@ -194,18 +197,26 @@
         ],
         "direction": false
       }
+    },
+    {
+      "id": 7955846392,
+      "by": "Dunqing",
+      "sha256": "11936716b7a8eddae9ec0fb2fff60ea6baa81cdca515209f7b739937dc0fd3d8",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t02",
+          "t03",
+          "t04"
+        ],
+        "direction": false
+      }
     }
   ],
   "what_changed": {
-    "previous_sha": "ae445f268fad8e3abbc1bd8d5fa02687bedd15ce",
+    "previous_sha": "6fa9d0cc5ace57d41f61d4383d522c4a4bae9c4d",
     "summary": true,
     "tasks": [
-      {
-        "id": "t01",
-        "fields": [
-          "brief"
-        ]
-      },
       {
         "id": "t02",
         "fields": [
@@ -218,7 +229,6 @@
       {
         "id": "t03",
         "fields": [
-          "changes",
           "brief",
           "done"
         ]
@@ -226,8 +236,6 @@
       {
         "id": "t04",
         "fields": [
-          "files",
-          "changes",
           "brief",
           "done"
         ]
