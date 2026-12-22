@@ -12,7 +12,8 @@
  *   unanswered command by the queue that took it. Two `build:error` failures in different steps
  *   are two causes.
  * - **Only the run reports group** (`GROUPED_KINDS`): `main:red` and `env:broken` already file one
- *   issue per repository, and an idle pull request is its own problem.
+ *   issue per repository, an idle pull request is its own problem, and the logs' kinds
+ *   (`LOG_KINDS`) file one issue per agent and event, or per agent and measure.
  * - **A group ends** when no report joined it for `GROUP_WINDOW_MS`, or when its issue is closed
  *   or gone (`groupAlive()`): the next report of that cause opens a new issue, so a new outage is
  *   a new issue.
@@ -183,6 +184,12 @@ export function reportCause(report: Report): string | null {
     case "main":
     case "idle":
     case "env":
+    // The logs' kinds (`LOG_KINDS`) are one issue per agent and event, or per agent and measure:
+    // they never join a cause group.
+    case "errors":
+    case "repeat":
+    case "warning":
+    case "turn":
       return null;
   }
 }

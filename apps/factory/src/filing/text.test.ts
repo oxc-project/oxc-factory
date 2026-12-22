@@ -7,23 +7,33 @@ import {
   groupTitle,
   hasFiledMarker,
   keyHash,
+  modelLabel,
   repeatComment,
   repeatMarker,
   reportBody,
   reportTitle,
 } from "./text.ts";
 import {
+  FAILED_RUN_EVENT,
   buildFailureReport,
   environmentBrokenReport,
+  firstCheckReport,
   idlePullRequestReport,
   incompleteReviewReport,
   mainRedReport,
   planFailureReport,
+  repeatErrorReport,
   reportKey,
+  risingWarningReport,
   stuckRunReport,
   unansweredCommandReport,
+  worseTurnReport,
   type BuildReport,
+  type ErrorsReport,
+  type RepeatReport,
   type Report,
+  type TurnReport,
+  type WarningReport,
 } from "./report.ts";
 import { MAX_GROUP_ROWS, groupCause, joinGroup, startGroup, type FilingGroup } from "./group.ts";
 
@@ -367,5 +377,163 @@ describe("a report filed away from the repository it is about", () => {
     const away = reportBody(command, { website: WEBSITE, filedIn: REPO });
     expect(away).toContain(`](${WEBSITE}/plans/oxc-project/oxc/225)`);
     expect(away).toContain("`oxc-project/oxc#225`");
+  });
+});
+
+describe("the logs' reports", () => {
+  /** A repeating error of the triage agent's `failed-run`: two runs, one with another error. */
+  const REPEAT: RepeatReport = repeatErrorReport({
+    repo: REPO,
+    agent: "triage",
+    event: FAILED_RUN_EVENT,
+    runs: [
+      { run: "triage-1-aaaaaaaa", started: NOW, events: ["model-http-500", "Not An Event"] },
+      { run: "triage-2-bbbbbbbb", started: NOW + 1000 },
+    ],
+  });
+
+  /** The logs' first check: two errors, one of them the Worker's own line. */
+  const ERRORS: ErrorsReport = firstCheckReport({
+    repo: REPO,
+    errors: [
+      { agent: "build", event: "slow-step", runs: [{ run: "build-1", started: NOW }] },
+      { agent: "worker", event: "fetch-failed", runs: [] },
+    ],
+  });
+
+  /** A warning that took a larger share of the build agent's runs than the day before. */
+  const WARNING: WarningReport = risingWarningReport({
+    repo: REPO,
+    agent: "build",
+    event: "slow-step",
+    runs: 9,
+    share: 0.3,
+    before: 0.1,
+    windows: [Date.UTC(2026, 0, 1)],
+  });
+
+  /** A turn time that got worse, on two models, between two commits. */
+  const TURN: TurnReport = worseTurnReport({
+    repo: REPO,
+    agent: "build",
+    measure: "turn-time",
+    value: 90.1234,
+    before: 30,
+    models: ["@cf/zai-org/glm-5.3", "@cf/other/model"],
+    commits: ["abc1234", "def5678"],
+    windows: [Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 2)],
+  });
+
+  it("titles a repeating error from its agent and its runs", () => {
+    expect(reportTitle(REPEAT)).toBe("Factory: the triage agent failed 2 runs");
+    expect(reportTitle({ ...REPEAT, event: "slow-step" })).toBe(
+      "Factory: the triage agent logs `slow-step` 2 runs",
+    );
+    expect(reportTitle(ERRORS)).toBe("Factory: the logs repeat 2 errors");
+    expect(reportTitle(WARNING)).toBe("Factory: the build agent warnings rise (`slow-step`)");
+    expect(reportTitle(TURN)).toBe("Factory: the build agent turns got worse (`turn-time`)");
+  });
+
+  it("holds the runs, their start times and their other errors, and nothing else", () => {
+    expect(reportBody(REPEAT, { website: WEBSITE })).toBe(
+      [
+        filedMarker(reportKey(REPEAT)),
+        `**Repeating error** (\`${FAILED_RUN_EVENT}\`): the triage agent, 2 runs in \`${REPO}\`.`,
+        "",
+        "the same error repeats in the factory's logs",
+        "",
+        "- run `triage-1-aaaaaaaa` at 2026-01-02T03:04:05Z, errors `model-http-500`",
+        "- run `triage-2-bbbbbbbb` at 2026-01-02T03:04:06Z",
+        "",
+        `[The factory's runs on the website](${WEBSITE}/)`,
+      ].join("\n"),
+    );
+    // The name that is not an event name is dropped, never written as it came.
+    expect(reportBody(REPEAT)).not.toContain("Not An Event");
+  });
+
+  it("lists the first check's errors, the Worker's own line among them", () => {
+    expect(reportBody(ERRORS, { website: WEBSITE })).toBe(
+      [
+        filedMarker(reportKey(ERRORS)),
+        `**Repeating errors** (\`first\`): 2 errors in \`${REPO}\`.`,
+        "",
+        "the factory's logs hold errors that repeat, and none of them has an issue yet",
+        "",
+        "- `slow-step`: the build agent, 1 run",
+        "- `fetch-failed`: the Worker, 0 runs",
+        "",
+        `[The factory's runs on the website](${WEBSITE}/)`,
+      ].join("\n"),
+    );
+  });
+
+  it("says the share a warning rose to, and when its check began", () => {
+    expect(reportBody(WARNING, { website: WEBSITE })).toBe(
+      [
+        filedMarker(reportKey(WARNING)),
+        `**Rising warning** (\`slow-step\`): the build agent, 0.3 of 9 runs in \`${REPO}\`.`,
+        "",
+        "a warning event takes a larger share of the agent's runs than the day before",
+        "",
+        "- 0.3 of 9 runs logged it, from 0.1 the day before",
+        "- checks began at 2026-01-01T00:00:00Z",
+        "",
+        `[The factory's runs on the website](${WEBSITE}/)`,
+      ].join("\n"),
+    );
+  });
+
+  it("names a model FACTORY_MODELS does not name as another model", () => {
+    expect(modelLabel("@cf/zai-org/glm-5.3", ["@cf/zai-org/glm-5.3"])).toBe(
+      "`@cf/zai-org/glm-5.3`",
+    );
+    expect(modelLabel("@cf/other/model", ["@cf/zai-org/glm-5.3"])).toBe("another model");
+    const body = reportBody(TURN, { website: WEBSITE, models: ["@cf/zai-org/glm-5.3"] });
+    expect(body).toContain("- models: `@cf/zai-org/glm-5.3`, another model");
+    // With no allowlist at all, no model is named.
+    expect(reportBody(TURN)).toContain("- models: another model");
+    expect(reportBody(TURN)).not.toContain("@cf/other/model");
+  });
+
+  it("holds a turn measure's two values, its commits and the checks it counts", () => {
+    const body = reportBody(TURN, { website: WEBSITE });
+    expect(body).toContain(
+      `**Worse turn measure** (\`turn-time\`): the build agent, 90.123 from 30 in \`${REPO}\`.`,
+    );
+    expect(body).toContain("- commits: `abc1234`, `def5678`");
+    expect(body).toContain("- checks began at 2026-01-01T00:00:00Z, 2026-01-02T00:00:00Z");
+  });
+
+  it("lists at most MAX_GROUP_ROWS runs and errors, and stays under the body's cap", () => {
+    const many: RepeatReport = {
+      ...REPEAT,
+      runs: Array.from({ length: 31 }, (_, index) => ({
+        run: `triage-${index}-aaaaaaaa`,
+        started: NOW + index * 1000,
+      })),
+    };
+    const runsBody = reportBody(many);
+    expect(runsBody.split("\n").filter((line) => line.startsWith("- run "))).toHaveLength(
+      MAX_GROUP_ROWS,
+    );
+    expect(runsBody).toContain("- …and 1 more run.");
+    expect(runsBody.length).toBeLessThanOrEqual(MAX_GROUP_BODY_CHARS);
+
+    const errors: ErrorsReport = {
+      kind: "errors",
+      repo: REPO,
+      errors: Array.from({ length: 31 }, (_, index) => ({
+        agent: "build" as const,
+        event: `error-${index}`,
+        runs: [{ run: `build-${index}`, started: NOW }],
+      })),
+    };
+    const errorsBody = reportBody(errors);
+    expect(errorsBody.split("\n").filter((line) => line.startsWith("- `"))).toHaveLength(
+      MAX_GROUP_ROWS,
+    );
+    expect(errorsBody).toContain("- …and 1 more error.");
+    expect(errorsBody.length).toBeLessThanOrEqual(MAX_GROUP_BODY_CHARS);
   });
 });

@@ -28,18 +28,23 @@ import {
 } from "../../filing/decide.ts";
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
 import {
+  FAILED_RUN_EVENT,
   buildFailureReport,
+  firstCheckReport,
   incompleteReviewReport,
   mainRedReport,
   planFailureReport,
+  repeatErrorReport,
+  repeatKey,
   reportKey,
+  reportRun,
   stuckRunReport,
   unansweredCommandReport,
   type Report,
 } from "../../filing/report.ts";
 import { fileReport, type FilingStepInput, type FilingStepResult } from "../../filing/step.ts";
 import { GROUP_WINDOW_MS } from "../../filing/group.ts";
-import { filedMarker } from "../../filing/text.ts";
+import { MAX_GROUP_BODY_CHARS, filedMarker } from "../../filing/text.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes } from "../fakes/runs.ts";
@@ -825,5 +830,170 @@ describe("the filing step with self filing off", () => {
       issue: result.issue,
     });
     expect(writesTo(TARGET)).toEqual([]);
+  });
+});
+
+describe("the filing step's stored runs", () => {
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+    fakeGitHub().seedInstalledRepository(TARGET);
+    for (const repo of [REPO, TARGET]) {
+      await runInDurableObject(filingAgent(env, repo), async (_agent, state) => {
+        await state.storage.deleteAll();
+      });
+    }
+  });
+
+  /** A build failure on `issue` of the repository the run worked on. */
+  function buildOnTarget(issue: number): Report {
+    const report = buildFailureReport({
+      repo: TARGET,
+      issue,
+      task: "t01",
+      rev: REV,
+      run: `build-${issue}-aaaaaaaa`,
+      why: VERIFY_ERROR,
+      base: null,
+    });
+    if (report === null) throw new Error("expected a report");
+    return report;
+  }
+
+  /** A repeating error of the triage agent's `failed-run`, with three runs. */
+  function failedRuns(): Report {
+    return repeatErrorReport({
+      repo: REPO,
+      agent: "triage",
+      event: FAILED_RUN_EVENT,
+      runs: [
+        { run: "triage-1-aaaaaaaa", started: NOW - 3000, events: ["model-http-500"] },
+        { run: "triage-2-bbbbbbbb", started: NOW - 2000 },
+        { run: "triage-3-cccccccc", started: NOW - 1000 },
+      ],
+    });
+  }
+
+  it("stores a report's run in the factory's own object, even when it joins a group", async () => {
+    const first = await file({ report: buildOnTarget(225), config: DEFAULT_CONFIG });
+    expect(first.decision?.action).toBe("open");
+    const second = await file({
+      report: buildOnTarget(226),
+      caller: caller("build-226-bbbbbbbb"),
+      config: DEFAULT_CONFIG,
+    });
+    expect(second.decision).toMatchObject({ action: "join", issue: first.issue });
+    // One entry each, in the factory's own filing object, whatever repository the report is about.
+    expect((await filingAgent(env, REPO).storedRuns(NOW)).map((one) => one.run)).toEqual([
+      "build-225-aaaaaaaa",
+      "build-226-aaaaaaaa",
+    ]);
+    expect(await filingAgent(env, TARGET).storedRuns(NOW)).toEqual([]);
+  });
+
+  it("stores the run of each of today's kinds, whatever it decides", async () => {
+    const reports: Report[] = [
+      buildOnTarget(225),
+      planFailureReport({
+        repo: TARGET,
+        issue: 226,
+        rev: REV,
+        run: "plan-226-aaaaaaaa",
+        cause: { step: "questions", timedOut: false },
+      })!,
+      incompleteReviewReport({
+        repo: TARGET,
+        pr: 123,
+        rev: REV,
+        run: "review-123-aaaaaaaa",
+        why: "sandbox",
+      }),
+      stuckRunReport({
+        repo: TARGET,
+        issue: 227,
+        task: "t01",
+        run: "build-227-bbbbbbbb",
+        agent: "build",
+      }),
+      unansweredCommandReport({ repo: TARGET, issue: 228, comment: 9, run: "review-228-aaaaaaaa" }),
+    ];
+    for (const report of reports) {
+      const result = await file({
+        report,
+        config: DEFAULT_CONFIG,
+        caller: caller(`run-${reportRun(report) ?? "none"}`),
+      });
+      expect(result.decision).not.toBeNull();
+    }
+    expect((await filingAgent(env, REPO).storedRuns(NOW)).map((one) => one.run).sort()).toEqual(
+      reports.map((report) => reportRun(report) ?? "").sort(),
+    );
+  });
+
+  it("stores the run of a report that writes nothing, and forgets an old one", async () => {
+    const report = buildOnTarget(225);
+    const key = reportKey(report);
+    fakeGitHub().seedIssue({
+      number: 50,
+      title: "Factory: `oxc-project/oxc#225` t01 build failed (error)",
+      body: filedMarker(key),
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+    });
+    // The key's record lives in the object of the repository the report is about, as for every
+    // report: the run is the one thing stored in the factory's own object.
+    await filingAgent(env, TARGET).filed({ key, repo: REPO, issue: 50, noted: NOW });
+    const result = await file({ report, config: DEFAULT_CONFIG });
+    expect(result.decision?.action).toBe("record");
+    expect((await filingAgent(env, REPO).storedRuns(NOW)).map((one) => one.run)).toEqual([
+      reportRun(report),
+    ]);
+    // An entry older than the object keeps is dropped as it is read.
+    await filingAgent(env, REPO).storeRun("build-9-aaaaaaaa", NOW - 15 * 24 * 60 * 60 * 1000);
+    expect((await filingAgent(env, REPO).storedRuns(NOW)).map((one) => one.run)).toEqual([
+      reportRun(report),
+    ]);
+  });
+
+  it("files a log report with the switch off, once, and stores no run", async () => {
+    const report = failedRuns();
+    const result = await file({ report, config: DEFAULT_CONFIG });
+    expect(result.decision?.action).toBe("open");
+    expect(created()).toHaveLength(1);
+    const issue = fakeGitHub().issue(result.issue ?? 0);
+    expect(issue?.body).toContain("triage-1-aaaaaaaa");
+    expect(issue?.body).toContain("errors `model-http-500`");
+    // While the key's issue is open a later check writes nothing at all.
+    const again = await file({ report, config: DEFAULT_CONFIG, now: NOW + 60_000 });
+    expect(again.decision?.action).toBe("record");
+    expect(created()).toHaveLength(1);
+    // The logs' kinds never store a run: a stored one would hide the runs a check counts.
+    expect(await filingAgent(env, REPO).storedRuns(NOW)).toEqual([]);
+  });
+
+  it("maps every error of the first check to its issue, and records the first check", async () => {
+    const errors = Array.from({ length: 31 }, (_, index) => ({
+      agent: "build" as const,
+      event: `error-${index}`,
+      runs: [{ run: `build-${index}-aaaaaaaa`, started: NOW - 1000 }],
+    }));
+    const report = firstCheckReport({ repo: REPO, errors });
+    const result = await file({ report, config: DEFAULT_CONFIG });
+    expect(result.decision?.action).toBe("open");
+    for (const error of errors) {
+      expect((await filingAgent(env, REPO).keyed(repeatKey(error.agent, error.event)))?.issue).toBe(
+        result.issue,
+      );
+    }
+    expect(await filingAgent(env, REPO).firstCheck()).toBe(result.issue);
+    const body = fakeGitHub().issue(result.issue ?? 0)?.body ?? "";
+    expect(body).toContain("- …and 1 more error.");
+    expect(body.length).toBeLessThanOrEqual(MAX_GROUP_BODY_CHARS);
+    // The record ends the first check: a second one writes nothing.
+    const again = await file({ report, config: DEFAULT_CONFIG, now: NOW + 60_000 });
+    expect(again.decision?.action).toBe("record");
+    expect(created()).toHaveLength(1);
   });
 });

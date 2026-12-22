@@ -2,25 +2,41 @@ import { describe, expect, it } from "vite-plus/test";
 import type { FailureWhy } from "../build/progress.ts";
 import { recordBuildFailure } from "../environment.ts";
 import {
+  FAILED_RUN_EVENT,
   FILEABLE_REPORTS,
+  LOG_AGENTS,
+  LOG_KINDS,
+  MAX_EVENT_CHARS,
   REPORT_KINDS,
+  TURN_MEASURES,
   buildFailureReport,
   chainIssue,
+  coveredKeys,
   environmentBrokenReport,
   filesBuildFailure,
+  filesInTarget,
   filingRepo,
+  firstCheckReport,
   gateFault,
   idlePullRequestReport,
   incompleteReviewReport,
+  isEventName,
+  isLogReport,
   mainRedReport,
   planFailureReport,
+  repeatErrorReport,
+  repeatKey,
   reportKey,
+  reportRun,
   reportSource,
+  risingWarningReport,
   stuckRunReport,
   unansweredCommandReport,
+  worseTurnReport,
   type BuildReport,
   type FilingRepos,
   type GateBase,
+  type RepeatReport,
   type Report,
 } from "./report.ts";
 import { SELF_FILED_LABEL } from "./labels.ts";
@@ -139,7 +155,7 @@ describe("reportKey", () => {
 });
 
 describe("the fileable list", () => {
-  it("holds the fixed list q2 names, and the sweep's finds, and nothing else", () => {
+  it("holds the fixed list q2 names, the sweep's finds, the logs' kinds, and nothing else", () => {
     expect([...FILEABLE_REPORTS]).toEqual([
       "build:sandbox-lost",
       "build:error",
@@ -151,6 +167,10 @@ describe("the fileable list", () => {
       "stuck:stuck",
       "idle:idle",
       "command:unanswered",
+      "errors",
+      "repeat",
+      "warning",
+      "turn",
     ]);
   });
 
@@ -365,5 +385,148 @@ describe("env:broken", () => {
     const changed = recordBuildFailure(failure, "another-key", NOW + 120_000);
     expect(changed.count).toBe(1);
     expect(environmentBrokenReport(REPO, changed)).toBeNull();
+  });
+});
+
+describe("the logs' kinds", () => {
+  /** The factory's own repository, and one a run worked on: a log report files in the first. */
+  const SPLIT: FilingRepos = { factory: REPO, target: "oxc-project/oxc" };
+
+  /** A repeating error of the triage agent's `failed-run`, with three runs. */
+  const REPEAT: RepeatReport = repeatErrorReport({
+    repo: REPO,
+    agent: "triage",
+    event: FAILED_RUN_EVENT,
+    runs: [
+      { run: "triage-1-aaaaaaaa", started: 1 },
+      { run: "triage-2-bbbbbbbb", started: 2 },
+      { run: "triage-3-cccccccc", started: 3 },
+    ],
+  });
+
+  it("files every log kind in the factory's own repository, whatever the switch says", () => {
+    const reports: Report[] = [
+      REPEAT,
+      firstCheckReport({ repo: REPO, errors: [{ agent: "build", event: "slow-step", runs: [] }] }),
+      risingWarningReport({
+        repo: REPO,
+        agent: "build",
+        event: "slow-step",
+        runs: 9,
+        share: 0.3,
+        before: 0.1,
+        windows: [1],
+      }),
+      worseTurnReport({
+        repo: REPO,
+        agent: "build",
+        measure: "turn-time",
+        value: 90,
+        before: 30,
+        models: [],
+        commits: [],
+        windows: [1, 2],
+      }),
+    ];
+    for (const report of reports) {
+      expect(isLogReport(report)).toBe(true);
+      expect(filingRepo(report.kind, SPLIT)).toBe(REPO);
+      expect(filesInTarget(report.kind)).toBe(false);
+      expect(chainIssue(report, { labels: [SELF_FILED_LABEL], app: true })).toBeNull();
+      // No log kind stores a run: a stored one would hide the runs a later check counts.
+      expect(reportRun(report)).toBeNull();
+    }
+  });
+
+  it("keys a repeating error on its agent and its event", () => {
+    expect(reportKey(REPEAT)).toBe(`repeat:${FAILED_RUN_EVENT}:triage`);
+    expect(reportKey({ ...REPEAT, agent: "worker", event: "fetch-failed" })).toBe(
+      "repeat:fetch-failed:worker",
+    );
+    // An event name the logs cannot write keys as `unknown`, so a key stays plain.
+    expect(reportKey({ ...REPEAT, event: "Not An Event" })).toBe("repeat:unknown:triage");
+    expect(repeatKey("triage", FAILED_RUN_EVENT)).toBe(reportKey(REPEAT));
+  });
+
+  it("keys a rising warning on its agent and event, and a worse measure on its agent and measure", () => {
+    const warning = risingWarningReport({
+      repo: REPO,
+      agent: "build",
+      event: "slow-step",
+      runs: 9,
+      share: 0.3,
+      before: 0.1,
+      windows: [1],
+    });
+    expect(reportKey(warning)).toBe("warning:slow-step:build");
+    expect(reportSource(warning)).toBe("slow-step");
+    const turn = worseTurnReport({
+      repo: REPO,
+      agent: "build",
+      measure: "turn-time",
+      value: 90,
+      before: 30,
+      models: [],
+      commits: [],
+      windows: [1, 2],
+    });
+    expect(reportKey(turn)).toBe("turn:turn-time:build");
+    expect(reportSource(turn)).toBe("turn-time");
+    expect(firstCheckReport({ repo: REPO, errors: [] }).kind).toBe("errors");
+    expect(reportKey(firstCheckReport({ repo: REPO, errors: [] }))).toBe(`errors:first:${REPO}`);
+  });
+
+  it("covers every error key the first check's issue maps to its issue", () => {
+    const errors = Array.from({ length: 31 }, (_, index) => ({
+      agent: "build" as const,
+      event: `error-${index}`,
+      runs: [],
+    }));
+    const report = firstCheckReport({ repo: REPO, errors });
+    expect(coveredKeys(report)).toHaveLength(31);
+    expect(coveredKeys(report)[0]).toBe("repeat:error-0:build");
+    expect(coveredKeys(REPEAT)).toEqual([]);
+  });
+
+  it("names the run every other kind stores, and none for the logs' kinds", () => {
+    expect(reportRun(must(build()))).toBe(RUN);
+    expect(reportRun(mainRedReport(REPO))).toBeNull();
+    expect(reportRun(idlePullRequestReport({ repo: REPO, pr: 1 }))).toBeNull();
+  });
+
+  it("validates an event name: lowercase letters, digits and hyphens, up to 64", () => {
+    expect(isEventName("failed-run")).toBe(true);
+    expect(isEventName("error2")).toBe(true);
+    expect(isEventName("a".repeat(MAX_EVENT_CHARS))).toBe(true);
+    expect(isEventName("a".repeat(MAX_EVENT_CHARS + 1))).toBe(false);
+    expect(isEventName("")).toBe(false);
+    expect(isEventName("Failed-Run")).toBe(false);
+    expect(isEventName("failed_run")).toBe(false);
+    expect(isEventName("failed run")).toBe(false);
+    expect(isEventName("failed-run --> ")).toBe(false);
+  });
+
+  it("names the agents the logs hold, the Worker's own line included", () => {
+    expect([...LOG_AGENTS]).toEqual([
+      "build",
+      "plan",
+      "review",
+      "rebase",
+      "triage",
+      "captain",
+      "weekly",
+      "sweep",
+      "worker",
+    ]);
+    expect((LOG_AGENTS as readonly string[]).includes("worker")).toBe(true);
+    expect([...TURN_MEASURES]).toEqual([
+      "turn-time",
+      "input-tokens",
+      "failed-model-calls",
+      "tool-call-errors",
+    ]);
+    for (const kind of LOG_KINDS) {
+      expect((REPORT_KINDS as readonly string[]).includes(kind)).toBe(true);
+    }
   });
 });

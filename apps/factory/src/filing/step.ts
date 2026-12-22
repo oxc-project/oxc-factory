@@ -35,10 +35,12 @@ import { filingAgent } from "../agents.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { ensureLabels, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
 import { log } from "../log.ts";
+import { parseFactoryModels } from "../model.ts";
+import { factoryRepository } from "../served.ts";
 import type { FilingCaller, FilingDecision, KeyedIssue } from "./decide.ts";
 import { groupCause, type GroupIssueRead } from "./group.ts";
 import { hasSelfFiledLabel, SELF_FILED, SELF_FILED_LABEL } from "./labels.ts";
-import { reportKey, type IssueFacts, type Report } from "./report.ts";
+import { isLogReport, reportKey, reportRun, type IssueFacts, type Report } from "./report.ts";
 import { groupBody, groupTitle, hasFiledMarker, repeatComment, repeatMarker } from "./text.ts";
 import { weekBody, weekKey, weekTitle } from "./weekly.ts";
 
@@ -69,6 +71,16 @@ export interface FilingStepInput {
 }
 
 /**
+ * The models `FACTORY_MODELS` names (`parseFactoryModels()`), which a log report's body writes as
+ * they are; a model it does not name is `another model`. Empty when the binding is absent or
+ * invalid. Read for the logs' kinds alone, which are the only reports that name a model.
+ */
+function allowedModels(env: Env): readonly string[] {
+  const parsed = parseFactoryModels(env.FACTORY_MODELS);
+  return parsed.ok ? parsed.models.allow : [];
+}
+
+/**
  * What the helper did: the decision (null for a `main`, `env` or `idle` report in a repository
  * with `agents.self_filing` off), and the issue the report is on.
  */
@@ -94,6 +106,13 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
   const { report, github, botLogin, ownLogins } = input;
   const now = input.now ?? Date.now();
   const key = reportKey(report);
+  // The run a report names is stored in the factory's own filing object, one entry for every
+  // repository, whatever this report decides: a later log check counts no run that already
+  // reported (`storedRuns()`). The logs' kinds name no run, so they store none.
+  const run = reportRun(report);
+  if (run !== null) {
+    await filingAgent(input.env, factoryRepository(input.env)).storeRun(run, now);
+  }
   const filing = filingAgent(input.env, report.repo);
   const recorded = await filing.keyed(key);
   const keyed = recorded === null ? null : await readKeyed(github, recorded.repo, recorded.issue);
@@ -115,6 +134,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
     caller: input.caller,
     now,
     website: input.website ?? undefined,
+    models: isLogReport(report) ? allowedModels(input.env) : undefined,
     groupIssue,
   });
   const decision = answer.decision;
@@ -152,6 +172,8 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
         group: opened,
         caller: input.caller,
         now,
+        keys: decision.keys,
+        firstCheck: decision.firstCheck,
       });
       if (opened !== undefined && (filed.resync || adopted !== null)) {
         await syncGroup({ ...input, now }, filing, opened.cause, opened.id);
@@ -367,6 +389,10 @@ function ownIssueNumber(report: Report): number | null {
     case "main":
     case "idle":
     case "env":
+    case "errors":
+    case "repeat":
+    case "warning":
+    case "turn":
       return null;
   }
 }
