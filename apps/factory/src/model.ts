@@ -36,6 +36,33 @@ export function fallbackFirst(models: AgentModels): AgentModels {
   return { primary: models.fallback, fallback: models.primary };
 }
 
+/** How a model call reaches Workers AI: `createAI()`'s first argument. */
+export type AIAccess = { binding: Ai } | { accountId: string; apiToken: string };
+
+/** The bindings `aiAccess()` reads. */
+export interface AIBindings {
+  readonly AI?: Ai;
+  readonly AI_GATEWAY_ACCOUNT_ID?: string;
+  readonly AI_GATEWAY_API_TOKEN?: string;
+}
+
+/**
+ * How the factory reaches its models. A deployment binds `AI`, the Void platform's Workers AI
+ * proxy, so it holds no Cloudflare account or token. Without the binding, an account id and API
+ * token reach the REST API instead: the Workers-runtime tests (whose fake model answers that URL)
+ * and a local eval run use them. Throws when neither is set, so a misconfigured deployment fails
+ * its first turn with a reason rather than with a 401.
+ */
+export function aiAccess(env: AIBindings): AIAccess {
+  if (env.AI) return { binding: env.AI };
+  if (env.AI_GATEWAY_ACCOUNT_ID && env.AI_GATEWAY_API_TOKEN) {
+    return { accountId: env.AI_GATEWAY_ACCOUNT_ID, apiToken: env.AI_GATEWAY_API_TOKEN };
+  }
+  throw new Error(
+    "No model access: bind AI, or set AI_GATEWAY_ACCOUNT_ID and AI_GATEWAY_API_TOKEN",
+  );
+}
+
 /** Where a repository defines the models its runs run on, read from the default branch only. */
 export const MODELS_PATH = ".agents/models.json";
 

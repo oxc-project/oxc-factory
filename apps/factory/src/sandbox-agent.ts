@@ -58,6 +58,7 @@ import {
   type AgentModels,
   type ModelChoice,
   type ParsedRepositoryModels,
+  aiAccess,
   chooseModels,
   DEFAULT_MODELS,
   modelCallMiddleware,
@@ -676,13 +677,9 @@ export abstract class SandboxAgent extends Think<Env> {
    */
   protected modelFor(models: AgentModels) {
     const { primary, fallback } = models;
-    // The AI Gateway lives in a different Cloudflare account, so it is reached over HTTPS
-    // with that account's id and API token, through its `default` gateway.
-    // A model call that the primary fails before any output goes to the fallback.
-    const model = createAI({
-      accountId: this.env.AI_GATEWAY_ACCOUNT_ID,
-      apiToken: this.env.AI_GATEWAY_API_TOKEN,
-    })(primary, { fallback: [fallback] });
+    // Through the `AI` binding on a deployment, or an account id and token where none is bound
+    // (`aiAccess()`). A model call that the primary fails before any output goes to the fallback.
+    const model = createAI(aiAccess(this.env))(primary, { fallback: [fallback] });
     return wrapLanguageModel({
       model,
       // Outermost, so the metrics count each of its tries as a call.
