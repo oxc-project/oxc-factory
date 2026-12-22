@@ -58,6 +58,21 @@ export const MAX_FEEDBACK = 20;
  */
 export const MAX_SETTLED = 16;
 
+/**
+ * Most writer comments a board records an outcome for. A plan run records one entry per comment it
+ * reads, up to `MAX_BOARD_COMMENTS`, and drops the oldest first, so a new comment never loses its
+ * outcome: 8 would drop the outcomes of comments the planner still reads (the #261 case this
+ * record exists to stop), and #237 alone had more than 10 fix comments in one round. The status
+ * comment shows only the newest 8, so the cap's cost is `board.json`'s size alone.
+ */
+export const MAX_BOARD_COMMENTS = 100;
+
+/**
+ * Most characters of a comment record's reason: a `declined` or `not read` outcome says why in one
+ * sentence, as a carry re-plan's reasons do (`MAX_CARRY_REASON_CHARS`).
+ */
+export const MAX_COMMENT_REASON_CHARS = 200;
+
 /** The letters a question's options take, in order. */
 export const OPTION_LETTERS = ["a", "b", "c", "d"] as const;
 export type OptionLetter = (typeof OPTION_LETTERS)[number];
@@ -136,6 +151,46 @@ export const planTaskOutput = z.object({
 });
 
 /**
+ * The planner's outcome for one writer comment, as `planOutputSchema` and `questionsOutputSchema`
+ * ask for it: what the run did with the comment, and the detail its kind holds. Loose, like the
+ * rest of the plan: `checkPlan()` and `checkQuestions()` refuse an outcome that does not hold
+ * together (`commentOutcomeProblem()`), so the planner gets one chance to fix it.
+ */
+export const commentOutcomeOutput = z.object({
+  comment: z.number().describe("The id of the issue comment this outcome is about"),
+  outcome: z
+    .enum(["applied", "declined", "not read"])
+    .describe(
+      "applied when the plan does what the comment asks; declined when you read it and the plan does not; not read when you did not read it",
+    ),
+  tasks: z
+    .array(z.string())
+    .optional()
+    .describe("applied: the tasks the comment changed, by id; empty when it changed none"),
+  direction: z
+    .boolean()
+    .optional()
+    .describe("applied: true when the comment changed what the plan is for, not a task"),
+  reason: z
+    .string()
+    .optional()
+    .describe(
+      `declined or not read: why, at most ${MAX_COMMENT_REASON_CHARS} characters (a longer one is refused)`,
+    ),
+});
+
+/** The planner's outcome for one writer comment, as the plan or questions round returned it. */
+export type CommentOutcomeOutput = z.infer<typeof commentOutcomeOutput>;
+
+/** The comment outcome field both planner outputs carry, one per writer comment the run read. */
+const commentOutcomeField = z
+  .array(commentOutcomeOutput)
+  .optional()
+  .describe(
+    "One outcome per writer comment you read: what you did with it. Every comment after the previous board's mark needs one; leave it out when there is no previous board",
+  );
+
+/**
  * What the planner returns. Loose on purpose: a plan that breaks a limit comes back from
  * `validatePlan()` with every error, which the planner gets one chance to fix, instead of failing
  * the prompt step.
@@ -174,6 +229,7 @@ export const planOutputSchema = z.object({
   out_of_scope: z
     .array(z.string())
     .describe("At most 10 items, each at most 300 characters: what the plan leaves out"),
+  comments: commentOutcomeField,
 });
 
 export type PlanOutput = z.infer<typeof planOutputSchema>;
@@ -211,6 +267,7 @@ export const questionsOutputSchema = z.object({
     .describe(
       `Up to ${MAX_OUTLINE} one-line strings of at most 300 characters: the tasks you expect to plan once the questions are answered`,
     ),
+  comments: commentOutcomeField,
 });
 
 export type QuestionsOutput = z.infer<typeof questionsOutputSchema>;
@@ -321,6 +378,36 @@ export interface BoardFeedback {
   at: string;
   comment: number;
   revision: string;
+}
+
+/**
+ * What a run did with one writer comment, on `board.json`'s `comments` list:
+ * - `applied`: the plan does what the comment asks — the tasks it changed, by id (empty when it
+ *   changed none), and `direction` when it changed what the plan is for rather than a task;
+ * - `declined`: the run read it and the plan does not do what it asks, for `reason` (at most
+ *   `MAX_COMMENT_REASON_CHARS` characters);
+ * - `not read`: the run left it unread, for the factory's `reason` (the same cap).
+ */
+export type CommentOutcome =
+  | { kind: "applied"; tasks: string[]; direction: boolean }
+  | { kind: "declined"; reason: string }
+  | { kind: "not read"; reason: string };
+
+/** One writer comment as a run read it: its id, its author's login, and its body's hash. */
+export interface ReadComment {
+  id: number;
+  by: string;
+  /** SHA-256, in hex, of the body the run read. */
+  sha256: string;
+}
+
+/**
+ * One writer comment on `board.json`'s `comments` list: the comment as the run read it, and what
+ * the run did with it. The hash is the body's, so a comment edited after the run read it no longer
+ * matches its record, and the next run reads it as new.
+ */
+export interface BoardComment extends ReadComment {
+  outcome: CommentOutcome;
 }
 
 /**
@@ -451,6 +538,19 @@ export interface Board extends ValidPlan {
   replan: boolean;
   /** The highest issue comment id an answer run has read for quote-replies. */
   answers_read_through: number;
+  /**
+   * The highest issue comment id a plan or questions run has read, like `answers_read_through`: a
+   * comment at or below it is one a run has read, and one above it is new to the next run. The
+   * `/plan` commands' own mark is `plans_read_through`, a different one. Absent on every board
+   * planned before the mark existed, and unchanged by an amend, which never moves it.
+   */
+  comments_read_through?: number;
+  /**
+   * The writer comments a run read, each with what it did with them, oldest first and at most
+   * `MAX_BOARD_COMMENTS` of them (the oldest dropped first): one entry per comment up to
+   * `comments_read_through`. Absent on every board planned before the list existed.
+   */
+  comments?: BoardComment[];
   /**
    * Task feedback recorded since the tasks were planned (only with `replan: true`); absent on a
    * board that has none.
@@ -1214,6 +1314,9 @@ const boardMeta = z.object({
   settled: z.array(z.unknown()).optional(),
   replan: z.boolean(),
   answers_read_through: z.number().int().nonnegative(),
+  comments_read_through: z.number().int().nonnegative().optional(),
+  // Loose here, so `checkComments()` names each bad record by its place.
+  comments: z.array(z.unknown()).optional(),
   feedback: z
     .array(
       z
@@ -1331,6 +1434,35 @@ const strictSettledEntry = z
 const strictSettled = z.array(strictSettledEntry).max(MAX_SETTLED);
 
 /**
+ * The shape of one comment record: the comment's id, its author, its body's SHA-256, and one
+ * outcome — `applied` with the tasks it changed and whether it changed the direction, or
+ * `declined` or `not read` with a reason of at most `MAX_COMMENT_REASON_CHARS` characters.
+ * Strict, so the list holds nothing the factory does not read.
+ */
+const strictComment = z
+  .object({
+    id: z.number().int().positive(),
+    by: z.string().min(1),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    outcome: z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("applied"),
+          tasks: z.array(z.string().regex(/^t\d{2}$/, "must be t followed by two digits")),
+          direction: z.boolean(),
+        })
+        .strict(),
+      z
+        .object({ kind: z.literal("declined"), reason: strictText(MAX_COMMENT_REASON_CHARS) })
+        .strict(),
+      z
+        .object({ kind: z.literal("not read"), reason: strictText(MAX_COMMENT_REASON_CHARS) })
+        .strict(),
+    ]),
+  })
+  .strict();
+
+/**
  * The one task's area on a board a shortcut wrote (`source: "implement"`, `"bug"` or `"bump"`):
  * every path (see `shortcutBoardErrors()`).
  */
@@ -1440,6 +1572,124 @@ export function settledAnswerErrors(settled: readonly SettledEntry[]): string[] 
   });
 }
 
+/**
+ * Why `outcome`, a planner's per-comment outcome, is not one the board may record, or null:
+ * - `applied` names the tasks it changed, each a task id, says `direction` when it changed what
+ *   the plan is for, and gives no reason;
+ * - `declined` and `not read` name no task and no direction, and give a reason of at most
+ *   `MAX_COMMENT_REASON_CHARS` characters, so the status comment can list it.
+ */
+export function commentOutcomeProblem(outcome: CommentOutcomeOutput): string | null {
+  if (outcome.outcome === "applied") {
+    if (outcome.reason !== undefined) {
+      return "an applied outcome gives no reason: name the tasks it changed, or direction, instead";
+    }
+    for (const id of outcome.tasks ?? []) {
+      if (!/^t\d{2}$/.test(id)) return `it changed ${id}, which is not a task id`;
+    }
+    return null;
+  }
+  if ((outcome.tasks?.length ?? 0) > 0) {
+    return `a ${outcome.outcome} outcome names no tasks`;
+  }
+  if (outcome.direction !== undefined) {
+    return `a ${outcome.outcome} outcome says nothing of direction`;
+  }
+  const reason = outcome.reason?.trim() ?? "";
+  if (reason === "") return `a ${outcome.outcome} outcome gives the reason`;
+  if (reason.length > MAX_COMMENT_REASON_CHARS) {
+    return `its reason is ${thousands(reason.length)} characters, over the ${MAX_COMMENT_REASON_CHARS}-character cap; say it in one sentence`;
+  }
+  return null;
+}
+
+/**
+ * The comment outcomes a plan or questions round returned in its `comments` field, and the errors
+ * the field's shape has: none, when the round returned none (a plan on a direction with no board
+ * to read comments after).
+ */
+export function readCommentOutcomes(input: unknown): {
+  outcomes: CommentOutcomeOutput[];
+  errors: string[];
+} {
+  const field = valueAt(input, ["comments"]);
+  if (field === undefined) return { outcomes: [], errors: [] };
+  const parsed = z
+    .object({ comments: z.array(commentOutcomeOutput) })
+    .safeParse({ comments: field });
+  if (!parsed.success) {
+    return {
+      outcomes: [],
+      errors: parsed.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => issueText(issue, { comments: field })),
+    };
+  }
+  return { outcomes: parsed.data.comments, errors: [] };
+}
+
+/** The board's form of a planner's outcome: the fields its kind holds, and nothing else. */
+function boardOutcome(outcome: CommentOutcomeOutput): CommentOutcome {
+  if (outcome.outcome === "applied") {
+    return {
+      kind: "applied",
+      tasks: [...(outcome.tasks ?? [])],
+      direction: outcome.direction ?? false,
+    };
+  }
+  return { kind: outcome.outcome, reason: outcome.reason?.trim() ?? "" };
+}
+
+/**
+ * The records a run publishes for the comments it read: each read comment `outcomes` gives an
+ * outcome, in the read order, with the author and body hash the run read. A read comment with no
+ * outcome is left out here; `checkPlan()` and `checkQuestions()` refuse the plan that leaves it
+ * without one, before the run publishes anything. Callers pass outcomes `commentOutcomeProblem()`
+ * accepts, for the same reason.
+ */
+export function commentRecords(
+  comments: readonly ReadComment[],
+  outcomes: readonly CommentOutcomeOutput[],
+): BoardComment[] {
+  const byComment = new Map(outcomes.map((outcome) => [outcome.comment, outcome]));
+  const records: BoardComment[] = [];
+  for (const comment of comments) {
+    const outcome = byComment.get(comment.id);
+    if (outcome === undefined) continue;
+    records.push({
+      id: comment.id,
+      by: comment.by,
+      sha256: comment.sha256,
+      outcome: boardOutcome(outcome),
+    });
+  }
+  return records;
+}
+
+/**
+ * `previous`'s comment records with `fresh`'s on top: one entry per comment id, the newer outcome
+ * winning (an edited comment's new outcome replaces the one the board held), oldest first, and at
+ * most `MAX_BOARD_COMMENTS` of them, the oldest dropped first so a new comment never loses its
+ * outcome. A run that read comments passes the previous board's list and the records it built
+ * (`commentRecords()`), and publishes the result.
+ */
+export function mergeComments(
+  previous: readonly BoardComment[] | undefined,
+  fresh: readonly BoardComment[],
+): BoardComment[] {
+  const byId = new Map<number, BoardComment>();
+  for (const comment of previous ?? []) byId.set(comment.id, comment);
+  for (const comment of fresh) byId.set(comment.id, comment);
+  const all = [...byId.values()].sort((a, b) => a.id - b.id);
+  return all.slice(Math.max(0, all.length - MAX_BOARD_COMMENTS));
+}
+
+/** A board's comment records, checked: the errors they have, and the records to write back. */
+interface CommentsCheck {
+  errors: string[];
+  entries: BoardComment[];
+}
+
 /** A board's settled list, checked: the errors it has, and the entries to write back. */
 interface SettledCheck {
   errors: string[];
@@ -1497,6 +1747,48 @@ function checkSettled(
 }
 
 /**
+ * Why `comments` is not the list a board holds, and the records it holds when it is:
+ * - its shape (`strictComment`): a comment's id, author and body hash, and one outcome whose
+ *   reason, when it has one, is at most `MAX_COMMENT_REASON_CHARS` characters;
+ * - at most `MAX_BOARD_COMMENTS` records, oldest first, each comment once;
+ * - every id at or below `comments_read_through`, which the board holds when it has records: a
+ *   comment above the mark is one no run has read.
+ * A board with no `comments` passes with none, as every board did before the list existed.
+ */
+function checkComments(board: BoardMeta): CommentsCheck {
+  const comments = board.comments;
+  if (comments === undefined) return { errors: [], entries: [] };
+  const parsed = z
+    .object({ comments: z.array(strictComment).max(MAX_BOARD_COMMENTS) })
+    .safeParse({ comments });
+  if (!parsed.success) {
+    return {
+      errors: parsed.error.issues
+        .slice(0, MAX_ERRORS)
+        .map((issue) => `${BOARD_FILE}: ${issueText(issue, { comments })}`),
+      entries: [],
+    };
+  }
+  const entries = parsed.data.comments;
+  const errors: string[] = [];
+  const readThrough = board.comments_read_through;
+  for (const [index, entry] of entries.entries()) {
+    const before = entries[index - 1];
+    if (before !== undefined && entry.id <= before.id) {
+      errors.push(
+        `${BOARD_FILE}: comments.${index} records comment ${entry.id}, after comments.${index - 1}'s ${before.id}; the list is oldest first, each comment once`,
+      );
+    }
+    if (readThrough === undefined || entry.id > readThrough) {
+      errors.push(
+        `${BOARD_FILE}: comments.${index} records comment ${entry.id}, but comments_read_through is ${readThrough === undefined ? "absent" : String(readThrough)}; a run records only the comments it read`,
+      );
+    }
+  }
+  return { errors: errors.slice(0, MAX_ERRORS), entries };
+}
+
+/**
  * Checks a `phase: "questions"` board, which asks design questions and plans no tasks yet: no
  * tasks, an outline of 1 to `MAX_OUTLINE` one-line strings, 1 to `MAX_DESIGN_QUESTIONS` design
  * questions with 2 to 4 lettered options and a recommendation among them, `questions_round` 1 or
@@ -1547,6 +1839,8 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
   errors.push(...answerErrors(questions, board.answers));
   const settled = checkSettled(questions, board.settled);
   errors.push(...settled.errors);
+  const comments = checkComments(board);
+  errors.push(...comments.errors);
   if (errors.length > 0) return { ok: false, errors };
   const {
     version,
@@ -1581,6 +1875,10 @@ function checkQuestionsRevision(board: BoardMeta): BoardCheck {
       replan,
       answers_read_through: readThrough,
       ...(board.settled !== undefined ? { settled: settled.entries } : {}),
+      ...(board.comments_read_through !== undefined
+        ? { comments_read_through: board.comments_read_through }
+        : {}),
+      ...(board.comments !== undefined ? { comments: comments.entries } : {}),
     },
   };
 }
@@ -1667,8 +1965,11 @@ export type BoardCheck = { ok: true; board: Board } | { ok: false; errors: strin
  * one: an answer run writes the checked board as its new revision, so the round the design
  * questions were asked in must survive it and reach the re-plan's previous board. It keeps its
  * `settled` list too, checked by `checkSettled()`, so the answered questions a plan carries stay
- * on the board. It keeps the `what_changed` list a re-plan stored as it is, so an approval or an
- * answer run, which writes the checked board as its next revision, shows the same list.
+ * on the board. It keeps the comment records and their mark as it keeps `settled`, checked by
+ * `checkComments()`, so a run that writes the checked board as its next revision keeps what the
+ * last run read and what it did with each comment. It keeps the `what_changed` list a re-plan
+ * stored as it is, so an approval or an answer run, which writes the checked board as its next
+ * revision, shows the same list.
  */
 export function checkBoard(
   text: string,
@@ -1726,6 +2027,8 @@ export function checkBoard(
   const settled = checkSettled(checked.plan.questions, board.settled);
   errors.push(...settled.errors);
   const round = board.questions_round;
+  const comments = checkComments(board);
+  errors.push(...comments.errors);
   if (round !== undefined && round !== 1 && round !== MAX_QUESTION_ROUNDS) {
     errors.push(
       `${BOARD_FILE}: questions_round is ${JSON.stringify(round)}, not 1 or ${MAX_QUESTION_ROUNDS}`,
@@ -1775,6 +2078,10 @@ export function checkBoard(
       answers_read_through: readThrough,
       ...(board.settled !== undefined ? { settled: settled.entries } : {}),
       ...(round === 1 || round === 2 ? { questions_round: round } : {}),
+      ...(board.comments_read_through !== undefined
+        ? { comments_read_through: board.comments_read_through }
+        : {}),
+      ...(board.comments !== undefined ? { comments: comments.entries } : {}),
       ...(board.feedback !== undefined ? { feedback: board.feedback } : {}),
       ...(board.carry !== undefined ? { carry: board.carry } : {}),
       ...(board.amend !== undefined ? { amend: board.amend } : {}),

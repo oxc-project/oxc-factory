@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import { MAX_LOADS_PER_TURN } from "../skills.ts";
 import { knownText, loadCases, parseCase } from "./case.ts";
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -235,11 +234,11 @@ describe("parseCase on a case's skills", () => {
     ]);
   });
 
-  it("refuses a description over the index's limit, and one skill named twice", () => {
+  it("refuses a description over the format's limit, and one skill named twice", () => {
     expect(
       errorsOf({
         ...buildCase(),
-        skills: [{ ...caseSkill(), description: "x".repeat(301) }],
+        skills: [{ ...caseSkill(), description: "x".repeat(1025) }],
       }),
     ).toEqual([expect.stringMatching(/^skills\.0\.description: /)]);
     expect(errorsOf({ ...buildCase(), skills: [caseSkill(), caseSkill()] })).toEqual([
@@ -247,14 +246,14 @@ describe("parseCase on a case's skills", () => {
     ]);
   });
 
-  it("refuses a load that is not a skill name, or more loads than a turn allows", () => {
+  it("refuses a load that is not a skill name, or more than eight", () => {
     expect(
       errorsOf({
         ...buildCase(),
         expected: { kind: "change", verdict: "approve", loads: ["Workers_Test"] },
       }),
     ).toEqual([expect.stringMatching(/^expected\.loads\.0: /)]);
-    const many = Array.from({ length: MAX_LOADS_PER_TURN + 1 }, (_, index) => `skill-${index}`);
+    const many = Array.from({ length: 9 }, (_, index) => `skill-${index}`);
     expect(
       errorsOf({
         ...buildCase(),

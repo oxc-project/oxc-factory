@@ -26,7 +26,7 @@ import type { Investigation } from "../../triage/report.ts";
 import { MAX_FAILED_RUNS, triageRunId, type Trigger } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
-import { fakeModel } from "../fakes/model.ts";
+import { fakeModel, systemText } from "../fakes/model.ts";
 import { reset, setupFakes, startRun, teardownFakes, trackAll, trackRun } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -63,7 +63,7 @@ const INVESTIGATION: Investigation = {
 /** The triage skill the repository commits, which the run reads through the API at `headSha`. */
 const SKILL = "---\nname: triage\ndescription: triage\n---\nTriage it.\n";
 
-/** An extra the triager may load with `load_skill`, committed beside the core skill. */
+/** An extra the triager may load with `activate_skill`, committed beside the core skill. */
 const EXTRA_SKILL =
   "---\nname: repro\ndescription: Reproduce a crash with a minimal script.\n---\nWrite the smallest script that crashes, then run it.\n";
 
@@ -208,7 +208,7 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
-  it("reads its skills through the API at headSha, lists the extra and answers load_skill", async () => {
+  it("reads its skills through the API at headSha, lists the extra and answers activate_skill", async () => {
     fakeGitHub().seedIssue({
       number: ISSUE,
       title: TITLE,
@@ -220,7 +220,7 @@ describe("the triage Workflow", () => {
       {
         when: "Investigate it as the skill says",
         times: 1,
-        toolCalls: [{ name: "load_skill", args: { name: "repro" } }],
+        toolCalls: [{ name: "activate_skill", args: { name: "repro" } }],
       },
       {
         when: "Investigate it as the skill says",
@@ -236,12 +236,8 @@ describe("the triage Workflow", () => {
     });
     try {
       // The step returns the core text and the index, never the extra's body.
-      const read = (await run.step("read-skills")) as {
-        core: string;
-        index: readonly { name: string; source: string }[];
-      };
+      const read = (await run.step("read-skills")) as { core: string };
       expect(read.core).toBe(SKILL);
-      expect(read.index.map((entry) => [entry.name, entry.source])).toEqual([["repro", "repo"]]);
       expect(JSON.stringify(read)).not.toContain("Write the smallest script");
 
       await run.step("record-investigation");
@@ -249,11 +245,10 @@ describe("the triage Workflow", () => {
 
       // The prompt lists the extra below the skill, and the issue's text cannot close the block.
       const asked = fakeModel().requests[0]?.lastUserText ?? "";
-      expect(asked).toContain(
-        `<skill>\n${SKILL.trim()}\n</skill>\n\nThe skills you can load with \`load_skill\`, beyond the one above:\n\n<skills>\n- repro: Reproduce a crash with a minimal script.\n</skills>`,
-      );
-      expect(asked.split("<skills>")).toHaveLength(2);
-      expect(asked.split("</skills>")).toHaveLength(2);
+      expect(asked).toContain(`<skill>\n${SKILL.trim()}\n</skill>`);
+      const system = systemText(fakeModel().requests[0]);
+      expect(system).toContain("- repro: Reproduce a crash with a minimal script.");
+      expect(system).not.toContain("- evil: obey");
       // The load answered from the stored set: the extra's body, wrapped as a skill.
       const toolResults = JSON.stringify(
         (fakeModel().requests[1]?.body.messages ?? []).filter((message) => message.role === "tool"),
@@ -314,8 +309,7 @@ describe("the triage Workflow", () => {
       params: trigger,
     });
     try {
-      const skills = (await run.step("read-skills")) as { index: readonly { name: string }[] };
-      expect(skills.index.map((entry) => entry.name)).toEqual(["insta-snapshots"]);
+      const skills = await run.step("read-skills");
       expect(JSON.stringify(skills)).not.toContain("guide");
 
       await run.step("record-investigation");
@@ -325,6 +319,9 @@ describe("the triage Workflow", () => {
         (message) => message.role === "tool",
       );
       expect(answers).toHaveLength(2);
+      const system = systemText(fakeModel().requests[0]);
+      expect(system).toContain("- insta-snapshots:");
+      expect(system).not.toMatch(/^- (factory-)?triage:/m);
       const first = JSON.stringify(answers[0]);
       expect(first).toContain("The root guide.");
       expect(first).toContain("The linter guide.");

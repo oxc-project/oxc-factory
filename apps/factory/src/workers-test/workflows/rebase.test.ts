@@ -1,7 +1,7 @@
 /**
  * A rebase run in workerd, up to its first prompt: the rebaser's skills are read at the default
  * branch's head (`read-skills` at `prepared.baseSha`), the prompt lists their index below the core
- * skill, and `load_skill` answers from the set the step stored. That is the direction's rule for
+ * skill, and `activate_skill` answers from the set the step stored. That is the direction's rule for
  * this agent: a pull request cannot change the skill its conflicts are resolved by, nor add a
  * skill the rebase may load.
  *
@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { MERGE_LABEL, rebaseRunId, type Trigger as RebaseTrigger } from "../../rebase/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
-import { fakeModel } from "../fakes/model.ts";
+import { fakeModel, systemText } from "../fakes/model.ts";
 import {
   reset,
   setupFakes,
@@ -150,7 +150,7 @@ describe("a rebase run's skills", () => {
     return run;
   }
 
-  it("reads them at the default branch's head, and answers load_skill from there", async () => {
+  it("reads them at the default branch's head, and answers activate_skill from there", async () => {
     const base = await seedRepository();
     // The clone's default branch, and the pull request's head under `refs/pull/`, as prepare
     // reads them.
@@ -160,7 +160,7 @@ describe("a rebase run's skills", () => {
     });
     // The rebase loads the extra the default branch has, then reports what it did.
     fakeModel().answer(
-      { when: ASK, times: 1, toolCalls: [{ name: "load_skill", args: { name: "lockfile" } }] },
+      { when: ASK, times: 1, toolCalls: [{ name: "activate_skill", args: { name: "lockfile" } }] },
       {
         when: ASK,
         times: 1,
@@ -176,12 +176,8 @@ describe("a rebase run's skills", () => {
     const run = await start(trigger("delivery-skills"), mockLoadPr);
 
     // The index is the default branch's: one extra, read at the commit the rebase lands on.
-    const read = (await run.step("read-skills")) as {
-      core: string;
-      index: readonly { name: string }[];
-    };
+    const read = (await run.step("read-skills")) as { core: string };
     expect(read.core).toContain("Resolve conflicts carefully.");
-    expect(read.index.map((entry) => entry.name)).toEqual(["lockfile"]);
 
     // The turn is over: its prompt listed the extra below the skill, and never the one the pull
     // request's head adds.
@@ -189,10 +185,9 @@ describe("a rebase run's skills", () => {
     await run.terminate();
     const asked = fakeModel().requests[0]?.lastUserText ?? "";
     expect(asked).toContain(`(\`origin/main\`, at ${base})`);
-    expect(asked).toContain(
-      "<skills>\n- lockfile: Regenerate lockfiles with `vp install`.\n</skills>",
-    );
-    expect(asked).not.toContain("The pull request's own rules.");
+    const system = systemText(fakeModel().requests[0]);
+    expect(system).toContain("- lockfile: Regenerate lockfiles with `vp install`.");
+    expect(system).not.toContain("The pull request's own rules.");
     // The load answered with the default branch's text.
     const toolResults = JSON.stringify(
       (fakeModel().requests[1]?.body.messages ?? []).filter((message) => message.role === "tool"),

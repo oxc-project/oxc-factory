@@ -476,9 +476,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         at: prepared.baseSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
 
     // The verdict recorded on the head the round started from, from the review agent's own
@@ -534,7 +534,6 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       repo,
       baseSha: prepared.baseSha,
       skill: skills.core,
-      index: skills.index,
       pr,
       previous,
       task,

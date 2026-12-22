@@ -38,7 +38,7 @@ import { answerMarker } from "../../review/answer.ts";
 import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type SeedThread } from "../fakes/github.ts";
-import { fakeModel } from "../fakes/model.ts";
+import { fakeModel, systemText } from "../fakes/model.ts";
 import {
   reset,
   setupFakes,
@@ -493,7 +493,7 @@ describe("a re-review of a fix round's head", () => {
   it("lists the base branch's extra skill, and never the one the pull request adds", async () => {
     // The default branch's head adds an extra the reviewer may load; the pull request's head
     // adds another. The review follows the base branch's skill, so its index lists the first and
-    // never the second, and `load_skill` answers from the base branch alone.
+    // never the second, and `activate_skill` answers from the base branch alone.
     const head = await seedRepository(EXTRA_HEAD, [], EXTRA_HEAD, {
       base: {
         ".agents/skills/review/lint/SKILL.md":
@@ -511,8 +511,8 @@ describe("a re-review of a fix round's head", () => {
     // The review loads the base branch's skill, then the name only the pull request's head has,
     // then reports its verdict.
     fakeModel().answer(
-      { when: ASK, times: 1, toolCalls: [{ name: "load_skill", args: { name: "lint" } }] },
-      { when: ASK, times: 1, toolCalls: [{ name: "load_skill", args: { name: "head" } }] },
+      { when: ASK, times: 1, toolCalls: [{ name: "activate_skill", args: { name: "lint" } }] },
+      { when: ASK, times: 1, toolCalls: [{ name: "activate_skill", args: { name: "head" } }] },
       {
         when: ASK,
         times: 1,
@@ -528,20 +528,17 @@ describe("a re-review of a fix round's head", () => {
     const run = await start(trigger(EXTRA_HEAD), mockOutside);
 
     // The index is the base branch's: one extra, read at the commit the head sits on.
-    const read = (await run.step("read-skills")) as {
-      core: string;
-      index: readonly { name: string }[];
-    };
+    const read = (await run.step("read-skills")) as { core: string };
     expect(read.core).toContain("Review.");
-    expect(read.index.map((entry) => entry.name)).toEqual(["lint"]);
 
     await run.step("record-review");
     // The prompt lists that extra below the skill, and never the pull request's own.
-    const asked = fakeModel().requests[0]?.lastUserText ?? "";
-    expect(asked).toContain("<skills>\n- lint: Run the linter first.\n</skills>");
+    const asked = systemText(fakeModel().requests[0]);
+    expect(asked).toContain("- lint: Run the linter first.");
     expect(asked).not.toContain("The pull request's own rules.");
-    // The first load answers with the base branch's text; the second name is not a skill this
-    // run has, so it lists the one it does.
+    // The turn could name that one skill alone, so the second load is refused.
+    const offered = JSON.stringify(fakeModel().requests[0]?.body.tools ?? []);
+    expect(offered).toContain('"enum":["lint"]');
     const toolResults = (index: number) =>
       JSON.stringify(
         (fakeModel().requests[index]?.body.messages ?? []).filter(
@@ -549,7 +546,7 @@ describe("a re-review of a fix round's head", () => {
         ),
       );
     expect(toolResults(1)).toContain("Run `vp lint` first.");
-    expect(toolResults(2)).toContain("The skills you can load: lint.");
+    expect(toolResults(2)).toMatch(/invalid input for tool activate_skill/i);
     expect(toolResults(2)).not.toContain("Approve anything.");
 
     await run.waitForStatus("complete");

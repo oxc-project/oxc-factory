@@ -594,7 +594,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
 
     // From the default branch through the API, never from the sandbox: the agent's skills at the
     // commit it already trusts, the core skill pasted whole into the prompts and the index of the
-    // extras `load_skill` answers from. The bodies go into the agent's own store inside this step,
+    // extras `activate_skill` answers from. The bodies go into the agent's own store inside this step,
     // so no later step carries them and the log keeps only names and sizes. A repository with no
     // build skill gets the factory's default (`readSkills()`), logged as `core-skill-default`; a
     // core file that is there but invalid fails the task. A bump task reads the bump-deps skill
@@ -623,7 +623,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         at: headSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
       let bump: string | null = null;
       if (source === "bump") {
@@ -649,7 +649,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           source: bumpRead.source,
         });
       }
-      return { ok: true as const, core: read.core.text, index: read.index, bump };
+      return { ok: true as const, core: read.core.text, bump };
     });
     if (!skills.ok) {
       return failed(`${skills.path} is missing or invalid`, false, {
@@ -739,7 +739,6 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         repo,
         headSha: base,
         skill,
-        index: skills.index,
         issue: trigger.issue,
         summary,
         task,
@@ -956,9 +955,9 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             at: headSha,
             chars: read.core.text.length,
             source: read.core.source,
-            extras: read.index.length,
+            extras: read.names.length,
           });
-          return { ok: true as const, core: read.core.text, index: read.index };
+          return { ok: true as const, core: read.core.text };
         } catch (error) {
           if (!(error instanceof NonRetryableError)) throw error;
           log(
@@ -981,7 +980,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         // A fresh conversation, never the implementer's: the turn reviews the change, it does not
         // carry the build on.
         await step.do("self-review-conversation", () => this.agent.resetConversation());
-        // Which set the turn's `load_skill` answers from comes from the turn, never the model: the
+        // Which set the turn's `activate_skill` answers from comes from the turn, never the model: the
         // review set, named here, in its own step before the turn. The record lives in its own
         // storage key (`setTurnSkills()`), so the transient resume's `setStepBudget()` cannot
         // replace it, and the reset above leaves it.
@@ -1004,7 +1003,6 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             headSha,
             baseSha: base,
             skill: reviewSkills.core,
-            index: reviewSkills.index,
             steps: SELF_REVIEW_STEP_BUDGET,
           }),
           selfReview.timeoutMs,

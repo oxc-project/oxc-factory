@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
 import {
+  MAX_BOARD_COMMENTS,
+  MAX_COMMENT_REASON_CHARS,
   MAX_DESIGN_QUESTIONS,
   MAX_PLAN_BYTES,
   MAX_QUESTION_ROUNDS,
@@ -12,6 +14,9 @@ import {
   buildBy,
   checkApprovedBoard,
   checkBoard,
+  commentOutcomeProblem,
+  commentRecords,
+  mergeComments,
   mayOverlap,
   nearRootName,
   optionText,
@@ -27,9 +32,11 @@ import {
   validatePlan,
   validateQuestions,
   type Board,
+  type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
+  type ReadComment,
 } from "./board.ts";
 import { checkCarry, mergeCarry } from "./carry.ts";
 import { bugBoard, bumpBoard, implementBoard, type BugBoardInput } from "./implement.ts";
@@ -250,6 +257,29 @@ describe("planOutputSchema", () => {
   it("refuses an object option without a text", () => {
     expect(optionText({ letter: "a" }, "a")).toEqual({ letter: "a" });
     expect(planOutputSchema.safeParse(sent([{ description: "why" }, "z"])).success).toBe(false);
+  });
+
+  it("takes the planner's per-comment outcomes, and leaves them out of the plan itself", () => {
+    const outcomes = [
+      { comment: 12, outcome: "applied", tasks: ["t01"], direction: false },
+      { comment: 14, outcome: "declined", reason: "The plan keeps it" },
+      { comment: 15, outcome: "not read", reason: "It quotes the whole status comment" },
+    ];
+    const parsed = planOutputSchema.parse({
+      ...plan([task("t01", ["apps/website/"])]),
+      comments: outcomes,
+    });
+    expect(parsed.comments).toEqual(outcomes);
+    // The field is the planner's record, not the plan's: `validatePlan()` reads the plan alone.
+    expect(planOutputSchema.parse(plan([task("t01", ["apps/website/"])])).comments).toBe(undefined);
+    expect(
+      questionsOutputSchema.parse({
+        summary: "A plan.",
+        questions: [],
+        outline: [],
+        comments: outcomes,
+      }).comments,
+    ).toEqual(outcomes);
   });
 
   it("takes a task's changes as an optional list of paths, and caps it as it caps files", () => {
@@ -808,6 +838,127 @@ describe("answerErrors", () => {
   });
 });
 
+describe("the comment record", () => {
+  const HASH = "a".repeat(64);
+  function comment(id: number, extra: Partial<BoardComment> = {}): BoardComment {
+    return {
+      id,
+      by: "writer",
+      sha256: HASH,
+      outcome: { kind: "applied", tasks: ["t01"], direction: false },
+      ...extra,
+    };
+  }
+
+  it("caps the record at MAX_BOARD_COMMENTS, dropping the oldest first", () => {
+    expect(MAX_BOARD_COMMENTS).toBe(100);
+    const many = Array.from({ length: MAX_BOARD_COMMENTS + 3 }, (_, index) => comment(index + 1));
+    const merged = mergeComments(undefined, many);
+    expect(merged).toHaveLength(MAX_BOARD_COMMENTS);
+    expect(merged[0]!.id).toBe(4);
+    expect(merged.at(-1)!.id).toBe(MAX_BOARD_COMMENTS + 3);
+    // A new comment never loses its own outcome, which is the one that costs the oldest.
+    const fresh = comment(MAX_BOARD_COMMENTS + 4, {
+      outcome: { kind: "declined", reason: "Not this" },
+    });
+    const next = mergeComments(merged, [fresh]);
+    expect(next.at(-1)).toEqual(fresh);
+    expect(next.map((entry) => entry.id)).not.toContain(4);
+  });
+
+  it("keeps every outcome of more than 8 comments, which the status comment shows only the newest of", () => {
+    const twelve = Array.from({ length: 12 }, (_, index) => comment(index + 1));
+    expect(mergeComments(undefined, twelve)).toEqual(twelve);
+  });
+
+  it("merges a run's new outcomes over the previous board's records, the newer one winning", () => {
+    const before = [
+      comment(3),
+      comment(5, { outcome: { kind: "declined", reason: "The plan keeps it" } }),
+    ];
+    const edited = comment(5, {
+      sha256: "b".repeat(64),
+      outcome: { kind: "applied", tasks: [], direction: true },
+    });
+    const after = mergeComments(before, [comment(7), edited]);
+    expect(after.map((entry) => entry.id)).toEqual([3, 5, 7]);
+    expect(after[1]).toEqual(edited);
+    expect(after[0]).toEqual(before[0]);
+  });
+
+  it("builds records from the comments a run read and the planner's outcomes", () => {
+    const read: ReadComment[] = [
+      { id: 4, by: "alice", sha256: "c".repeat(64) },
+      { id: 6, by: "bob", sha256: "d".repeat(64) },
+    ];
+    expect(
+      commentRecords(read, [
+        { comment: 6, outcome: "not read", reason: "It quotes the whole status comment" },
+      ]),
+    ).toEqual([
+      {
+        id: 6,
+        by: "bob",
+        sha256: "d".repeat(64),
+        outcome: { kind: "not read", reason: "It quotes the whole status comment" },
+      },
+    ]);
+    // A comment with no outcome records nothing here: the plan's check refuses it first.
+    expect(commentRecords(read, [])).toEqual([]);
+    expect(
+      commentRecords(read, [{ comment: 4, outcome: "applied", tasks: ["t02"], direction: true }]),
+    ).toEqual([
+      {
+        id: 4,
+        by: "alice",
+        sha256: "c".repeat(64),
+        outcome: { kind: "applied", tasks: ["t02"], direction: true },
+      },
+    ]);
+    // Applied with no task and no direction: the plan changed in its words.
+    expect(commentRecords(read, [{ comment: 4, outcome: "applied" }])[0]!.outcome).toEqual({
+      kind: "applied",
+      tasks: [],
+      direction: false,
+    });
+    expect(
+      commentRecords(read, [{ comment: 4, outcome: "declined", reason: "  Not this  " }])[0]!
+        .outcome,
+    ).toEqual({ kind: "declined", reason: "Not this" });
+  });
+
+  it("refuses an outcome that does not hold together", () => {
+    expect(commentOutcomeProblem({ comment: 4, outcome: "declined" })).toContain(
+      "gives the reason",
+    );
+    expect(
+      commentOutcomeProblem({
+        comment: 4,
+        outcome: "declined",
+        reason: "x".repeat(MAX_COMMENT_REASON_CHARS + 1),
+      }),
+    ).toContain(`over the ${MAX_COMMENT_REASON_CHARS}-character cap`);
+    expect(commentOutcomeProblem({ comment: 4, outcome: "applied", reason: "Because" })).toContain(
+      "gives no reason",
+    );
+    expect(
+      commentOutcomeProblem({ comment: 4, outcome: "applied", tasks: ["q1"], direction: true }),
+    ).toContain("not a task id");
+    expect(
+      commentOutcomeProblem({ comment: 4, outcome: "not read", tasks: ["t01"], reason: "x" }),
+    ).toContain("names no tasks");
+    expect(
+      commentOutcomeProblem({ comment: 4, outcome: "applied", tasks: ["t01"], direction: true }),
+    ).toBeNull();
+    expect(
+      commentOutcomeProblem({ comment: 4, outcome: "declined", reason: "Not this" }),
+    ).toBeNull();
+    expect(
+      commentOutcomeProblem({ comment: 4, outcome: "not read", reason: "No time" }),
+    ).toBeNull();
+  });
+});
+
 describe("checkBoard", () => {
   const expected = { repo: "oxc-project/oxc-factory", issue: 42 };
   function board(policy: RepoPolicy = NO_POLICY) {
@@ -981,6 +1132,82 @@ describe("checkBoard", () => {
     expect(checkBoard(JSON.stringify(bad), expected, NO_POLICY)).toEqual({
       ok: false,
       errors: [expect.stringContaining("amend.0 names x1, not a task id")],
+    });
+  });
+
+  it("keeps the comment record and its mark, and refuses one that does not hold", () => {
+    const first = {
+      id: 4,
+      by: "alice",
+      sha256: "d".repeat(64),
+      outcome: { kind: "applied", tasks: ["t01"], direction: false },
+    };
+    const second = {
+      id: 6,
+      by: "bob",
+      sha256: "e".repeat(64),
+      outcome: { kind: "declined", reason: "The plan keeps it" },
+    };
+    const kept = { ...board(), comments: [first, second], comments_read_through: 6 };
+    expect(checkBoard(JSON.stringify(kept), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: kept,
+    });
+    // The mark on its own is fine: a run may have dropped every record it read at the cap.
+    const marked = { ...board(), comments_read_through: 9 };
+    expect(checkBoard(JSON.stringify(marked), expected, NO_POLICY)).toEqual({
+      ok: true,
+      board: marked,
+    });
+    // The list is oldest first, each comment once.
+    expect(
+      checkBoard(JSON.stringify({ ...kept, comments: [second, first] }), expected, NO_POLICY),
+    ).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("the list is oldest first, each comment once")],
+    });
+    // A record is a comment the run read: the board holds its mark.
+    expect(
+      checkBoard(JSON.stringify({ ...board(), comments: [first] }), expected, NO_POLICY),
+    ).toEqual({ ok: false, errors: [expect.stringContaining("comments_read_through is absent")] });
+    expect(
+      checkBoard(JSON.stringify({ ...kept, comments_read_through: 5 }), expected, NO_POLICY),
+    ).toEqual({ ok: false, errors: [expect.stringContaining("comments_read_through is 5")] });
+    // Each entry is its shape: the author, the body hash, and an outcome that holds together.
+    const long = {
+      ...kept,
+      comments: [
+        first,
+        {
+          ...second,
+          outcome: { kind: "declined", reason: "x".repeat(MAX_COMMENT_REASON_CHARS + 1) },
+        },
+      ],
+    };
+    expect(checkBoard(JSON.stringify(long), expected, NO_POLICY).ok).toBe(false);
+    const hash = { ...kept, comments: [{ ...first, sha256: "nope" }, second] };
+    expect(checkBoard(JSON.stringify(hash), expected, NO_POLICY).ok).toBe(false);
+    const extra = { ...kept, comments: [{ ...first, note: "x" }, second] };
+    expect(checkBoard(JSON.stringify(extra), expected, NO_POLICY).ok).toBe(false);
+    const unknown = {
+      ...kept,
+      comments: [
+        { ...first, outcome: { kind: "applied", tasks: ["t01"], direction: false, why: "x" } },
+      ],
+    };
+    expect(checkBoard(JSON.stringify(unknown), expected, NO_POLICY).ok).toBe(false);
+    // The cap, oldest dropped first.
+    const over = {
+      ...kept,
+      comments: Array.from({ length: MAX_BOARD_COMMENTS + 1 }, (_, index) => ({
+        ...first,
+        id: index + 1,
+      })),
+      comments_read_through: MAX_BOARD_COMMENTS + 1,
+    };
+    expect(checkBoard(JSON.stringify(over), expected, NO_POLICY)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining("has 101 items; the limit is 100")],
     });
   });
 
@@ -1312,6 +1539,26 @@ describe("checkBoard", () => {
             ]),
         ),
       ).toEqual({ ok: false, errors: ["board.json: a questions revision holds no task feedback"] });
+    });
+
+    it("keeps the comment record a questions round wrote, as a tasks revision does", () => {
+      const comments = [
+        {
+          id: 4,
+          by: "alice",
+          sha256: "d".repeat(64),
+          outcome: { kind: "not read", reason: "It quotes the whole status comment" },
+        },
+      ];
+      expect(
+        check((json) => {
+          json.comments = comments;
+          json.comments_read_through = 4;
+        }),
+      ).toEqual({
+        ok: true,
+        board: { ...questionsRevision(), comments, comments_read_through: 4 },
+      });
     });
 
     it("refuses a questions round out of range, or none", () => {

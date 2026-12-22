@@ -311,7 +311,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     // The triager's skills at the commit it cloned, through the API, never from the sandbox, where
     // the repository's install has run: the core skill pasted whole into the prompt and the index
-    // of the extras `load_skill` answers from. The bodies go into the agent's own store inside this
+    // of the extras `activate_skill` answers from. The bodies go into the agent's own store inside this
     // step, so no later step carries them and the log keeps only names and sizes. A repository
     // with no triage skill gets the factory's default (`readSkills()`), logged as
     // `core-skill-default`.
@@ -326,9 +326,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         at: headSha,
         chars: read.core.text.length,
         source: read.core.source,
-        extras: read.index.length,
+        extras: read.names.length,
       });
-      return { core: read.core.text, index: read.index };
+      return { core: read.core.text };
     });
 
     const investigation = await step.prompt("investigate", {
@@ -337,7 +337,6 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         headSha,
         skill: skills.core,
         skillPath,
-        index: skills.index,
         issue,
         rules,
         rerun:

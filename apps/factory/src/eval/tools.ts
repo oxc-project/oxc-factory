@@ -1,5 +1,5 @@
 /**
- * The eval's tools: the four a turn's model may call (the three workspace tools and `load_skill`),
+ * The eval's tools: the four a turn's model may call (the three workspace tools and `activate_skill`),
  * and the report tool a turn must end in. Their names, descriptions and input schemas are the
  * agent's (`getTools()` in `src/sandbox-agent.ts` and each step's `output`), so a model meets the
  * same tools it meets in production; the harness and the AI Gateway client both build their tools
@@ -14,7 +14,7 @@ import { z } from "zod";
 import { buildSchema } from "../build/report.ts";
 import { planOutputSchema } from "../plan/board.ts";
 import { reviewSchema } from "../review/report.ts";
-import { LOAD_SKILL_TOOL } from "../skills.ts";
+import { ACTIVATE_SKILL } from "../skills.ts";
 
 /** `run_command`: a bash command in the clone. */
 export const RUN_COMMAND = "run_command";
@@ -23,10 +23,10 @@ export const WRITE_FILE = "write_file";
 /** `fetch_url`: reads a page from an allowed host. */
 export const FETCH_URL = "fetch_url";
 /**
- * `load_skill`: loads one of the skills the prompt's `<skills>` block lists. Its name is the
- * production tool's (`LOAD_SKILL_TOOL`), so a model meets the same tool in the eval as in a run.
+ * `activate_skill`: loads one of the skills the system prompt lists. Its name is the
+ * production tool's (`ACTIVATE_SKILL`), so a model meets the same tool in the eval as in a run.
  */
-export const LOAD_SKILL = LOAD_SKILL_TOOL.name;
+export const LOAD_SKILL = ACTIVATE_SKILL;
 /** The report tool: the plan a turn ends in, as the plan step's structured output. */
 export const REPORT_PLAN = "report_plan";
 /**
@@ -57,8 +57,9 @@ export const WRITE_FILE_DESCRIPTION =
 
 export const FETCH_URL_DESCRIPTION = `Fetch release notes, a changelog, an issue, or package metadata. Allowed hosts: ${FETCH_ALLOWED_HOSTS.join(", ")}.`;
 
-/** What `load_skill` tells the model, word for word from the production tool. */
-export const LOAD_SKILL_DESCRIPTION = LOAD_SKILL_TOOL.description;
+/** What `activate_skill` tells the model, word for word from Think's `createSkillTools()`. */
+export const LOAD_SKILL_DESCRIPTION =
+  "Activate a skill by name. Use this when the user's task matches one of the available skills.";
 
 export const REPORT_PLAN_DESCRIPTION =
   "Return the plan for the direction: the summary, the tasks with their file areas and done conditions, the questions that block it, and what it leaves out. Calling it ends the turn, so call it once you have read what you need.";
@@ -89,9 +90,9 @@ export const fetchUrlInput = z.object({
   url: z.string().describe("An https URL on an allowed host"),
 });
 
-/** `load_skill`'s input, as `SandboxAgent.getTools()` states it: the skill's name, and nothing else. */
+/** `activate_skill`'s input, as `SandboxAgent.getTools()` states it: the skill's name, and nothing else. */
 export const loadSkillInput = z.object({
-  name: z.string().describe("The skill's name, as the prompt's `<skills>` block lists it"),
+  name: z.string(),
 });
 
 /** The plan a turn reports, with the agent's own schema, so a report the factory would refuse fails. */
