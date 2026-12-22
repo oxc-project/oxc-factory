@@ -213,8 +213,8 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 
 /**
  * Thrown when a delivery's repository config cannot be read now: the handler answers 503, so the
- * relay's job fails where a person sees it and an App delivery is delivered again. It never reads
- * as served or as not served.
+ * relay's job fails where a person sees it. Nothing retries it on its own: a person re-runs the
+ * job, or redelivers an App delivery. It never reads as served or as not served.
  */
 class ConfigUnavailable extends Error {
   constructor(cause: unknown) {
@@ -307,7 +307,8 @@ async function wakeBoards(
  * answered at once, and one with no valid `.agents/environment.json` once its config is read. The
  * repository's own config then decides which agents are on and what the review handles: a
  * delivery for a switched-off agent, or one a `factory` review scope leaves alone, starts nothing.
- * A config the handler cannot read now answers 503, so the delivery can be delivered again.
+ * A config the handler cannot read now answers 503, so the delivery fails where a person sees it
+ * and can re-run or redeliver it; nothing retries it on its own.
  * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {

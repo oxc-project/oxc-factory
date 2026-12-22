@@ -85,9 +85,10 @@ describe("the repositories the factory serves", () => {
     expect(ownedByFactory(env, "OXC-Project/anything")).toBe(true);
     expect(ownedByFactory(env, "someone/oxc-factory")).toBe(false);
     expect(ownedByFactory(env, "oxc-project-fork/oxc")).toBe(false);
-    // The factory's own keeps FACTORY_REPO's spelling, so its queues keep their names.
+    // The factory's own keeps FACTORY_REPO's spelling, so its queues keep their names; any other
+    // is lower case, so a delivery and a `POST /triage` that spell it differently reach one agent.
     expect(canonicalRepository(env, "OXC-PROJECT/OXC-FACTORY")).toBe(REPO);
-    expect(canonicalRepository(env, "oxc-project/Oxc")).toBe("oxc-project/Oxc");
+    expect(canonicalRepository(env, "oxc-project/Oxc")).toBe("oxc-project/oxc");
   });
 
   it("serves a repository with a valid config, and none of another owner's, unread", async () => {

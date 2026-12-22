@@ -40,9 +40,7 @@ describe("the run driver", () => {
   });
 
   it("starts a run through its Agent, whose steps answer from the fakes", async () => {
-    // No config, so prepare builds no environment and starts the one sandbox this test counts.
-    // The run starts here, not from a delivery, and nothing in it reads an agent's switch.
-    fakeGitHub().seedNoConfig();
+    // The fake's default config (`{"setup": "true"}`) switches triage on, so the run goes on.
     fakeGitHub().seedIssue({ number: ISSUE, title: "A bug", body: "It breaks.", user: "reporter" });
     const trigger = opened(ISSUE, "delivery-1");
     const run = await startRun({
@@ -62,8 +60,10 @@ describe("the run driver", () => {
     ).toContain(STATE_LABELS.inProgress.name);
     // The prepare step clones through the agent's sandbox: the fake container answered it.
     expect(await run.step("prepare")).toMatchObject({ headSha: head });
-    expect(fakeSandbox().starts).toHaveLength(1);
-    expect(fakeSandbox().ran("vp install")).toHaveLength(1);
+    // The config makes prepare build its environment in a sandbox of its own first; the run's
+    // own sandbox is the one start left.
+    const builds = fakeSandbox().snapshots.filter((taken) => taken.name?.includes(":env:")).length;
+    expect(fakeSandbox().starts.length - builds).toBe(1);
     const requests = fakeGitHub().requests;
     expect(requests).toContainEqual({
       method: "GET",

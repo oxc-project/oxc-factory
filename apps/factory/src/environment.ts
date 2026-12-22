@@ -14,7 +14,7 @@
  * (`DeploymentCaps`, README's Configuration section).
  */
 import { z } from "zod";
-import { fileAt, parseRepo, type Octokit, type RepoRef } from "./github.ts";
+import { fileAt, httpStatus, parseRepo, type Octokit, type RepoRef } from "./github.ts";
 import { log } from "./log.ts";
 import { chooseSandboxSource, type SandboxSource } from "./sandbox-start.ts";
 import { SHARED_SKILL_FOLDER, SKILL_AGENTS, SKILLS_DIR } from "./skills.ts";
@@ -548,6 +548,8 @@ export const DEFAULT_CONFIG: RepositoryConfig = configSchema.parse({});
  */
 export const UNSERVED_CONFIG: RepositoryConfig = {
   ...DEFAULT_CONFIG,
+  // Shadow too, so a path that reads only `triage.shadow` writes nothing to an unserved repository.
+  triage: { ...DEFAULT_CONFIG.triage, shadow: true },
   agents: Object.fromEntries(
     Object.keys(DEFAULT_CONFIG.agents).map((key) => [key, false]),
   ) as RepositoryConfig["agents"],
@@ -977,7 +979,7 @@ interface ReadConfig {
  */
 type ConfigFile =
   | ({ status: "ok" } & ReadConfig)
-  | { status: "missing"; commit: string }
+  | { status: "missing"; commit: string | null }
   | { status: "invalid"; commit: string; error: string };
 
 /**
@@ -988,7 +990,22 @@ type ConfigFile =
  */
 async function readConfigFile(github: Octokit, repo: string, runId: string): Promise<ConfigFile> {
   const ref = parseRepo(repo);
-  const { defaultBranch, commit } = await defaultBranchHead(github, ref);
+  let head: { defaultBranch: string; commit: string };
+  try {
+    head = await defaultBranchHead(github, ref);
+  } catch (error) {
+    // An empty repository has no default branch to read (404 on the branch, 409 on its contents):
+    // it has no config, so it is not served. Any other failure throws, as a failed read must.
+    const status = httpStatus(error);
+    if (status !== 404 && status !== 409) throw error;
+    log(
+      "environment-missing",
+      { runId, repo, path: ENVIRONMENT_PATH, commit: null, reason: "no default branch" },
+      "warn",
+    );
+    return { status: "missing", commit: null };
+  }
+  const { defaultBranch, commit } = head;
   const text = await fileAt(github, ref, ENVIRONMENT_PATH, commit);
   if (text === null) {
     log("environment-missing", { runId, repo, path: ENVIRONMENT_PATH, commit }, "warn");
