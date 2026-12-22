@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": {
+    "ai": {
+      "binding": "AI"
+    },
+    "workflows": [
+      {
+        "binding": "WORKFLOW_SPIKE",
+        "class_name": "SpikeWorkflow",
+        "name": "spike",
+        "concurrency": {
+          "limit": 2
+        }
+      }
+    ]
+  },
+  "resolved": {
+    "ai": {
+      "binding": "AI"
+    },
+    "workflows": [
+      {
+        "binding": "WORKFLOW_SPIKE",
+        "class_name": "SpikeWorkflow",
+        "name": "spike",
+        "concurrency": {
+          "limit": 2
+        }
+      }
+    ],
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "SPIKE_AGENT",
+          "class_name": "SpikeAgentDurableObject"
+        }
+      ]
+    },
+    "migrations": [
+      {
+        "tag": "void-durable-spike-agent-v1",
+        "new_sqlite_classes": ["SpikeAgentDurableObject"]
+      }
+    ]
+  },
+  "text": "{\n  \"ai\": {\n    \"binding\": \"AI\"\n  },\n  \"workflows\": [\n    {\n      \"binding\": \"WORKFLOW_SPIKE\",\n      \"class_name\": \"SpikeWorkflow\",\n      \"name\": \"spike\",\n      \"concurrency\": {\n        \"limit\": 2\n      }\n    }\n  ],\n  \"durable_objects\": {\n    \"bindings\": [\n      {\n        \"name\": \"SPIKE_AGENT\",\n        \"class_name\": \"SpikeAgentDurableObject\"\n      }\n    ]\n  },\n  \"migrations\": [\n    {\n      \"tag\": \"void-durable-spike-agent-v1\",\n      \"new_sqlite_classes\": [\n        \"SpikeAgentDurableObject\"\n      ]\n    }\n  ]\n}\n"
+}

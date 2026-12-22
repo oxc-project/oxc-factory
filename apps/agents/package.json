@@ -1,0 +1,22 @@
+{
+  "name": "factory-agents",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "deploy": "void deploy --platform void --project oxc-factory-agents",
+    "typegen": "void prepare"
+  },
+  "dependencies": {
+    "agents": "catalog:",
+    "ai": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "void": "catalog:"
+  }
+}
