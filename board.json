@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 376,
+  "direction": {
+    "title": "Build PRs take their title from the repository's own style, and close when their issue is closed",
+    "sha256": "b36372132318b54456d509d6cdec84848876e8aa8d13b40a8be92756ba43a6fa",
+    "updated_at": "2026-12-22T08:11:23Z"
+  },
+  "base_sha": "36cbc302e51afcdca01c86dae364967058432fbc",
+  "plan_run": "plan-376-actions-51007795903",
+  "planned_at": "2026-12-22T08:24:09.659Z",
+  "summary": "Two gaps against oxc's old bot, and one doc line. The build report gains a title: the agent writes the pull request title from the repository's own guides and skills (the factory names none), the factory checks it against pull_request.title_pattern — one retry, then today's fitted task title — and a fix round keeps the PR's title. Closing a board's issue other than by its own PR's merge now closes every open build PR of the board and deletes its branches, leaving merge-queued and auto-merge PRs open. The oxc README's wrong line about issue types is corrected.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "On a fix round, the report's title fails `pull_request.title_pattern` after its one retry. What does the pull request's title become then?",
+      "options": {
+        "a": "The pull request's current title: the round changed nothing, and a failed attempt is not a change (recommended)",
+        "b": "The task's title fitted to the pattern, as a fresh build's fallback does"
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01"
+      ]
+    },
+    {
+      "id": "q2",
+      "text": "What does the one retry turn tell the build agent about the failed title?",
+      "options": {
+        "a": "Only that the title failed the repository's `pull_request.title_pattern` check, and to follow the repository's own guides and skills (recommended)",
+        "b": "That, plus the pattern's own text, so the agent can match it without reading anything"
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "GitHub issue types.",
+    "Cutover config: shadow off; build, plan and review on; label clean-up (pack step 7).",
+    "The bot's `triage: fix verified` PR label, which the pack retires.",
+    "Changing oxc's own repository: the pack's files are copied by a maintainer; nothing here commits to oxc.",
+    "Reopening a closed issue: no `issues.reopened` route; a re-plan (`plan: run`) still restarts a closed board's issue.",
+    "Deleting the board branch `factory/plan-<issue>` when the issue closes: only the closed pull requests' build branches go."
+  ],
+  "picks": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "The build agent writes the pull request title",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/build/",
+        "apps/factory/src/environment.ts",
+        "apps/factory/skills/build/SKILL.md",
+        ".agents/skills/build/",
+        "apps/factory/src/workers-test/workflows/build.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/report.ts",
+        "apps/factory/src/build/report.test.ts",
+        "apps/factory/src/build/prompt.ts",
+        "apps/factory/src/build/prompt.test.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/budget.ts",
+        "apps/factory/src/environment.ts",
+        "apps/factory/skills/build/SKILL.md",
+        ".agents/skills/build/SKILL.md",
+        "apps/factory/src/workers-test/workflows/build.test.ts"
+      ],
+      "brief": "Today every build PR and its commit take `buildPrTitle()`'s title: the task's title, which `fitTitle()` in `build/report.ts` can only prefix with the pattern's literal start. On oxc that fails the Check PR Title workflow. The report (`buildSchema`) has no title field, so what the agent learns from the repository's guides and flat skills never reaches the PR. The agent is already offered every flat skill (`skills.ts`); change nothing there.\n\nRead first: `build/report.ts` (`buildPrTitle`, `buildSchema`, `renderBuildPrBody`), `build/prompt.ts` (`buildPrompt`, `fixSection`), `build/workflow.ts` (`#turn`, the fix-gate turn, `#loadFix`, and the `pull-request` step where `buildPrTitle` is called), `environment.ts`'s `title_pattern`.\n\n- `buildSchema` gains an optional `title`: one line, the pull request title, written once the change is done, following whatever the repository's guides and skills say about pull request titles; where they say nothing, the task's own title. The schema's description, the prompts and the skills name no skill, path or format. A draft task's report needs no title.\n- `buildPrompt` tells the agent, before it starts, to look at the offered skills and the guides it reads, load any that says how this repository titles its pull requests, and return that title in the report. The fix-round prompt says the pull request keeps its title unless the agent sets one.\n- The workflow resolves the title from the report the pull request shows: the agent's title, one line, neutralized and capped as `buildPrTitle()` caps the task's (`neutralizeTitle`, 200 code points). `pull_request.title_pattern` only checks it. A failing title gets one retry turn in the same conversation, per q2 for what it says, with a small step budget like the fix-gate turn's (`budget.ts`); only the title is taken from that turn's report. After that, `buildPrTitle()` as today; per q1 on a fix round. A report with no title falls back the same way; `#loadFix` reads the pull request's current title for a fix round.\n- The resolved title goes to `openOrUpdatePullRequest` and to `commitChanges`'s subject, where the task's title goes today. `RecordedReport`, the board, the status and builds comments and `buildBranch()` keep the task's title and the branch, as today.\n- `environment.ts`'s `title_pattern` comment, `apps/factory/skills/build/SKILL.md` and this repository's `.agents/skills/build/SKILL.md` say the pattern now only checks the agent's title.",
+      "done": [
+        "`vp run ready` passes.",
+        "`buildSchema` has an optional `title`; a report whose title matches `pull_request.title_pattern` sets the pull request's title and the commit's subject as it is.",
+        "`build/report.test.ts` covers, with oxc's pattern from `docs/onboarding/oxc/environment.json` and with no pattern: the agent's title, the one retry, and the fallback to `buildPrTitle()` as today (per q1 on a fix round).",
+        "`build/prompt.test.ts` shows `buildPrompt` and the fix-round prompt carry the title rules and name no skill, path or format.",
+        "`workers-test/workflows/build.test.ts` shows a fix round keeps the pull request's title when the report carries none, and the commit subject is the resolved title.",
+        "The board, the status comment, the builds comment and the branch keep the task's title, as today."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The relay forwards issues.closed",
+      "depends_on": [],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "changes": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "`.github/workflows/relay.yml` lists `issues` types `[opened, reopened, labeled]`, so an `issues.closed` delivery never reaches the factory. `apps/factory/src/relay.test.ts` asserts that every event a route acts on is subscribed, so t03's new route cannot land while `closed` is missing.\n\nThis is a draft task: the factory never commits under `.github/`. Make the change in the workspace as text only; the build posts it as a diff on the issue and a person applies it. Add `closed` to the `issues` types and say in the header comment that a closed issue now reaches the plan agent, whose advance closes the board's pull requests. The job's `if` needs no change (it already passes every `issues` action but `labeled`). Leave `relay-watch.yml` and the `pull_request` types alone. `relay.test.ts` stays green because no route acts on `issues.closed` until t03 lands.",
+      "done": [
+        "`vp run ready` passes with the diff drafted under `.github/workflows/relay.yml`.",
+        "The posted diff adds `closed` to the `issues` types and updates the workflow's header comment; the job's `if` is unchanged.",
+        "A maintainer applies the diff to the default branch, so `apps/factory/src/relay.test.ts` stays green when t03's route lands."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "A closed issue closes the board's build pull requests",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/workers-test/workflows/closing.test.ts",
+        "apps/factory/src/workers-test/webhook/",
+        "apps/factory/src/workers-test/fakes/"
+      ],
+      "changes": [
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/workers-test/workflows/closing.test.ts",
+        "apps/factory/src/workers-test/webhook/webhook.test.ts"
+      ],
+      "brief": "The factory routes no `issues.closed`: `route()` in `plan/webhook.ts` takes only `issues.labeled`, and triage skips closed issues. An advance that finds its issue closed returns a skip marked `closed`, which `#registry()` turns into removing the board — the board's open build PRs stay open after the issue is closed as not planned or duplicate. t02 lets the delivery through.\n\nRead first: `plan/webhook.ts` (`route`, `AdvanceReason`, `planAuthority`: an advance is `unverified`), `plan/workflow.ts` (the `advance` step's skip paths around `readClosingPull()`, `#registry`, `advance-closing`, `advance-close`), `plan/advance.ts` (`buildPull`, `registryChange`), `branches.ts` (`parseBuildBranch`, `buildBranch`), and `review/workflow.ts`'s `queueState` GraphQL for how the merge queue is read. Write the small GraphQL query in the plan workflow; do not import from the review agent's workflow.\n\n- `route()` takes `issues.closed` on an issue (not a pull request) of the repository by a sender who is not a bot, and starts an advance with a new `issue-closed` reason. No label gate: a stopped board's issue carries no `plan:` label. Update the trigger docs in `plan/webhook.ts`.\n- A new step in the plan workflow, after `#registry()`, runs on every advance that skipped with `closed: true`. It lists the repository's open pull requests and keeps the App's own (`isOwnLogin`) whose head branch `parseBuildBranch` reads as a build branch of that issue. One in the merge queue (GraphQL `isInMergeQueue`) or with `auto_merge` set stays open, logged with the reason. Every other closes (`pulls.update`, `state: \"closed\"`) and then its branch ref is deleted (`git.deleteRef`). A pull request that closed or merged meanwhile is left alone; a missing branch is logged. The step is idempotent on a retried step.\n- A merge-close changes nothing: the advance's `readClosingPull()` path returns `kind: \"ok\"` and the step never runs for it, whatever merged the pull request, the merge queue included.\n- The pure decision — which of the listed pull requests close, which stay and why — goes in `plan/advance.ts`, unit-tested in `advance.test.ts`; the step makes the calls and logs fixed phrases (`issue-closed-pr`, `issue-closed-pr-kept`).\n- Tests: `plan/webhook.test.ts` for the route; `workers-test/workflows/closing.test.ts` — turn the `skips an issue a person closed` test into the closing behavior and add a merge-close, one merged through the queue too, that closes nothing; `workers-test/webhook/webhook.test.ts` — a signed `issues.closed` delivery reaches the plan agent. The fakes already answer `auto_merge`, `isInMergeQueue` and `DELETE git/refs`; seed what the tests need.",
+      "done": [
+        "`vp run ready` passes.",
+        "`route()` in `plan/webhook.ts` starts an advance on `issues.closed`, with `plan/webhook.test.ts` covering it (bot senders and pull requests ignored).",
+        "`plan/advance.test.ts` covers the pure decision: the App's open build pull requests of the issue close and their branches delete; a merge-queued or auto-merge one stays open with a logged reason.",
+        "`workers-test/workflows/closing.test.ts` shows a person's close closing the board's open pull requests and deleting their branches, and a merge-close — through the merge queue too — closing nothing.",
+        "`workers-test/webhook/webhook.test.ts` shows a signed `issues.closed` delivery reaching the plan agent.",
+        "After the deploy, a maintainer checks on a served repository that closing a board's issue closes its pull requests; the sandbox cannot run the deployed Workflow."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "An eval case for a repository PR-writing skill",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/eval/cases/",
+        "apps/factory/src/eval/cases.test.ts"
+      ],
+      "brief": "The direction asks that the load of a repository PR-writing skill is tested. `skills-loaded` in `eval/score.ts` is the only such test: `ChangeRun.loads` holds the skills a turn loaded before its first `write_file`, and a case's `expected.loads` is the set it is scored against.\n\nAdd one build case, recorded like the two that carry a skill (`build-107-t04-skills`, `build-173-t01-f2-skills`): a variant of an existing build case that still passes (a `build-107-*` one; the `build-43-*` cases end unfinished, as `docs/agents/eval.md` explains), carrying a synthetic PR-writing skill in `skills` and naming it in `expected.loads`. Keep the input, board, task, commit and known outcome of the case it varies. Keep `loadCases()` and the mix checks in `cases.test.ts` green (ids sorted, every file named for its case). The case is scored only when the eval runs, on the prompt t01 lands; its row in `docs/agents/eval.md` is t05's.",
+      "done": [
+        "`vp run ready` passes, with the new case through `loadCases()` and the mix checks in `apps/factory/src/eval/cases.test.ts`.",
+        "The case carries a PR-writing skill and its `expected.loads` names it.",
+        "A maintainer's eval run shows the turn loading the skill before its first `write_file`; the sandbox cannot run the eval."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "Docs and the oxc pack for both changes",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/",
+        "docs/onboarding/oxc/"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/build.md",
+        "docs/agents/plan.md",
+        "docs/agents/environments.md",
+        "docs/agents/eval.md",
+        "docs/onboarding/oxc/README.md",
+        "docs/onboarding/oxc/factory-relay.yml"
+      ],
+      "brief": "One task edits `AGENTS.md` and `docs/agents/`, and it builds last, so its clone holds the others' merged code. Bring the code map and the agent pages up to date; also correct the oxc onboarding pack.\n\n- `AGENTS.md`: the build section's `pull_request.title_pattern` bullet (the pattern now only checks the agent-written title; `buildPrTitle()` is the fallback); the code map for `build/report.ts` (the `title` field and the resolution), `build/prompt.ts`, `build/workflow.ts` (the retry turn, the fix round's kept title), `plan/webhook.ts` (the `issues.closed` route and the `issue-closed` advance reason) and `plan/advance.ts` / `plan/workflow.ts` (the closing step); the relay section that says what the relay forwards; and wherever the plan agent's closed-issue behavior is described.\n- `docs/agents/build.md`: the pull request title paragraphs — the agent writes the title from the repository's own guides and skills, the pattern only checks it, the retry and the fallback, a fix round keeps it.\n- `docs/agents/plan.md`: the advance trigger list (the issue's close) and the closed-issue paragraph — an issue closed other than by the board's own PR's merge closes every open build pull request of the board and deletes its branches; a merge-queued or auto-merge pull request stays open and logged.\n- `docs/agents/environments.md`: the `pull_request.title_pattern` row.\n- `docs/agents/eval.md`: the new case's row and the paragraph that counts the cases carrying skills.\n- `docs/onboarding/oxc/README.md`: the line under `What this pack does not do` says the bot set issue types to `Bug`, `Feature` or `Task`. It did not: oxc's issue templates set `Bug` or `Feature`, and none sets `Task`. Correct it.\n- `docs/onboarding/oxc/factory-relay.yml`: add `closed` to the `issues` types and its comment, keeping the pack a true copy of the factory's `relay.yml` after t02's applied diff.",
+      "done": [
+        "`vp run ready` passes.",
+        "`AGENTS.md`'s code map, the `pull_request.title_pattern` bullet and the relay section match t01 and t03's code.",
+        "`docs/agents/build.md`, `docs/agents/plan.md`, `docs/agents/environments.md` and `docs/agents/eval.md` describe the new title flow, the closed-issue closing and the new eval case.",
+        "`docs/onboarding/oxc/README.md` no longer says the bot set issue types, and `docs/onboarding/oxc/factory-relay.yml` lists `closed` among the `issues` types."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-22T08:24:09.659Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-22T08:24:09.659Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
