@@ -15,7 +15,7 @@
       "tasks": 5
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 6
     }
   },
@@ -106,9 +106,9 @@
       "head": "8885a98649f43e4e609d642858013cdb59e5cd29",
       "id": "t06",
       "pr": 397,
-      "reason": null,
+      "reason": "someone else committed to its branch",
       "run_key": "12e362d16019707eddaaf97b564c70606df38564",
-      "state": "in-review"
+      "state": "needs-person"
     }
   ],
   "version": 1
