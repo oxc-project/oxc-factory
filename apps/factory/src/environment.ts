@@ -17,6 +17,7 @@ import { z } from "zod";
 import { fileAt, parseRepo, type Octokit, type RepoRef } from "./github.ts";
 import { log } from "./log.ts";
 import { chooseSandboxSource, type SandboxSource } from "./sandbox-start.ts";
+import { SHARED_SKILL_FOLDER, SKILL_AGENTS, SKILLS_DIR } from "./skills.ts";
 import type { StoredSnapshot } from "./snapshots.ts";
 
 /** Where a repository defines its config, read from the default branch only. */
@@ -254,6 +255,31 @@ const labelPrefix = z
   .max(20)
   .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces");
 
+/** The folder of the triage agent's core skill when the repository's config names none. */
+export const TRIAGE_SKILL_FOLDER = "triage";
+
+/**
+ * The folder `triage.skill` names: one folder directly under `.agents/skills/`, in lower case. It
+ * may not be `shared` or another agent's folder, whose `SKILL.md` is that agent's core skill.
+ */
+const triageSkillFolder = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9-]{0,62}$/,
+    "must be one folder name under .agents/skills/, like factory-triage",
+  )
+  .refine(
+    (folder) =>
+      folder === TRIAGE_SKILL_FOLDER ||
+      (folder !== SHARED_SKILL_FOLDER && !(SKILL_AGENTS as readonly string[]).includes(folder)),
+    `must not be another agent's folder or ${SHARED_SKILL_FOLDER}`,
+  );
+
+/** The repository path of the triage agent's core skill in the folder `triage.skill` names. */
+export function triageSkillPath(folder: string): string {
+  return `${SKILLS_DIR}/${folder}/SKILL.md`;
+}
+
 /** A comment that re-runs triage, such as `/triage`. */
 const slashCommand = z
   .string()
@@ -437,11 +463,19 @@ const configFields = {
       fast_path: z.boolean().default(false),
       /** Triage and record on the website, writing nothing to GitHub. */
       shadow: z.boolean().default(false),
+      /**
+       * The folder under `.agents/skills/` that holds the triage agent's core skill, its
+       * `SKILL.md`. A repository whose `triage` folder another tool already uses, such as a bot it
+       * runs beside the factory during a shadow week, names another folder here. The factory reads
+       * only this folder's `SKILL.md`, and the extras folder stays `.agents/skills/triage/`.
+       */
+      skill: triageSkillFolder.default(TRIAGE_SKILL_FOLDER),
     })
     .default(() => ({
       rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
       fast_path: false,
       shadow: false,
+      skill: TRIAGE_SKILL_FOLDER,
     })),
   /**
    * Which agents may act on the repository. Each agent defaults to on; self-filing defaults to

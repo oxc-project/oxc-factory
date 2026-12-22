@@ -34,15 +34,16 @@
       "any_comment": true
     },
     "fast_path": true,
-    "shadow": true
+    "shadow": true,
+    "skill": "factory-triage"
   },
   "agents": {
-    "build": true,
+    "build": false,
     "bump-deps": false,
     "captain": false,
-    "plan": true,
+    "plan": false,
     "rebase": false,
-    "review": true,
+    "review": false,
     "triage": true,
     "self_filing": false
   },

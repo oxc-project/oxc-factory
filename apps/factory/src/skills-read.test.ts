@@ -454,6 +454,47 @@ describe("readCoreSkill", () => {
   });
 });
 
+describe("readSkills with a core skill in a folder of its own", () => {
+  const OWN = ".agents/skills/factory-triage/SKILL.md";
+  const TRIAGE_BUNDLE: readonly SkillFile[] = [
+    { path: ".agents/skills/triage/SKILL.md", text: skillText("triage"), source: "factory" },
+  ];
+
+  it("reads that file as the core, and never the default folder's SKILL.md as an extra", async () => {
+    const { github, reads } = stubGithub({
+      core: { kind: "file", text: skillText("factory-triage", "The factory's own triage.") },
+      extras: {
+        "triage/SKILL.md": skillText("triage", "Another bot's skill."),
+        "factory-triage/SKILL.md": skillText("factory-triage", "The factory's own triage."),
+        "triage/lint/SKILL.md": skillText("lint"),
+      },
+    });
+
+    const read = await readOver(github, { agent: "triage", corePath: OWN });
+
+    expect(reads[0]).toBe(`content ${OWN}`);
+    expect(read.core).toEqual({
+      kind: "file",
+      text: skillText("factory-triage", "The factory's own triage."),
+      source: "repo",
+    });
+    expect(read.index.map((entry) => entry.name)).toEqual(["lint"]);
+  });
+
+  it("does not fall back to the default skill when the named folder has no SKILL.md", async () => {
+    const { github } = stubGithub({ core: { kind: "missing" } });
+
+    const read = await readOver(github, {
+      agent: "triage",
+      corePath: OWN,
+      factory: TRIAGE_BUNDLE,
+    });
+
+    expect(read.core).toEqual({ kind: "missing" });
+    expect(events("core-skill-default", logs.info)).toEqual([]);
+  });
+});
+
 describe("coreSkillFailure", () => {
   /** The message a run failed with before this module: the words must not change. */
   function message(core: Exclude<CoreSkillRead, { kind: "file" }>): string {

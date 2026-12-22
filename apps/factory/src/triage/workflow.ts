@@ -2,7 +2,7 @@ import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflo
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { agentEnabled, planAgent, servesRepository } from "../agents.ts";
 import { CODEOWNERS_PATHS, changeOwners, parseCodeowners, type OwnerRule } from "../codeowners.ts";
-import { readRepositoryConfig } from "../environment.ts";
+import { readRepositoryConfig, triageSkillPath } from "../environment.ts";
 import {
   appCredentials,
   connectApp,
@@ -218,10 +218,12 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const { github } = await connectApp(this.#creds, this.#repo);
       const config = await readRepositoryConfig(github, repo, runId);
       const rules = labelRules(config.labels);
+      const skillPath = triageSkillPath(config.triage.skill);
       log("config", {
         runId,
         shadow: config.triage.shadow,
         plan: agentEnabled(config, "plan"),
+        skillPath,
         rules,
       });
       return {
@@ -229,11 +231,14 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         plan: agentEnabled(config, "plan"),
         rerun: config.triage.rerun,
         fastPath: config.triage.fast_path,
+        skillPath,
         rules,
       };
     });
-    // A local, so the rest of the run reads the answer the step gave on a replay too.
+    // A local, so the rest of the run reads the answer the step gave on a replay too. A run that
+    // began before `triage.skill` existed replays a step result without `skillPath`: the default.
     const shadow = config.shadow;
+    const skillPath = config.skillPath ?? SKILL_PATH;
     this.#shadow = shadow;
 
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
@@ -294,11 +299,11 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // `core-skill-default`.
     const skills = await step.do("read-skills", GITHUB_RETRY, async () => {
       const { github } = await connectApp(this.#creds, this.#repo);
-      const read = await readSkillsAt(github, this.#repo, headSha, runId, "triage", SKILL_PATH);
+      const read = await readSkillsAt(github, this.#repo, headSha, runId, "triage", skillPath);
       await this.agent.storeSkills(runId, "triage", read.skills);
       log("skill", {
         runId,
-        path: SKILL_PATH,
+        path: skillPath,
         at: headSha,
         chars: read.core.text.length,
         source: read.core.source,
@@ -312,6 +317,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         repo,
         headSha,
         skill: skills.core,
+        skillPath,
         index: skills.index,
         issue,
         rules,

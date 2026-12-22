@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
+  triageSkillPath,
   BUILD_RETRY_MS,
   BUILD_RETRY_REPEATED_MS,
   DEFAULT_BUILD_MS,
@@ -91,6 +92,7 @@ const FULL_CONFIG = {
     rerun: { commands: ["/triage", "/retriage"], author_reply: true, any_comment: true },
     fast_path: true,
     shadow: true,
+    skill: "factory-triage",
   },
   agents: {
     build: true,
@@ -142,7 +144,9 @@ describe("parseEnvironment", () => {
       rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
       fast_path: false,
       shadow: false,
+      skill: "triage",
     });
+    expect(triageSkillPath(parsed.environment.triage.skill)).toBe(".agents/skills/triage/SKILL.md");
     expect(parsed.environment.review).toEqual({ scope: "all" });
     for (const name of AGENT_NAMES) expect(parsed.environment.agents[name]).toBe(true);
     expect(parsed.environment.agents["bump-deps"]).toBe(true);
@@ -398,6 +402,20 @@ describe("parseEnvironment", () => {
   it("refuses a switch that is not a boolean", () => {
     expect(errorOf({ setup: "x", triage: { shadow: "yes" } })).toMatch(/triage\.shadow/);
     expect(errorOf({ setup: "x", triage: { fast_path: 1 } })).toMatch(/triage\.fast_path/);
+  });
+
+  it("takes the triage skill's folder only as one folder that is no other agent's", () => {
+    const parsed = parseEnvironment('{"setup": "x", "triage": {"skill": "factory-triage"}}');
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(triageSkillPath(parsed.environment.triage.skill)).toBe(
+      ".agents/skills/factory-triage/SKILL.md",
+    );
+    for (const skill of ["plan", "review", "build", "rebase", "captain", "shared"]) {
+      expect(errorOf({ setup: "x", triage: { skill } })).toMatch(/triage\.skill/);
+    }
+    for (const skill of ["", "a/b", "..", ".agents", "Factory", "-x", "x".repeat(64), 1]) {
+      expect(errorOf({ setup: "x", triage: { skill } })).toMatch(/triage\.skill/);
+    }
   });
 });
 

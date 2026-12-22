@@ -70,9 +70,13 @@ With `triage.shadow: true`, triage only investigates and records. A shadow run r
 
 Its report goes to the run's log instead, as `shadow-report`, and the website shows it on the run's page. So you can read what triage would have said before you turn it on, or check a skill change against a repository's real issues.
 
+### Beside another bot
+
+A repository that compares the factory with a bot it already runs may find `.agents/skills/triage/` taken: the bot loads its own skill from there. Commit the factory's skill in a folder of its own, such as `.agents/skills/factory-triage/SKILL.md`, set `triage.skill` to that folder's name in `.agents/environment.json`, and give the skill's front matter a `name` of its own, so a tool that finds skills by name never mixes the two up. The factory then reads only that file as its core skill. Its extras still come from `.agents/skills/triage/<name>/SKILL.md` and `.agents/skills/shared/`. A folder the config names but the repository lacks fails the run, with no fallback to the factory's default skill.
+
 ## Using it on a repository
 
-1. Commit a skill at `.agents/skills/triage/SKILL.md`. [This repository's skill](../../.agents/skills/triage/SKILL.md) is an example.
+1. Commit a skill at `.agents/skills/triage/SKILL.md`, or in the folder `triage.skill` names ([beside another bot](#beside-another-bot)). [This repository's skill](../../.agents/skills/triage/SKILL.md) is an example.
 2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so that feature requests reach their owners. Triage assigns only users, not teams. [This repository's](../../.github/CODEOWNERS) is an example.
 3. Set `TRIAGE_REPO` in `apps/factory/cloudflare.config.ts`.
 4. Add the [Factory relay workflow](../../.github/workflows/relay.yml), so the repository's issue events reach the factory (step 4 of [Deploy](../../README.md#deploy)).

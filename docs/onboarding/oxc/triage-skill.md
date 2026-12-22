@@ -1,5 +1,5 @@
 ---
-name: triage
+name: factory-triage
 description: Triage an issue in oxc. Use when you reproduce a reported bug, find its cause and the files its fix would change, choose labels, or judge a feature request.
 ---
 
