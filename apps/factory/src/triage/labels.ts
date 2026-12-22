@@ -73,6 +73,20 @@ export function isTriageLabel(name: string): boolean {
 }
 
 /**
+ * The label families another agent of the factory owns: `merge:` (the merge queue's `merge: run`),
+ * `review:` (`review: skip`) and `rebase:` (`rebase: skip`). Each one tells an agent what to do
+ * on the issue or pull request, so a classification label never comes from one: only a person
+ * sets them, and no model's choice may add one.
+ */
+const AGENT_PREFIXES = ["merge:", "review:", "rebase:"];
+
+/** Whether `name` is one of those labels, whatever case the repository spells it in. */
+export function isAgentLabel(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return AGENT_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+/**
  * Whether `name` is one of the factory's own labels (`factory: self-filed`, and the ones the
  * sweep files its reports with): the factory sets them, and no agent may choose one.
  */
@@ -198,9 +212,10 @@ export interface LabelSelection {
 
 /**
  * The agent's label choices that the factory applies: labels the repository already has
- * (spelled as the repository spells them), never a `triage:`, `plan:`, `implement:` or
- * `factory:` label. The middle two hand the issue to the plan agent, which only a writer does;
- * the comment names the one triage suggests. The factory's own labels are its record that it
+ * (spelled as the repository spells them), never a `triage:`, `plan:`, `implement:`,
+ * `merge:`, `review:`, `rebase:` or `factory:` label. The plan two hand the issue to the plan
+ * agent, and the agent three to the merge queue or to review, which only a writer sets; the
+ * comment names the one triage suggests. The factory's own labels are its record that it
  * filed the issue, which no agent's choice may change. With the repository's prefixes
  * (`LabelRules`), it applies the first priority label chosen, unless the issue has one already,
  * and at most `MAX_AREA_LABELS` area labels; at most `max` of the rest.
@@ -225,6 +240,7 @@ export function selectClassificationLabels(
       isTriageLabel(name) ||
       isPlanLabel(name) ||
       isImplementLabel(name) ||
+      isAgentLabel(name) ||
       isFactoryLabel(name)
     ) {
       continue;

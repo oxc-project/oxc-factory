@@ -74,11 +74,13 @@ export interface RecordedRequest {
   report: AnswerReport;
   /** The reply's URL. */
   reply: string;
+  /** What the run's write steps recorded: the actions the entry lists are the ones it wrote. */
+  writes: readonly CaptainWrite[];
 }
 
 /**
  * The entry one answered request leaves: its comment id, its first line, the findings the answer
- * returned (capped, `findingsOf()`) and the reply. No action has run yet: the captain only answers.
+ * returned (capped, `findingsOf()`), the writes the run's steps recorded and the reply.
  */
 export function recordEntryOf(request: RecordedRequest): CaptainRecordEntry {
   return {
@@ -87,7 +89,7 @@ export function recordEntryOf(request: RecordedRequest): CaptainRecordEntry {
     author: request.author,
     request: firstLine(request.text),
     findings: findingsOf(request.report),
-    actions: [],
+    actions: writtenWrites(request.writes),
     reply: request.reply,
   };
 }
@@ -120,13 +122,27 @@ export function parseProofRecord(value: unknown): CaptainProofRecord | null {
 
 /**
  * What one write step of a captain run did, as the run's record of writes keeps it: the action's
- * name (`captain/actions.ts` names it) and what it wrote, in one fixed line. The reply, the
- * thread's record entry and a failed run's note read this back (`captain/workflow.ts`), so what
- * the factory says it wrote is what its own steps recorded, never the turn's text.
+ * name (`captain/actions.ts` names it) and what it wrote, in one fixed line, which action of the
+ * report it is, and whether it is the attempt the step recorded before its API call or what it
+ * wrote. The reply, the thread's record entry and a failed run's note read this back
+ * (`captain/workflow.ts`), so what the factory says it wrote is what its own steps recorded,
+ * never the turn's text.
  */
-export type CaptainWrite = RecordedAction;
+export interface CaptainWrite extends RecordedAction {
+  /** The action's index in the report's `actions`, so a retried step finds its own entry. */
+  action: number;
+  /** `attempted` before the API call; `written` once the step has written. */
+  state: "attempted" | "written";
+}
 
-const writesSchema = z.array(actionSchema).catch([]);
+const writeSchema = z.object({
+  name: z.string(),
+  result: z.string(),
+  action: z.number().int().nonnegative(),
+  state: z.enum(["attempted", "written"]),
+});
+
+const writesSchema = z.array(writeSchema).catch([]);
 
 /**
  * The writes `value` holds, oldest first, or none when it is not a record: storage the factory
@@ -136,7 +152,37 @@ export function parseWrites(value: unknown): CaptainWrite[] {
   return writesSchema.parse(value) as CaptainWrite[];
 }
 
-/** `writes` with `write` after them, keeping the newest `MAX_WRITES`. */
+/**
+ * The entry a write step records before its API call: the attempt, so a retry that finds the
+ * issue or the comment it may already have written knows the earlier attempt reached the call.
+ */
+export function attemptWrite(name: string, action: number): CaptainWrite {
+  return { name, result: "", action, state: "attempted" };
+}
+
+/** The entry a write step records once it wrote: what it wrote, in one fixed line. */
+export function writtenWrite(name: string, action: number, result: string): CaptainWrite {
+  return { name, result, action, state: "written" };
+}
+
+/**
+ * What the run wrote, as the reply and the thread's record entry list it: the steps' results,
+ * oldest first. An attempt that wrote nothing is not one of them.
+ */
+export function writtenWrites(writes: readonly CaptainWrite[]): RecordedAction[] {
+  return writes
+    .filter((write) => write.state === "written")
+    .map(({ name, result }) => ({ name, result }));
+}
+
+/**
+ * `writes` with `write` after them, keeping the newest `MAX_WRITES`: an entry for the same
+ * action and state is replaced where it is, so a retried step records one entry and not two.
+ */
 export function appendWrite(writes: readonly CaptainWrite[], write: CaptainWrite): CaptainWrite[] {
-  return [...writes, write].slice(-MAX_WRITES);
+  const at = writes.findIndex((one) => one.action === write.action && one.state === write.state);
+  if (at === -1) return [...writes, write].slice(-MAX_WRITES);
+  const next = [...writes];
+  next[at] = write;
+  return next;
 }

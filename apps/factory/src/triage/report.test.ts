@@ -3,6 +3,7 @@ import { escapeWrapperTags, renderIssue, type IssueContext } from "./context.ts"
 import {
   fastPathAllowed,
   finalState,
+  isAgentLabel,
   planHandOff,
   selectClassificationLabels,
   staleStateLabels,
@@ -110,6 +111,23 @@ describe("finalState for feature requests", () => {
 
   it("is never handed to the plan agent as a bug", () => {
     expect(shouldHandOff(featureRequest("accept"))).toBe(false);
+  });
+});
+
+describe("selectClassificationLabels with another agent's labels", () => {
+  it("refuses a merge:, review: or rebase: label, as it refuses triage:'s and plan:'s", () => {
+    const labels = ["merge: run", "review: skip", "rebase: skip", "triage: skip", "bug"];
+    expect(selectClassificationLabels(labels, labels)).toEqual(["bug"]);
+    // Whatever case the repository spells them in.
+    expect(selectClassificationLabels(["Merge: Run"], ["Merge: Run"])).toEqual([]);
+  });
+
+  it("names the three families an agent owns, and nothing else", () => {
+    expect(isAgentLabel("merge: run")).toBe(true);
+    expect(isAgentLabel("review: skip")).toBe(true);
+    expect(isAgentLabel(" rebase: skip ")).toBe(true);
+    expect(isAgentLabel("bug")).toBe(false);
+    expect(isAgentLabel("merging")).toBe(false);
   });
 });
 
