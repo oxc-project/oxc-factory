@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 1
+      "tasks": 3
     },
     "needs_person": {
       "tasks": 0,
@@ -36,7 +36,7 @@
       "pr": 342,
       "reason": null,
       "review_counted": "70fad931aba0d061338981330693d165d6638e4a",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -54,7 +54,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -65,19 +65,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/captain/agent.ts",
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts",
-          "apps/factory/src/plan/webhook.test.ts",
-          "apps/factory/src/plan/webhook.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 1,
@@ -92,7 +80,7 @@
       "pr": 344,
       "reason": null,
       "review_counted": "d67bd6485e05c1e6eb95d5bfb61e58048efd8c99",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 0,
