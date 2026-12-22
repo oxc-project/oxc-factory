@@ -432,6 +432,8 @@ describe("the run queue in workerd", () => {
       issue,
       kind: "issue",
       comment: 7002,
+      // The run parks on the comment's read, so it never compares the hash.
+      bodyHash: "0".repeat(64),
       deliveryId: "d1",
       sender: "maintainer",
     };

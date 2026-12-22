@@ -135,7 +135,15 @@ async function captain(issue: number): Promise<DurableObjectStub<CaptainAgent>> 
 
 /** A maintainer's `@oxc-captain` mention on `issue`, as the captain's webhook builds it. */
 function mention(issue: number, comment: number, deliveryId: string): CaptainTrigger {
-  return { issue, kind: "issue", comment, deliveryId, sender: "maintainer" };
+  // The run parks on the comment's read, so it never compares the hash.
+  return {
+    issue,
+    kind: "issue",
+    comment,
+    bodyHash: "0".repeat(64),
+    deliveryId,
+    sender: "maintainer",
+  };
 }
 
 /**
