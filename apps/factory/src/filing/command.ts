@@ -27,7 +27,7 @@ export interface CommandRecord {
   comment: number | null;
   /** The run the queue started for it, which answers it or does not. */
   run: string;
-  /** The Workflow that runs it, e.g. `REVIEW_WORKFLOW`, so the sweep can read its status. */
+  /** The Workflow that runs it, e.g. `WORKFLOW_REVIEW`, so the sweep can read its status. */
   workflow: string;
   /** The queue that took it: `review`, `captain` or `rebase`. */
   agent: string;

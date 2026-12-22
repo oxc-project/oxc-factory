@@ -34,7 +34,7 @@ const TURN_STEPS_KEY = "turnSteps";
  */
 export class BuildAgent extends QueuedSandboxAgent<LegacyBuildTrigger> {
   protected readonly snapshotName = "build";
-  protected readonly workflow: string = "BUILD_WORKFLOW";
+  protected readonly workflow: string = "WORKFLOW_BUILD";
   protected readonly agentName = "build";
   /** The code default the run's models come from when the factory names none (`src/model.ts`). */
   protected override readonly codeModels = BUILD_MODELS;

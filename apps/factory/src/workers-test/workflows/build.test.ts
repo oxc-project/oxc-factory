@@ -206,7 +206,7 @@ describe("the build agent's run", () => {
       board: BOARD,
     };
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-a1",
       params: trigger,
@@ -264,7 +264,7 @@ describe("the build agent's run", () => {
       review: { summary: "Fix the note.", findings: [] },
     };
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-a2-f1",
       params: trigger,
@@ -321,7 +321,7 @@ describe("the build agent's run", () => {
       review: { summary: "Fix the note.", findings: [] },
     };
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-a1-f1",
       params: trigger,
@@ -378,7 +378,7 @@ describe("the build agent's run", () => {
       },
     );
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-a3",
       params: TRIGGER,
@@ -477,7 +477,7 @@ describe("the build agent's run", () => {
       { toolCalls: [{ name: "think_final_answer", args: REPORT }], when: SELF_REVIEW },
     );
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-configured",
       params: TRIGGER,
@@ -530,7 +530,7 @@ describe("the build agent's run", () => {
       },
     );
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-a4",
       params: TRIGGER,
@@ -577,7 +577,7 @@ describe("the build agent's run", () => {
     fakeSandbox().scriptPrepare({ headSha: withoutSkill });
     fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-default-skill",
       params: TRIGGER,
@@ -624,7 +624,7 @@ describe("the build agent's run", () => {
     fakeGitHub().seedBranch("main", withBump);
     fakeSandbox().scriptPrepare({ headSha: withBump });
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-bump-skill",
       params: TRIGGER,
@@ -648,7 +648,7 @@ describe("the build agent's run", () => {
   it("fails a bump task whose repository commits no bump-deps skill: no default stands in", async () => {
     fakeSandbox().scriptPrepare({ headSha: head });
     const run = await startRun({
-      workflow: "BUILD_WORKFLOW",
+      workflow: "WORKFLOW_BUILD",
       agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
       id: "build-124-t05-bump-no-skill",
       params: TRIGGER,

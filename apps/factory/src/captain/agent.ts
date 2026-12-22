@@ -132,7 +132,7 @@ function strings(value: unknown): string[] {
  */
 export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "captain";
-  protected readonly workflow = "CAPTAIN_WORKFLOW";
+  protected readonly workflow = "WORKFLOW_CAPTAIN";
   protected readonly agentName = "captain";
   /** A maintainer's mention is recorded, so the sweep files one whose run never answered it. */
   protected readonly commandLimitMs = CAPTAIN_RUN_MS + CAPTAIN_QUEUE_WAIT_MS;

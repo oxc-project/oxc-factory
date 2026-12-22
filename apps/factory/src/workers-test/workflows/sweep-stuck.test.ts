@@ -227,7 +227,7 @@ describe("the sweep's stuck runs in workerd", () => {
 
   /** Runs one sweep for `tick`, as the cron starts it, and answers its output. */
   async function sweep(tick: number): Promise<SweepResult> {
-    const run = await trackRun<SweepParams>("SWEEP_WORKFLOW", sweepRunId(tick));
+    const run = await trackRun<SweepParams>("WORKFLOW_SWEEP", sweepRunId(tick));
     opened.push(run);
     await startSweep(env, tick);
     await run.waitForStatus("complete");

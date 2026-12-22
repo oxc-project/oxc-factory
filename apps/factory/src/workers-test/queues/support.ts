@@ -40,7 +40,7 @@ export async function seedRepository(): Promise<string> {
   return head;
 }
 
-/** The Workflow binding the Worker has under `name`, e.g. "PLAN_WORKFLOW". */
+/** The Workflow binding the Worker has under `name`, e.g. "WORKFLOW_PLAN". */
 function workflowBinding(name: string): Workflow<unknown> {
   const binding = (env as unknown as Record<string, Workflow<unknown> | undefined>)[name];
   if (binding === undefined) throw new Error(`The Worker has no Workflow binding named ${name}.`);

@@ -303,7 +303,7 @@ describe("the amend run", () => {
       });
       await run.dispose();
     }
-    for (const id of queued.splice(0)) await terminateRun("PLAN_WORKFLOW", id);
+    for (const id of queued.splice(0)) await terminateRun("WORKFLOW_PLAN", id);
   });
 
   /** Starts the amend run of `trigger` as the queue starts it, kept for the test's end. */
@@ -312,7 +312,7 @@ describe("the amend run", () => {
     modify?: (m: RunModifier) => Promise<void>,
   ): Promise<RunHandle> {
     const run = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(trigger),
       params: trigger,
@@ -659,8 +659,8 @@ describe("the amend run", () => {
     const firstTrigger = amendTrigger("quick-1", first);
     const secondTrigger = amendTrigger("quick-2", second);
     for (const trigger of [busy, firstTrigger, secondTrigger]) queued.push(planRunId(trigger));
-    const busyRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(busy));
-    const secondRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(secondTrigger));
+    const busyRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(busy));
+    const secondRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(secondTrigger));
     opened.push(busyRun, secondRun);
 
     // A run holds the queue; the first comment's trigger waits, and the second's, a writer's
@@ -687,7 +687,7 @@ describe("the amend run", () => {
     expect(board.plans_read_through).toBe(second.id);
     expect(notes()).toEqual([]);
     await expect(
-      waitForRunStatus("PLAN_WORKFLOW", planRunId(firstTrigger), "complete", 500),
+      waitForRunStatus("WORKFLOW_PLAN", planRunId(firstTrigger), "complete", 500),
     ).rejects.toThrow("is gone");
   }, 120_000);
 
@@ -711,8 +711,8 @@ describe("the amend run", () => {
       labeler: "maintainer",
     };
     for (const trigger of [busy, amendment, plan]) queued.push(planRunId(trigger));
-    const busyRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(busy));
-    const planRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(plan));
+    const busyRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(busy));
+    const planRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(plan));
     opened.push(busyRun, planRun);
 
     const held = github.hold("GET", `/repos/${REPO}/issues/${ISSUE}`);

@@ -73,7 +73,7 @@ The limits below are the factory's own. A repository cannot change them.
 
 ## Turning it on
 
-1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `SWEEP_WORKFLOW`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
+1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `WORKFLOW_SWEEP`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
 2. **Ask for it in the repository.** Set `agents.self_filing: true` in `.agents/environment.json`, and `self_filing_max_per_day` if the default 5 is too many. Both are in [Repository environments](environments.md).
 3. **Bound it in the deployment.** `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and a repository's key only lowers it.
 4. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx cf workflows instances get <id> --workflow-name sweep` show.

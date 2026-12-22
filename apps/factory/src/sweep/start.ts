@@ -11,7 +11,7 @@ export async function startSweep(env: Env, scheduledTime: number): Promise<strin
   const id = sweepRunId(scheduledTime);
   const params: SweepParams = { tick: scheduledTime };
   try {
-    await env.SWEEP_WORKFLOW.create({ id, params });
+    await env.WORKFLOW_SWEEP.create({ id, params });
   } catch (error) {
     // Re-delivered cron for the same tick: the instance already exists.
     if (error instanceof Error && /already exists/i.test(error.message)) return id;

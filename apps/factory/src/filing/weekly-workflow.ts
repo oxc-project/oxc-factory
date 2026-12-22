@@ -120,7 +120,7 @@ export class WeeklyWorkflow extends WorkflowEntrypoint<Env, WeeklyParams> {
         .do(`start:${repo}`, async () => {
           const params: WeeklyParams = { repo, week, deliveryId };
           try {
-            await this.env.WEEKLY_WORKFLOW.create({ id, params });
+            await this.env.WORKFLOW_WEEKLY.create({ id, params });
             log("weekly-started", { runId: id, repo, week, list: runId });
           } catch (error) {
             // A step that runs again: the instance already exists, and the run it started goes on.

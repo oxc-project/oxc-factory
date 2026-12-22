@@ -1,7 +1,7 @@
 /**
  * The triage Workflow in workerd: a run on an issue that reports a bug, from load-issue to
  * cleanup, started the way production starts it (through the triage agent, on the real
- * `TRIAGE_WORKFLOW` binding). The fake model scripts the investigation; the run confirms the bug
+ * `WORKFLOW_TRIAGE` binding). The fake model scripts the investigation; the run confirms the bug
  * and hands it to the issue's plan agent (#78), whose bug run writes the one-task board, which
  * waits for a writer's `plan: approved` unless the repository opts in (`triage.fast_path`): then
  * the hand-off approves the board and the factory builds it. Triage
@@ -149,11 +149,11 @@ describe("the triage Workflow", () => {
     const runId = triageRunId(trigger);
     // The plan run the hand-off starts, named after the triage run, watched before it exists.
     const planRun = await trackRun(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
     );
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: runId,
       params: trigger,
@@ -229,7 +229,7 @@ describe("the triage Workflow", () => {
     ]);
     const trigger = opened("delivery-skills");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -303,7 +303,7 @@ describe("the triage Workflow", () => {
     ]);
     const trigger = opened("delivery-guides");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -346,10 +346,10 @@ describe("the triage Workflow", () => {
       user: "reporter",
     });
     // Nothing may start the plan agent: the hand-off is not this run's to make any more.
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const trigger = opened("delivery-3");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -410,7 +410,7 @@ describe("the triage Workflow", () => {
     const trigger = opened("delivery-4");
     const runId = triageRunId(trigger);
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: runId,
       params: trigger,
@@ -430,7 +430,7 @@ describe("the triage Workflow", () => {
       // every failed run, so the issue keeps one.
       const again = opened("delivery-6");
       const second = await startRun({
-        workflow: "TRIAGE_WORKFLOW",
+        workflow: "WORKFLOW_TRIAGE",
         agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
         id: triageRunId(again),
         params: again,
@@ -475,7 +475,7 @@ describe("the triage Workflow", () => {
     github.seedIssue({ number: ISSUE, title: TITLE, body: "It crashes.", user: "reporter" });
     const trigger = opened("delivery-filing");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -508,10 +508,10 @@ describe("the triage Workflow", () => {
       user: "reporter",
     });
     // Nothing may start the plan agent: the hand-off is not this run's to make any more.
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const trigger = opened("delivery-5");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -556,11 +556,11 @@ describe("the triage Workflow", () => {
     const trigger = opened("delivery-2");
     const runId = triageRunId(trigger);
     const planRun = await trackRun(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
     );
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: runId,
       params: trigger,
@@ -600,14 +600,14 @@ describe("the triage Workflow", () => {
     const runId = triageRunId(trigger);
     // The build itself is the build agent's run, which this test does not drive.
     const planRun = await trackRun(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
       async (m) => {
         await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
       },
     );
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: runId,
       params: trigger,
@@ -665,11 +665,11 @@ describe("the triage Workflow", () => {
     };
     const runId = triageRunId(trigger);
     const planRun = await trackRun(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
     );
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: runId,
       params: trigger,
@@ -721,10 +721,10 @@ describe("the triage Workflow", () => {
       user: "reporter",
       assignees: ["bob"],
     });
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-7" };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -789,9 +789,9 @@ describe("the triage Workflow", () => {
       deliveryId: "delivery-8",
       commenter: "bob",
     };
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -836,7 +836,7 @@ describe("the triage Workflow", () => {
       commenter: "bob",
     };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -867,11 +867,11 @@ describe("the triage Workflow", () => {
       commenter: "maintainer",
     };
     const plan = await trackRun(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId({ issue: issueNumber, kind: "bug", deliveryId: triageRunId(command) }),
     );
     const rerun = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(command),
       params: command,
@@ -899,10 +899,10 @@ describe("the triage Workflow", () => {
       user: "reporter",
       assignees: ["carol"],
     });
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-11" };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -945,11 +945,11 @@ describe("the triage Workflow", () => {
       body: "Run `node scripts/logs.js --dry-run` and it crashes.",
       user: "reporter",
     });
-    const plans = await trackAll("PLAN_WORKFLOW");
+    const plans = await trackAll("WORKFLOW_PLAN");
     const logs = captureLogs();
     const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-13" };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -1008,7 +1008,7 @@ describe("the triage Workflow", () => {
     });
     const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-off" };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -1050,7 +1050,7 @@ describe("the triage Workflow", () => {
     });
     const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-14" };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -1079,7 +1079,7 @@ describe("the triage Workflow", () => {
       command: "/triage",
     };
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
       id: triageRunId(trigger),
       params: trigger,

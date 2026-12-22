@@ -213,14 +213,14 @@ describe("the captain Workflow", () => {
   it("answers a maintainer's mention with one read-only reply", async () => {
     const comment = seedRequest();
     const delivery = commentDelivery({ deliveryId: "d1", comment });
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d1"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d1"));
     started.push(run);
 
     const response = await post(delivery);
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ disposition: "started", id: runIdOf("d1") });
 
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d1"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d1"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // One reply, the answer, quoting the request it answers.
@@ -295,11 +295,11 @@ describe("the captain Workflow", () => {
       { when: question, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
     ]);
     const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d12"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d12"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d12", comment, body: ask }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d12"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d12"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // The step read the core skill and the index of the extras, through the API.
@@ -358,11 +358,11 @@ describe("the captain Workflow", () => {
       { when: question, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
     ]);
     const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d13g"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d13g"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d13g", comment, body: ask }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d13g"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d13g"), "complete");
 
     const answers = (fakeModel().requests[2]?.body.messages ?? []).filter(
       (message) => message.role === "tool",
@@ -374,11 +374,11 @@ describe("the captain Workflow", () => {
 
   it("never lets the read token reach the sandbox, a tool result or a step result", async () => {
     const comment = seedRequest();
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d2"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d2"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d2", comment }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d2"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d2"), "complete");
 
     // The turn did read GitHub, so a token existed for it.
     expect(readTokens().length).toBeGreaterThan(0);
@@ -406,11 +406,11 @@ describe("the captain Workflow", () => {
       { when: ask, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
     );
     const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p1"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("p1"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "p1", comment, body: ask }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p1"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("p1"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // The token was made, without Actions, and the issue read ran on it.
@@ -431,11 +431,11 @@ describe("the captain Workflow", () => {
   it("tells the model what its refused token asked for and what the App holds", async () => {
     fakeGitHub().seedTokenRefusal();
     const comment = seedRequest();
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p3"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("p3"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "p3", comment }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p3"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("p3"), "complete");
 
     // The read failed, and its error, which the model saw, names both lists and no token.
     const seen = JSON.stringify(fakeModel().requests.at(-1));
@@ -450,11 +450,11 @@ describe("the captain Workflow", () => {
   it("asks for Actions once the App holds it", async () => {
     fakeGitHub().seedAppActionsPermission();
     const comment = seedRequest();
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("p2"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("p2"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "p2", comment }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("p2"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("p2"), "complete");
     expect(readTokens()[0]?.permissions).toEqual({
       issues: "read",
       pull_requests: "read",
@@ -477,7 +477,7 @@ describe("the captain Workflow", () => {
     // The member's request holds its turn in the model call, so the next meets the queue's check.
     fakeModel().hold();
     const first = fakeGitHub().seedComment(issue, { body: REQUEST, user: "member" }).id;
-    const run = await trackRun("CAPTAIN_WORKFLOW", id("m1"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", id("m1"));
     started.push(run);
     const response = await post(
       commentDelivery({ deliveryId: "m1", comment: first, user: "member", number: issue }),
@@ -500,7 +500,7 @@ describe("the captain Workflow", () => {
 
     // The run checked the member again by the comment's id, and answered.
     fakeModel().release();
-    await waitForRunStatus("CAPTAIN_WORKFLOW", id("m1"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", id("m1"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment: first });
     expect(
       fakeGitHub()
@@ -516,7 +516,7 @@ describe("the captain Workflow", () => {
     fakeGitHub().seedPermission("member", "write").seedOrgMember("member", "private");
     fakeModel().hold();
     const first = fakeGitHub().seedComment(issue, { body: REQUEST, user: "maintainer" }).id;
-    const runA = await trackRun("CAPTAIN_WORKFLOW", id("m3"));
+    const runA = await trackRun("WORKFLOW_CAPTAIN", id("m3"));
     started.push(runA);
     await post(commentDelivery({ deliveryId: "m3", comment: first, number: issue }));
     await waitFor(async () => (await runStatusOf(id("m3"))) === "running");
@@ -534,7 +534,7 @@ describe("the captain Workflow", () => {
       expect(request.permissions?.members).toBeUndefined();
     }
     fakeModel().release();
-    await waitForRunStatus("CAPTAIN_WORKFLOW", id("m3"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", id("m3"), "complete");
   });
 
   it("starts nothing for a writer without maintain, an outsider, and an issue body", async () => {
@@ -543,13 +543,13 @@ describe("the captain Workflow", () => {
       ["d4", "outsider"],
     ] as const) {
       const comment = seedRequest(user);
-      const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf(deliveryId));
+      const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf(deliveryId));
       started.push(run);
       const response = await post(commentDelivery({ deliveryId, comment, user }));
       expect(response.status).toBe(202);
       // The queue had nothing active, so it started the run; the run re-reads the comment and
       // refuses it, which is what the requester sees: no reply at all.
-      await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf(deliveryId), "complete");
+      await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf(deliveryId), "complete");
       expect(await run.output()).toEqual({
         status: "refused",
         reason:
@@ -572,7 +572,7 @@ describe("the captain Workflow", () => {
       },
     });
     expect(response.status).toBe(202);
-    await terminateRun("TRIAGE_WORKFLOW", triageRunId({ issue: ISSUE, deliveryId: "d5" }));
+    await terminateRun("WORKFLOW_TRIAGE", triageRunId({ issue: ISSUE, deliveryId: "d5" }));
     expect(await runStatusOf(runIdOf("d5"))).toBeNull();
     expect(readTokens()).toEqual([]);
   });
@@ -585,12 +585,12 @@ describe("the captain Workflow", () => {
     comment.body = `${REQUEST} The crash is on main.`;
     // What the thread's record already holds, which this refused request must leave as it is.
     const before = await (await captainAgent(ISSUE)).record();
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("e1"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("e1"));
     started.push(run);
 
     const response = await post(delivery);
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("e1"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("e1"), "complete");
     expect(await run.output()).toEqual({
       status: "refused",
       reason: "the @oxc-factory comment was edited after it was delivered",
@@ -606,7 +606,7 @@ describe("the captain Workflow", () => {
     // The first run holds its turn in the model call, so the queue has one active run.
     fakeModel().hold();
     const first = seedRequest();
-    const runA = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d6"));
+    const runA = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d6"));
     started.push(runA);
     await post(commentDelivery({ deliveryId: "d6", comment: first }));
     await waitFor(async () => (await runStatusOf(runIdOf("d6"))) === "running");
@@ -631,7 +631,7 @@ describe("the captain Workflow", () => {
 
     // The active run's reply step posts its answer and the one fixed note for the replaced request.
     fakeModel().release();
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d6"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d6"), "complete");
     const notes = posted().filter((body) => body.includes("could not take this request"));
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain(`oxc-factory:captain run=${runIdOf("d7")}`);
@@ -644,7 +644,7 @@ describe("the captain Workflow", () => {
       when: "and #13?",
       toolCalls: [{ name: "think_final_answer", args: REPORT }],
     });
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d8"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d8"), "complete");
   });
 
   it("gives a regression request a sandbox, bounded history, and the commit that broke it", async () => {
@@ -679,11 +679,11 @@ describe("the captain Workflow", () => {
         when: ASKED_HISTORY,
         toolCalls: [report({ answer: CULPRIT_ANSWER, findings: [`${CULPRIT} broke it`] })],
       });
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d9"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d9"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d9", comment, body: REGRESSION }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d9"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d9"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // The request's sandbox: `prepare()` started one, at the default branch's head, in its own
@@ -751,12 +751,12 @@ describe("the captain Workflow", () => {
         times: 1,
         toolCalls: [report({ needs: { history: 50 } })],
       });
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d10"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d10"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d10", comment, body: REGRESSION }));
     expect(response.status).toBe(202);
     // The deepen step fails, retries and fails again: no step starts a sandbox of its own.
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d10"), "errored");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d10"), "errored");
     expect(requestStarts()).toBe(1);
     expect(fakeSandbox().ran("--deepen=")).toHaveLength(0);
     expect(posted()).toEqual([]);
@@ -776,11 +776,11 @@ describe("the captain Workflow", () => {
         times: 1,
         toolCalls: [report({ answer: CULPRIT_ANSWER, findings: [`${CULPRIT} broke it`] })],
       });
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d11"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("d11"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "d11", comment, body: REGRESSION }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d11"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("d11"), "complete");
     expect(await run.output()).toMatchObject({ status: "answered", comment });
 
     // One sandbox for the whole request: the asks after the first reuse the one `prepare()` started.
@@ -823,11 +823,11 @@ describe("the captain Workflow", () => {
         ],
       },
     ]);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w1"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w1"));
     started.push(run);
     const response = await post(commentDelivery({ deliveryId: "w1", comment }));
     expect(response.status).toBe(202);
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w1"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w1"), "complete");
 
     const written = (await run.step("write-open-issue-0")) as { number: number; url: string };
     const opened = github.issue(written.number)!;
@@ -889,10 +889,10 @@ describe("the captain Workflow", () => {
         ],
       },
     ]);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runId);
+    const run = await trackRun("WORKFLOW_CAPTAIN", runId);
     started.push(run);
     await post(commentDelivery({ deliveryId: "w2", comment }));
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runId, "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runId, "complete");
 
     // The step found the issue through the repository's issues, by the run's marker: no create.
     expect(await run.step("write-open-issue-0")).toMatchObject({ number: 300 });
@@ -922,7 +922,7 @@ describe("the captain Workflow", () => {
     ]);
     // The create is in the air, and the run's record already holds the attempt.
     const held = fakeGitHub().hold("POST", `/repos/${REPO}/issues`);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runId);
+    const run = await trackRun("WORKFLOW_CAPTAIN", runId);
     started.push(run);
     await post(commentDelivery({ deliveryId: "w3", comment }));
     await held.reached();
@@ -930,7 +930,7 @@ describe("the captain Workflow", () => {
       { name: "open_issue", result: "", action: 0, state: "attempted" },
     ]);
     held.release();
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runId, "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runId, "complete");
     expect(createdIssues()).toBe(1);
   }, 60_000);
 
@@ -957,12 +957,12 @@ describe("the captain Workflow", () => {
     // The trigger's delivery id is the run's and the action's index, so the run it starts is known
     // before the write: the triage agent queues it, and the triage run takes it.
     const deliveryId = captainDeliveryId(runIdOf("w4"), 0);
-    const triage = await trackRun("TRIAGE_WORKFLOW", triageRunId({ issue: target, deliveryId }));
+    const triage = await trackRun("WORKFLOW_TRIAGE", triageRunId({ issue: target, deliveryId }));
     started.push(triage);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w4"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w4"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w4", comment }));
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w4"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w4"), "complete");
 
     // The triage run's load-issue accepted the trigger: its commenter can push, so the run goes on.
     const loaded = (await triage.step("load-issue")) as { skip?: string } | null;
@@ -992,10 +992,10 @@ describe("the captain Workflow", () => {
         ],
       },
     ]);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w5"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w5"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w5", comment }));
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w5"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w5"), "complete");
 
     const notes = appComments(SOLVED);
     expect(notes).toHaveLength(1);
@@ -1023,10 +1023,10 @@ describe("the captain Workflow", () => {
         ],
       },
     ]);
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w6"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w6"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w6", comment, user: "member" }));
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w6"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w6"), "complete");
 
     // The answer stands, and the live maintain-or-admin check refused every write.
     expect(await run.output()).toMatchObject({ status: "answered", writes: 0 });
@@ -1065,7 +1065,7 @@ describe("the captain Workflow", () => {
     ]);
     // The turn is held in each of its model calls, so the test can see what the tool answered.
     fakeModel().hold();
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w7"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w7"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w7", comment }));
     await waitFor(() => fakeModel().requests.length >= 1);
@@ -1090,7 +1090,7 @@ describe("the captain Workflow", () => {
       ],
     });
     fakeModel().release();
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w7"), "complete");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w7"), "complete");
 
     // The turn's read token never covered the private repository, and the issue it opened carries
     // none of that repository's text.
@@ -1121,10 +1121,10 @@ describe("the captain Workflow", () => {
     for (let attempt = 0; attempt < 6; attempt++) {
       fakeGitHub().failNext("POST", `/repos/${REPO}/issues/${ISSUE}/comments`);
     }
-    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w8"));
+    const run = await trackRun("WORKFLOW_CAPTAIN", runIdOf("w8"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w8", comment }));
-    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w8"), "errored");
+    await waitForRunStatus("WORKFLOW_CAPTAIN", runIdOf("w8"), "errored");
 
     const written = (await run.step("write-open-issue-0")) as { number: number };
     const notes = appComments(ISSUE);
@@ -1146,7 +1146,7 @@ async function captainAgent(issue: number): Promise<DurableObjectStub<CaptainAge
 /** The Workflows API's status of a captain run, or null when there is no such run. */
 async function runStatusOf(id: string): Promise<string | null> {
   try {
-    const { status } = await (await env.CAPTAIN_WORKFLOW.get(id)).status();
+    const { status } = await (await env.WORKFLOW_CAPTAIN.get(id)).status();
     return status;
   } catch {
     return null;

@@ -60,7 +60,7 @@ export interface RunAgent {
 /** What `startRun()` starts: a run of `workflow` for `params`, as `agent` starts it. */
 export interface RunOptions<Params> {
   /**
-   * The Workflow binding's name, e.g. "PLAN_WORKFLOW": the Agent starts a run by binding name, and
+   * The Workflow binding's name, e.g. "WORKFLOW_PLAN": the Agent starts a run by binding name, and
    * the run reports back under it (`onWorkflowComplete(workflowName, ...)`, `src/run-queue.ts`).
    */
   workflow: string;

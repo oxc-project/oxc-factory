@@ -114,42 +114,42 @@ export default defineConfig({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
       }),
-      TRIAGE_WORKFLOW: bindings.workflow({
+      WORKFLOW_TRIAGE: bindings.workflow({
         name: "triage",
         worker: WORKER,
         exportName: "TriageWorkflow",
       }),
-      REVIEW_WORKFLOW: bindings.workflow({
+      WORKFLOW_REVIEW: bindings.workflow({
         name: "review",
         worker: WORKER,
         exportName: "ReviewWorkflow",
       }),
-      CAPTAIN_WORKFLOW: bindings.workflow({
+      WORKFLOW_CAPTAIN: bindings.workflow({
         name: "captain",
         worker: WORKER,
         exportName: "CaptainWorkflow",
       }),
-      PLAN_WORKFLOW: bindings.workflow({
+      WORKFLOW_PLAN: bindings.workflow({
         name: "plan",
         worker: WORKER,
         exportName: "PlanWorkflow",
       }),
-      BUILD_WORKFLOW: bindings.workflow({
+      WORKFLOW_BUILD: bindings.workflow({
         name: "build",
         worker: WORKER,
         exportName: "BuildWorkflow",
       }),
-      REBASE_WORKFLOW: bindings.workflow({
+      WORKFLOW_REBASE: bindings.workflow({
         name: "rebase",
         worker: WORKER,
         exportName: "RebaseWorkflow",
       }),
-      WEEKLY_WORKFLOW: bindings.workflow({
+      WORKFLOW_WEEKLY: bindings.workflow({
         name: "weekly",
         worker: WORKER,
         exportName: "WeeklyWorkflow",
       }),
-      SWEEP_WORKFLOW: bindings.workflow({
+      WORKFLOW_SWEEP: bindings.workflow({
         name: "sweep",
         worker: WORKER,
         exportName: "SweepWorkflow",

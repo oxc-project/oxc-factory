@@ -15,7 +15,7 @@ const PLANNING_KEY = "planning";
  */
 export class PlanAgent extends QueuedSandboxAgent<PlanTrigger> {
   protected readonly snapshotName = "plan";
-  protected readonly workflow = "PLAN_WORKFLOW";
+  protected readonly workflow = "WORKFLOW_PLAN";
   protected readonly agentName = "plan";
 
   override getSystemPrompt() {

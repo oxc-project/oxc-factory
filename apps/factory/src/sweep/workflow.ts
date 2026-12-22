@@ -485,7 +485,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
    */
   async #liveStatus(runId: string): Promise<string | null> {
     try {
-      const instance = await this.env.BUILD_WORKFLOW.get(runId);
+      const instance = await this.env.WORKFLOW_BUILD.get(runId);
       return (await instance.status()).status;
     } catch (error) {
       if (error instanceof Error && /not.?found/i.test(error.message)) return null;

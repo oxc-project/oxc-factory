@@ -101,7 +101,7 @@ async function startWeeklyUpgrades(env: Env, week: string, deliveryId: string): 
   const id = weeklyListRunId(deliveryId);
   const params: WeeklyParams = { week, deliveryId };
   try {
-    await env.WEEKLY_WORKFLOW.create({ id, params });
+    await env.WORKFLOW_WEEKLY.create({ id, params });
     log("weekly-started", { runId: id, week });
   } catch (error) {
     // A re-delivered cron: the instance already exists, and the run it started goes on.

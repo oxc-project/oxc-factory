@@ -48,7 +48,7 @@ describe("the plan Workflow", () => {
     fakeSandbox().scriptPrepare({ headSha: head });
 
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: "oxc-project/oxc-factory#7" },
       id: "plan-7-delivery-1",
       params: { issue: 7, kind: "plan", deliveryId: "delivery-1", labeler: "maintainer" },
@@ -80,7 +80,7 @@ The driver already disables sleeps and retry delays, so a run that would wait mi
 
 ```ts
 const run = await startRun({
-  workflow: "PLAN_WORKFLOW",
+  workflow: "WORKFLOW_PLAN",
   agent: { binding: "PLAN_AGENT", name: "oxc-project/oxc-factory#7" },
   id: "plan-7-delivery-1",
   params: trigger,

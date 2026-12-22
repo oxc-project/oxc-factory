@@ -424,7 +424,7 @@ describe("a fix round whose run failed with a retry", () => {
       },
     );
     const run = await start<BuildTrigger>(
-      "BUILD_WORKFLOW",
+      "WORKFLOW_BUILD",
       { binding: "BUILD_AGENT", name: `${REPO}#${ISSUE}/${TASK.id}` },
       buildRunId(reviewRound(approvedSha, round)),
       reviewRound(approvedSha, round),
@@ -449,12 +449,12 @@ describe("a fix round whose run failed with a retry", () => {
 
     // The next round the advance may start, watched before it exists.
     const retry = await open<BuildTrigger>(
-      "BUILD_WORKFLOW",
+      "WORKFLOW_BUILD",
       buildRunId(reviewRound(approvedSha, 2)),
     );
     const advance = advanceTrigger("retry-1");
     const planRun = await start<PlanTrigger>(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       planRunId(advance),
       advance,
@@ -525,10 +525,10 @@ describe("a fix round whose run failed with a retry", () => {
     await failRound(head, approvedSha, MAX_FIX_ROUNDS);
 
     // No round is left, so the failed one hands the task over instead of starting another.
-    const builds = await openAll("BUILD_WORKFLOW");
+    const builds = await openAll("WORKFLOW_BUILD");
     const advance = advanceTrigger("retry-2");
     const planRun = await start<PlanTrigger>(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       planRunId(advance),
       advance,
@@ -584,7 +584,7 @@ describe("a fix round whose run failed with a retry", () => {
       ]);
     fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
     const run = await start<BuildTrigger>(
-      "BUILD_WORKFLOW",
+      "WORKFLOW_BUILD",
       { binding: "BUILD_AGENT", name: `${REPO}#${ISSUE}/${TASK.id}` },
       buildRunId(reviewRound(approvedSha, 1)),
       reviewRound(approvedSha, 1),
