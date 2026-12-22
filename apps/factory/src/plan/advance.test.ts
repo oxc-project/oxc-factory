@@ -9,6 +9,7 @@ import {
   buildPull,
   carriedStatus,
   closedOutFact,
+  commentHolds,
   failureReports,
   fixRequestFact,
   gateFailures,
@@ -697,5 +698,85 @@ describe("holdFact", () => {
     await expect(holdFact(() => Promise.reject(new Error("the object is gone")))).rejects.toThrow(
       "the object is gone",
     );
+  });
+});
+
+describe("commentHolds", () => {
+  const APPROVED = "2026-12-04T00:00:00Z";
+
+  function comment(
+    id: number,
+    body: string,
+    options: { author?: string; type?: string; createdAt?: string } = {},
+  ) {
+    const author = options.author ?? "alice";
+    return {
+      id,
+      body,
+      user: { login: author, type: options.type ?? "User" },
+      created_at: options.createdAt ?? "2026-12-04T01:00:00Z",
+    };
+  }
+
+  it("reads each person's comment written after the approval that holds tasks", async () => {
+    const { asked, canPush } = writers("alice", "bob");
+    const holds = await commentHolds(
+      [
+        comment(11, "Hold: t02", { author: "alice" }),
+        comment(12, "> Task t03: Ship it\n\nWait.", { author: "bob" }),
+      ],
+      APPROVED,
+      canPush,
+    );
+    expect(holds).toEqual([
+      { id: 11, author: "alice", tasks: ["t02"] },
+      { id: 12, author: "bob", tasks: ["t03"] },
+    ]);
+    // Each author's write access is read live, never taken from the comment.
+    expect(asked).toEqual(["alice", "bob"]);
+  });
+
+  it("holds nothing for a comment written before the approval, or at the same moment", async () => {
+    const { asked, canPush } = writers("alice");
+    const holds = await commentHolds(
+      [
+        comment(11, "Hold: t02", { createdAt: "2026-12-03T23:59:59Z" }),
+        comment(12, "Hold: t02", { createdAt: APPROVED }),
+      ],
+      APPROVED,
+      canPush,
+    );
+    expect(holds).toEqual([]);
+    // A comment the approval already covers is dropped before its author is checked.
+    expect(asked).toEqual([]);
+  });
+
+  it("holds nothing for a bot's comment, a command, or a comment that names no task", async () => {
+    const { asked, canPush } = writers("alice", "renovate");
+    const holds = await commentHolds(
+      [
+        comment(11, "Hold: t02", { author: "renovate", type: "Bot" }),
+        comment(12, "Hold: t02", { author: "oxc-factory[bot]", type: "User" }),
+        comment(13, "/plan edit t02 hold it"),
+        comment(14, "/fix rename it"),
+        comment(15, "t02 looks wrong to me"),
+        comment(16, "Thanks, that works."),
+      ],
+      APPROVED,
+      canPush,
+    );
+    expect(holds).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it("holds nothing for someone who cannot push", async () => {
+    const { asked, canPush } = writers("alice");
+    const holds = await commentHolds(
+      [comment(11, "Hold: t02", { author: "mallory" })],
+      APPROVED,
+      canPush,
+    );
+    expect(holds).toEqual([]);
+    expect(asked).toEqual(["mallory"]);
   });
 });

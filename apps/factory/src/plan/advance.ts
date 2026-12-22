@@ -34,6 +34,7 @@ import {
   type BuildStatus,
   type TaskStatus,
 } from "./status.ts";
+import { heldBy, isCommandComment, type HoldComment } from "./hold.ts";
 import { PLAN_LABELS, personBuildLine, type PlanTrigger } from "./webhook.ts";
 import type { FixRefusal } from "../fix-command.ts";
 import { isBot } from "../webhook.ts";
@@ -164,6 +165,49 @@ export function closedOutFact(
 ): string[] {
   if (!closeOut || !writer || closeOut.status !== tip) return [];
   return [...closeOut.tasks];
+}
+
+/**
+ * A comment of the issue's, as `issues.listComments` returns it, reduced to what a hold reads.
+ * The advance reads the comments live, never from the trigger.
+ */
+export interface ListedComment {
+  id: number;
+  body?: string | null;
+  user?: { login: string; type?: string } | null;
+  /** When GitHub says it was written, ISO 8601: one written before the approval holds nothing. */
+  created_at?: string;
+}
+
+/**
+ * The comments that hold tasks on the issue's approved board (`plan/hold.ts`, #256 Part C): of
+ * `comments`, as the advance read them live, each person's comment created after the approval
+ * (`approvedAt`, `approval.json`'s `at`) that names a task by a `Task tNN:` quote-reply or an
+ * exact `Hold:` line, and whose author `canPush` says can push now. A bot's comment, a command,
+ * and a comment written before the approval hold nothing, so the comments written before this
+ * shipped hold nothing. Never the trigger: a comment can be edited or deleted after the delivery.
+ */
+export async function commentHolds(
+  comments: readonly ListedComment[],
+  approvedAt: string,
+  canPush: (login: string) => Promise<boolean>,
+): Promise<HoldComment[]> {
+  const at = Date.parse(approvedAt);
+  const holds: HoldComment[] = [];
+  for (const comment of comments) {
+    if (isBot(comment.user ?? undefined)) continue;
+    const body = comment.body ?? "";
+    if (isCommandComment(body)) continue;
+    const tasks = heldBy(body);
+    if (tasks.length === 0) continue;
+    // Only a comment written after the approval holds: an older one was read as feedback.
+    const created = comment.created_at === undefined ? Number.NaN : Date.parse(comment.created_at);
+    if (!(created > at)) continue;
+    const author = comment.user?.login;
+    if (author === undefined || !(await canPush(author))) continue;
+    holds.push({ id: comment.id, author, tasks });
+  }
+  return holds;
 }
 
 /**

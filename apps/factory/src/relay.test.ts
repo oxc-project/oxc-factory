@@ -262,6 +262,8 @@ function* commentHappenings(): Generator<Happening> {
     { body: "> Task t02: Add it\n\nSplit it in two." },
     { body: "Agreed.\n>> **Question q1:** Which?\n\nb" },
     { body: ">Task t02: Add it\nSplit it." },
+    // A writer holds tasks: the plan route reads it, and its deletion lifts the hold.
+    { body: "Hold: t02" },
     {
       body: STATUS.replace("- [ ] **q1 a.**", "- [x] **q1 a.**"),
       from: STATUS,
@@ -504,6 +506,26 @@ describe("relay.yml", () => {
       "plan (build closed)": true,
     });
     expect(relays("pull_request", person!.payload)).toBe(true);
+  });
+
+  it("forwards a writer's hold comment, and the deletion that lifts it", () => {
+    const labels = (payload: WebhookPayload) =>
+      (payload.issue?.labels ?? []).map((label) =>
+        typeof label === "string" ? label : label.name,
+      );
+    for (const action of ["created", "deleted"]) {
+      const hold = HAPPENINGS.find(
+        (happening) =>
+          happening.payload.action === action &&
+          happening.payload.comment?.body === "Hold: t02" &&
+          happening.payload.issue?.pull_request === undefined &&
+          happening.payload.sender?.login === "alice" &&
+          labels(happening.payload).includes(PLAN_LABELS.ready.name),
+      );
+      expect(hold).toBeDefined();
+      expect(routes("issue_comment", hold!.payload)).toMatchObject({ plan: true });
+      expect(relays("issue_comment", hold!.payload)).toBe(true);
+    }
   });
 
   it("skips what no route acts on, such as a bot's events and a fork's pull request", () => {

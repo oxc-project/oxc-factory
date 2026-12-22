@@ -62,6 +62,7 @@ import {
   buildPull,
   closedOutFact,
   carriedStatus,
+  commentHolds,
   failureReports,
   fixRequestFact,
   gateFailures,
@@ -77,6 +78,7 @@ import {
   stopFact,
   type BuildAction,
   type Builder,
+  type ListedComment,
   type ListedPull,
 } from "./advance.ts";
 import {
@@ -252,6 +254,7 @@ import {
   type BuildStatus,
   type TaskState,
 } from "./status.ts";
+import { holdRecords, withHolds } from "./hold.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { areaCounts, changesOutsideArea, treePaths, type TreeRead } from "./count.ts";
 import { checkPlan, checkQuestions, type CommentHistory, type PreviousQuestions } from "./fit.ts";
@@ -3596,8 +3599,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       if (approval) {
         if ((edit && writer) || quotes.length > 0) {
+          // On an approved board an answer is no answer: a quote-reply of a task's line holds the
+          // task instead, and the advance that ends this run records the hold (`plan/hold.ts`).
           notes.push(
-            `The plan is approved at ${approval.sha}; these answers and task feedback are not recorded on the approved board`,
+            `The plan is approved at ${approval.sha}; these answers and task feedback are not ` +
+              `recorded on the approved board, where a quote-reply of a \`Task tNN:\` line, or a ` +
+              `line that is exactly \`Hold: tNN …\`, holds that task and the tasks built on it`,
           );
         }
         log("answers-resolved", { runId, tip, approved: true, notes });
@@ -5147,10 +5154,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * An advance (`docs/design/self-development-m2.md` §1, §3): reads the issue's approved board,
-   * its `status.json` and what its tasks' runs and pull requests show now, asks `nextActions()`
-   * what to do, writes the new status by compare-and-swap, then starts the builds and fix rounds
-   * it names, sets `plan: building`, removes a recorded `plan: stop`, renders the status comment
-   * from the new status, and posts the notices a writer must act on. Level-triggered: everything
+   * its `status.json` and what its tasks' runs and pull requests show now, and reads the
+   * issue's comments live, asks `nextActions()` what to do, records the holds the writers'
+   * comments put on tasks in the status it writes (`plan/hold.ts`; a deleted comment's holds are
+   * lifted there), writes it by compare-and-swap, then starts the builds and fix rounds it names,
+   * sets `plan: building`, removes a recorded `plan: stop`, renders the status comment from the
+   * new status, and posts the notices a writer must act on. Level-triggered: everything
    * is read again from GitHub, and the trigger only says why it ran. A board that fails the
    * factory's checks now is on hold: nothing starts, and a comment says why, since a status is
    * never written beside a board that fails them (`writeStatus()`).
@@ -5341,6 +5350,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const problem = await fixCommandProblem(github, this.#repo, waiting.pr, waiting.comment);
         if (problem === null) standingFixes.push(waiting.comment);
       }
+      // A writer's comment that holds tasks (#256 Part C, `plan/hold.ts`): the issue's comments
+      // are read live, never from the trigger, each author's write access is checked live like
+      // any writer's, and only a comment written after the approval holds. A comment that this
+      // read no longer finds was deleted, and its holds are lifted.
+      const comments = (await github.paginate(github.rest.issues.listComments, {
+        ...this.#repo,
+        issue_number: issue,
+        per_page: 100,
+      })) as ListedComment[];
+      const holds = await commentHolds(comments, approval.at, canPush);
+      const holdsRead = holdRecords({
+        tasks: board.tasks,
+        comments: holds,
+        previous: status?.tasks ?? [],
+        live: new Set(comments.map((comment) => comment.id)),
+      });
       const tasks: Record<string, TaskFacts> = {};
       for (const task of status?.tasks ?? []) {
         const run: RunOutcome = RUNNING_STATES.includes(task.state)
@@ -5476,8 +5501,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         { stop, resume, closedOut, personMerge, fixRequest, standingFixes, tasks, merged, hold },
         read.approvedSha,
       );
+      // The holds are this advance's own record in `status.json` (`TaskStatus.held`), which the
+      // scheduler reads there: no other part of the schedule changes here. A board whose holds
+      // changed is written even when the schedule itself did not change.
+      const held = withHolds(schedule.status, holdsRead);
+      const nextStatus = held.status;
       let tip = read.tip;
-      if (schedule.changed || carried) {
+      if (schedule.changed || carried || held.changed) {
         const { data: repository } = await github.rest.repos.get(this.#repo);
         tip = await writeStatus(github, this.#repo, {
           repositoryId: repository.node_id,
@@ -5485,7 +5515,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           read,
           parent: read.tip,
           policy: policy.policy,
-          status: schedule.status,
+          status: nextStatus,
           message: `Advance the build of #${issue}\n\nRun ${runId}.`,
         });
       }
@@ -5495,8 +5525,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         from: read.tip,
         tip,
         carried,
-        state: schedule.status.state,
-        measures: schedule.status.measures,
+        state: nextStatus.state,
+        measures: nextStatus.measures,
         facts: {
           stop,
           resume,
@@ -5507,6 +5537,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           tasks,
           merged,
           hold,
+          holds,
         },
         actions: schedule.actions,
       });
@@ -5515,7 +5546,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       for (const action of schedule.actions) {
         if (action.kind !== "notify" || action.notice.kind !== "stale") continue;
         for (const id of action.notice.tasks) {
-          const marked = schedule.status.tasks.find((task) => task.id === id);
+          const marked = nextStatus.tasks.find((task) => task.id === id);
           log("board-stale-mark", {
             runId,
             issue,
@@ -5525,7 +5556,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           });
         }
       }
-      for (const [index, task] of schedule.status.tasks.entries()) {
+      for (const [index, task] of nextStatus.tasks.entries()) {
         const before = status?.tasks[index];
         if (before?.state !== task.state) {
           log("task-state", {
@@ -5537,7 +5568,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           });
         }
       }
-      if (schedule.status.state === "done" && status?.state !== "done") {
+      if (nextStatus.state === "done" && status?.state !== "done") {
         log("board-done", { runId, issue, tip });
       }
       // Only a task this advance gave up on files, never an attempt it retries (§12).
@@ -5546,7 +5577,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue,
         board: read.approvedSha,
         before: status,
-        after: schedule.status,
+        after: nextStatus,
         tasks,
       });
       return {
@@ -5559,7 +5590,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           commit: read.approvalCommit,
           at: approval.at,
         },
-        status: schedule.status,
+        status: nextStatus,
         tip,
         actions: schedule.actions,
         buildingLabel: schedule.buildingLabel,

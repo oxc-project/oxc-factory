@@ -4341,3 +4341,144 @@ describe("the plan Workflow's filing", () => {
     expect(createdIssues()).toEqual([]);
   }, 120_000);
 });
+
+describe("a writer's hold on an approved board", () => {
+  /** The runs each test opened, released after it. */
+  const opened: RunHandle[] = [];
+  let head = "";
+
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    const github = fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+    github.seedPermission("maintainer", "admin");
+    head = await github.seedCommit({
+      message: "Seed the repository",
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/environment.json": SELF_FILING,
+        "apps/website/src/index.ts": "export {};\n",
+      },
+    });
+    github.seedBranch("main", head);
+    fakeSandbox().scriptPrepare({ headSha: head });
+    github.seedIssue({
+      number: ISSUE,
+      title: "A direction",
+      body: "Plan this.",
+      user: "maintainer",
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const run of opened.splice(0)) {
+      await run.terminate().catch(() => {
+        // A run that never started has no instance to stop.
+      });
+      await run.dispose();
+    }
+  });
+
+  /** `startPlan()`, kept for the test's end. */
+  async function open(trigger: PlanTrigger): Promise<RunHandle> {
+    const run = await startPlan(trigger);
+    opened.push(run);
+    return run;
+  }
+
+  /** A `hold` advance, as `routeAnswer()` starts one for a writer's comment or its deletion. */
+  function holdTrigger(deliveryId: string): PlanTrigger {
+    return {
+      issue: ISSUE,
+      kind: "advance",
+      reason: "hold",
+      deliveryId,
+      sender: "maintainer",
+    };
+  }
+
+  /** `status.json` as the board branch's tip holds it now. */
+  async function branchStatus(): Promise<BuildStatus> {
+    const read = await readBranchNow();
+    if (read.kind !== "approved" || read.status === null) {
+      throw new Error(`the board branch is not an approved board with a status: ${read.kind}`);
+    }
+    return JSON.parse(read.status) as BuildStatus;
+  }
+
+  it("records a writer's hold in status.json, and lifts it when the comment is deleted", async () => {
+    await seedApprovedBoard(taskStatus({ state: "building", attempt: 1 }));
+    // A writer's comment written after the approval holds `t01`.
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "Hold: t01",
+      user: "maintainer",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+    const hold = { comment: comment.id, author: "maintainer", outcome: null };
+
+    const run = await open(holdTrigger("comment-hold-1"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "building", held: hold }] },
+    });
+    await run.waitForStatus("complete");
+    expect((await branchStatus()).tasks).toMatchObject([{ id: "t01", held: hold }]);
+
+    // The writer deletes the comment: the deletion is a hold advance of its own, which lifts it.
+    expect(fakeGitHub().deleteComment(comment.id)).not.toBeNull();
+    const again = await open(holdTrigger("comment-hold-2"));
+    expect(await again.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", held: { ...hold, outcome: "deleted" } }] },
+    });
+    await again.waitForStatus("complete");
+    expect((await branchStatus()).tasks).toMatchObject([
+      { id: "t01", held: { ...hold, outcome: "deleted" } },
+    ]);
+  }, 120_000);
+
+  it("holds the task a writer's quote-reply names, through the answer run's own advance", async () => {
+    await seedApprovedBoard(taskStatus({ state: "building", attempt: 1 }));
+    // A quote-reply of a task's line is the answer run's to read, and its advance holds the task.
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "> Task t01: Add the page\n\nHold this until the design lands.",
+      user: "maintainer",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+
+    const run = await open({
+      issue: ISSUE,
+      kind: "answer",
+      deliveryId: "comment-hold-4",
+      sender: "maintainer",
+      comment: comment.id,
+    });
+    await run.waitForStatus("complete");
+    expect((await branchStatus()).tasks).toMatchObject([
+      { id: "t01", held: { comment: comment.id, author: "maintainer", outcome: null } },
+    ]);
+  }, 120_000);
+
+  it("holds nothing for a comment written before the approval, or one from someone who cannot push", async () => {
+    await seedApprovedBoard(taskStatus({ state: "building", attempt: 1 }));
+    fakeGitHub().seedComment(ISSUE, {
+      body: "Hold: t01",
+      user: "maintainer",
+      createdAt: "2025-12-31T00:00:00Z",
+    });
+    fakeGitHub().seedComment(ISSUE, {
+      body: "Hold: t01",
+      user: "mallory",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+
+    const run = await open(holdTrigger("comment-hold-3"));
+    expect(await run.step("advance")).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "building" }] },
+    });
+    await run.waitForStatus("complete");
+    expect((await branchStatus()).tasks[0]!.held).toBeUndefined();
+  }, 120_000);
+});

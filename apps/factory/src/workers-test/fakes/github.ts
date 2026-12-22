@@ -1082,6 +1082,18 @@ export class FakeGitHub {
   }
 
   /**
+   * Deletes comment `id` as its author does in GitHub's UI, and returns it: the next live read of
+   * the issue's comments no longer finds it, and the body it had is what a `deleted` delivery
+   * carries. Null when no comment has that id.
+   */
+  deleteComment(id: number): FakeComment | null {
+    const found = this.#findComment(id);
+    if (found === null) return null;
+    found.issue.comments.splice(found.issue.comments.indexOf(found.comment), 1);
+    return found.comment;
+  }
+
+  /**
    * Generates a throwaway RSA key and writes its PKCS#8 PEM into the `FACTORY_APP_PRIVATE_KEY`
    * binding, which `connectApp()` signs the App's JWT with. The key exists only in the test
    * isolate: nothing is committed, so secret scanning has nothing to find.
