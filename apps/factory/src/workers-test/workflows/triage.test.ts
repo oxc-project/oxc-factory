@@ -19,6 +19,7 @@ import { filingAgent } from "../../agents.ts";
 import { APPROVAL_FILE, BOARD_FILE } from "../../plan/board.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planBranch } from "../../plan/branch.ts";
+import { STATUS_FILE } from "../../plan/status.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
 import type { TriageAgent } from "../../triage/agent.ts";
 import { STATE_LABELS } from "../../triage/labels.ts";
@@ -92,6 +93,58 @@ async function configure(config: Record<string, unknown>): Promise<void> {
   });
   github.seedBranch("main", head);
   fakeSandbox().scriptPrepare({ headSha: head });
+}
+
+/** `approval.json` on a seeded board: the bug hand-off's, unless a test names who approved it. */
+function approvalText(by: string = BUG_HAND_OFF): string {
+  return JSON.stringify({
+    approved_sha: "a".repeat(40),
+    by,
+    event_id: 1,
+    at: "2026-01-01T00:00:00Z",
+  });
+}
+
+/** `status.json` on a seeded board: its `state` is all the cap on open boards reads of it. */
+function statusText(state: string): string {
+  return JSON.stringify({ state });
+}
+
+/**
+ * Seeds the board branch `factory/plan-<issue>` with `files` at its tip, as the planner and the
+ * scheduler leave one: a commit off `main` holding `approval.json` and `status.json`.
+ */
+async function seedBoard(issue: number, files: Record<string, string>): Promise<void> {
+  const github = fakeGitHub();
+  const tip = await github.seedCommit({
+    message: `Plan #${issue}`,
+    parents: [github.branchTip("main")!],
+    files,
+  });
+  github.seedBranch(planBranch(issue), tip);
+}
+
+/**
+ * Seeds the boards the cap counts: one finished, one whose issue closed, one stopped on a person
+ * (which counts), and one a writer approved (which never does). The triage run's own board,
+ * `factory/plan-78`, is written later, by the plan run its hand-off starts.
+ */
+async function seedCapBoards(): Promise<void> {
+  const github = fakeGitHub();
+  github.seedIssue({ number: 201, title: "A finished bug" });
+  github.seedIssue({ number: 202, title: "A bug whose issue closed", state: "closed" });
+  github.seedIssue({ number: 203, title: "A bug stopped on a person" });
+  github.seedIssue({ number: 204, title: "A bug a writer approved" });
+  await seedBoard(201, { [APPROVAL_FILE]: approvalText(), [STATUS_FILE]: statusText("done") });
+  await seedBoard(202, { [APPROVAL_FILE]: approvalText(), [STATUS_FILE]: statusText("building") });
+  await seedBoard(203, {
+    [APPROVAL_FILE]: approvalText(),
+    [STATUS_FILE]: statusText("needs-person"),
+  });
+  await seedBoard(204, {
+    [APPROVAL_FILE]: approvalText("maintainer"),
+    [STATUS_FILE]: statusText("building"),
+  });
 }
 
 /** The entries `console.log` got, as the factory logs them: a run's log, which the site shows. */
@@ -695,8 +748,9 @@ describe("the triage Workflow", () => {
   it("waits for a writer's issue, even where the repository opts in", async () => {
     // The fast path never builds a bug its own writer filed: that writer already owns the fix, so
     // the board waits for their `plan: approved` as any other does (rule 1). The log names the
-    // rule that kept the fast path from approving it.
-    await configure({ triage: { fast_path: true } });
+    // rule that kept the fast path from approving it, and the cap, the last rule, is never
+    // counted: no board of the repository is read for a board that waits anyway.
+    await configure({ triage: { fast_path: true, fast_path_max_open: 1 } });
     fakeGitHub().seedPermission("alice", "write");
     fakeGitHub().seedIssue({
       number: ISSUE,
@@ -733,6 +787,9 @@ describe("the triage Workflow", () => {
         approved: false,
         rule: "author-can-push",
       });
+      expect(
+        fakeGitHub().requests.filter((request) => request.url.includes("/git/matching-refs/")),
+      ).toEqual([]);
     } finally {
       await run.dispose();
       await planRun.dispose();
@@ -1075,6 +1132,204 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
+  it("leaves the board waiting at the cap on unfinished fast-path boards", async () => {
+    // The cap counts only boards the bug hand-off approved that are unfinished, whose issue is
+    // open: a done board and one whose issue closed are left out, and one stopped on a person
+    // counts, so one board is open at a cap of one. The hand-off hands the bug over, and the new
+    // board waits for a writer's `plan: approved` (rule 5).
+    await configure({ triage: { fast_path: true, fast_path_max_open: 1 } });
+    await seedCapBoards();
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const logs = captureLogs();
+    const trigger = opened("delivery-cap");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      // The count reads the four boards and finds one: the done board and the closed issue are
+      // out, and the writer's approval never counts.
+      expect(logs.find((entry) => entry.event === "fast-path-boards")).toMatchObject({
+        boards: 4,
+        open: 1,
+        maxOpen: 1,
+      });
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        fastPath: true,
+        approved: false,
+        rule: "cap",
+      });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("plan: ready");
+      expect(labels).not.toContain("plan: approved");
+      expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("approves the board below the cap, and the build starts", async () => {
+    // The same boards, with room for one more: the fast path approves as it does without a cap.
+    await configure({ triage: { fast_path: true, fast_path_max_open: 2 } });
+    await seedCapBoards();
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const logs = captureLogs();
+    const trigger = opened("delivery-cap-room");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+      async (m) => {
+        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+      },
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: true });
+      await run.waitForStatus("complete");
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: true,
+        rule: null,
+      });
+      await planRun.waitForStatus("complete");
+      const built = (await planRun.output()) as { status: string; by: string };
+      expect(built).toMatchObject({ status: "bug-building", by: BUG_HAND_OFF });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("plan: approved");
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("leaves the board unapproved when the open boards cannot be read", async () => {
+    // The cap is a read like any other rule's, in its own step: once its retries are spent, the
+    // cap was not checked, so the board waits, and the log names the read.
+    await configure({ triage: { fast_path: true, fast_path_max_open: 1 } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    // The list of the repository's boards, which is the count's first read. Octokit encodes the
+    // ref's slashes, and the fake matches the request's path as it is.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      github.failNext("GET", `/repos/${REPO}/git/matching-refs/heads%2Ffactory%2Fplan-`);
+    }
+    const logs = captureLogs();
+    const trigger = opened("delivery-cap-unreadable");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: false,
+        rule: "boards-unreadable",
+        unreadable: ["open-boards"],
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("replays a decide-hand-off saved before the cap existed, and reads no board", async () => {
+    // A run in flight when the cap shipped replays its old `HandOff` alone: that answer stands as
+    // it was, with the `bug-approval` line it already wrote, and the repository's boards are not
+    // read for it.
+    await configure({ triage: { fast_path: true, fast_path_max_open: 1 } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const logs = captureLogs();
+    const trigger = opened("delivery-cap-replayed");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+      async (m) => {
+        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+      },
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+      modify: async (m) => {
+        await m.mockStepResult(
+          { name: "decide-hand-off" },
+          { status: "handed-off", approved: true },
+        );
+      },
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: true });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-building", by: BUG_HAND_OFF });
+      // The old answer is not logged again, and no board is read to cap it.
+      expect(logs.find((entry) => entry.event === "bug-approval")).toBeUndefined();
+      expect(
+        github.requests.filter((request) => request.url.includes("/git/matching-refs/")),
+      ).toEqual([]);
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
   it("applies the repository's priority and area labels, and leaves an assigned bug's fix to its assignee", async () => {
     // oxc's families: one priority (`- P`), areas (`A-`), checked against the labels it has.
     await configure({ labels: { priority_prefix: "- P", area_prefix: "A-" } });
@@ -1292,7 +1547,7 @@ describe("the triage Workflow", () => {
       modify: async (m) => {
         await m.mockStepResult(
           { name: "decide-hand-off" },
-          { status: "handed-off", approved: false },
+          { handOff: { status: "handed-off", approved: false }, maxOpen: null, unreadable: [] },
         );
       },
     });

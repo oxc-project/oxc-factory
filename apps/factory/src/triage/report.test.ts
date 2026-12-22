@@ -15,6 +15,7 @@ import {
   bugHandOff,
   closingPullReason,
   commentMarker,
+  fastPathCap,
   failureComment,
   failureMarker,
   fastPathDecision,
@@ -502,6 +503,29 @@ describe("fastPathDecision", () => {
   });
 });
 
+describe("fastPathCap", () => {
+  it("leaves room below the cap, and no cap at all answers yes with no rule", () => {
+    expect(fastPathCap({ maxOpen: 5, open: 0 })).toEqual({ approved: true, rule: null });
+    expect(fastPathCap({ maxOpen: 5, open: 4 })).toEqual({ approved: true, rule: null });
+    expect(fastPathCap({ maxOpen: null, open: null })).toEqual({ approved: true, rule: null });
+  });
+
+  it("stops at the cap, and above it", () => {
+    // The cap is the most unfinished fast-path boards, so the board this hand-off writes is one
+    // too many at the cap itself.
+    expect(fastPathCap({ maxOpen: 5, open: 5 })).toEqual({ approved: false, rule: "cap" });
+    // A batch stops once it reaches the cap, so the count can come back above it.
+    expect(fastPathCap({ maxOpen: 5, open: 7 })).toEqual({ approved: false, rule: "cap" });
+  });
+
+  it("stops when the boards could not be read, and names that read", () => {
+    expect(fastPathCap({ maxOpen: 5, open: null })).toEqual({
+      approved: false,
+      rule: "boards-unreadable",
+    });
+  });
+});
+
 describe("noHandOffRule", () => {
   it("names the rule of shouldHandOff() that failed", () => {
     expect(noHandOffRule(investigation({ kind: "question" }))).toBe("kind");
@@ -541,6 +565,25 @@ describe("renderShadow", () => {
     });
     expect(body).toContain("the fast path would approve the board it writes");
     expect(body).not.toContain("turns the");
+  });
+
+  it("names the cap on unfinished fast-path boards among the rules", () => {
+    const body = renderShadow({
+      handOff: { status: "handed-off", approved: false, rule: "cap" },
+      plan: true,
+      build: true,
+    });
+    expect(body).toContain("would wait for a writer's `plan: approved`");
+    expect(body).toContain("as many unfinished fast-path boards as its cap allows");
+  });
+
+  it("names a count of the boards it could not read among the rules", () => {
+    const body = renderShadow({
+      handOff: { status: "handed-off", approved: false, rule: "boards-unreadable" },
+      plan: true,
+      build: true,
+    });
+    expect(body).toContain("the repository's boards could not be read");
   });
 
   it("says why it would hand nothing over", () => {
