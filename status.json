@@ -95,14 +95,8 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/triage/labels.ts",
-          "apps/factory/src/triage/report.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "run_key": "70d198a5e0e3766a7c66d175166835a883f27486",
+      "state": "needs-confirm"
     },
     {
       "attempt": 0,
@@ -116,7 +110,8 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "run_key": "70d198a5e0e3766a7c66d175166835a883f27486",
+      "state": "needs-confirm"
     },
     {
       "attempt": 0,
