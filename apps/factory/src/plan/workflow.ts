@@ -2,6 +2,7 @@ import type { Disposition } from "../run-queue.ts";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { captainAgent, filingAgent, planAgent } from "../agents.ts";
+import { sha256Hex } from "../captain/webhook.ts";
 import { buildBranch } from "../branches.ts";
 import {
   shapeCompare,
@@ -78,6 +79,7 @@ import {
 import {
   APPROVAL_FILE,
   BOARD_FILE,
+  MAX_COMMENT_REASON_CHARS,
   MAX_TASK_FILES,
   checkApprovedBoard,
   checkBoard,
@@ -85,18 +87,25 @@ import {
   planOutputSchema,
   questionsOutputSchema,
   carriedQuestionsRound,
+  clip,
+  commentRecords,
+  mergeComments,
   planFields,
+  readCommentOutcomes,
   rootError,
   thousands,
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
+  type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
   type BoardTask,
+  type CommentOutcomeOutput,
   type PlanOutput,
   type QuestionsOutput,
   type QuestionsRevision,
+  type ReadComment,
   type ValidPlan,
 } from "./board.ts";
 import {
@@ -126,6 +135,7 @@ import {
   mergeAmend,
   mergeCarry,
   type CarryOutput,
+  type CommentRead,
   type CarryPlan,
   type CarryTask,
 } from "./carry.ts";
@@ -162,6 +172,7 @@ import {
   readEditTimes,
   readLabeled,
   type Direction,
+  type DirectionRefusal,
   type Labeled,
   type ListedEvent,
   type ProofReader,
@@ -233,7 +244,7 @@ import {
 } from "./status.ts";
 import { rejectedStep, trackSteps } from "./track-steps.ts";
 import { areaCounts, changesOutsideArea, treePaths, type TreeRead } from "./count.ts";
-import { checkPlan, checkQuestions, type PreviousQuestions } from "./fit.ts";
+import { checkPlan, checkQuestions, type CommentHistory, type PreviousQuestions } from "./fit.ts";
 import {
   BUG_HAND_OFF,
   BUMP_HAND_OFF,
@@ -867,6 +878,134 @@ function previousQuestions(
 }
 
 /**
+ * What a run read of the direction's writer comments, as the board records them (`CommentRead`):
+ * each comment's id, its author and the SHA-256 of its body, oldest first, and the last id it
+ * read — the mark the board's `comments_read_through` takes. The hash is the body's, so a comment
+ * edited after the run read it no longer matches its record, and the next run reads it as new. A
+ * comment the read had no id for records nothing.
+ */
+async function readComments(direction: Direction): Promise<CommentRead> {
+  const comments: ReadComment[] = [];
+  for (const comment of direction.comments) {
+    if (comment.id === undefined) continue;
+    comments.push({ id: comment.id, by: comment.author, sha256: await sha256Hex(comment.body) });
+  }
+  const last = comments.at(-1);
+  return last === undefined ? { read_through: 0, comments } : { read_through: last.id, comments };
+}
+
+/**
+ * The previous board's comment record and mark, from `board.json`'s text as the runs pass it
+ * around: its `comments` and `comments_read_through`, and nothing when the text is no board, or
+ * a board planned before the record existed.
+ */
+function previousComments(previousBoard: string | null): {
+  comments: BoardComment[];
+  readThrough: number;
+} {
+  if (previousBoard === null) return { comments: [], readThrough: 0 };
+  let board: unknown;
+  try {
+    board = JSON.parse(previousBoard);
+  } catch {
+    return { comments: [], readThrough: 0 };
+  }
+  if (typeof board !== "object" || board === null || Array.isArray(board)) {
+    return { comments: [], readThrough: 0 };
+  }
+  const { comments, comments_read_through: mark } = board as {
+    comments?: unknown;
+    comments_read_through?: unknown;
+  };
+  return {
+    comments: Array.isArray(comments) ? (comments as BoardComment[]) : [],
+    readThrough: typeof mark === "number" && Number.isInteger(mark) && mark > 0 ? mark : 0,
+  };
+}
+
+/**
+ * The comment history a plan or questions check reads (`CommentHistory`): the previous board's
+ * records and mark, and the comments this run read, each of which the check wants an outcome for
+ * unless the board already records it (`commentOutcomeErrors()` in `fit.ts`).
+ */
+function commentHistory(previousBoard: string | null, read: CommentRead): CommentHistory {
+  const previous = previousComments(previousBoard);
+  return {
+    previous: { comments: previous.comments, comments_read_through: previous.readThrough },
+    comments: read.comments ?? [],
+  };
+}
+
+/**
+ * The comment record a planning run publishes: the previous board's records with this run's on
+ * top (`mergeComments()`), one entry per comment the planner gave an outcome, and the mark moved
+ * to the last comment the run read. Null when the run read no comment and recorded none, so a
+ * board that records nothing keeps its text.
+ */
+function publishedComments(
+  previousBoard: string | null,
+  read: CommentRead,
+  outcomes: readonly CommentOutcomeOutput[],
+): { comments: BoardComment[]; mark: number } | null {
+  const previous = previousComments(previousBoard);
+  const records = mergeComments(previous.comments, commentRecords(read.comments ?? [], outcomes));
+  const mark = Math.max(previous.readThrough, read.read_through);
+  return records.length === 0 && mark === 0 ? null : { comments: records, mark };
+}
+
+/**
+ * The outcomes an answer run records, one per quote-reply it read: `applied` for each comment it
+ * resolved into task feedback (with the tasks that feedback names) or into an answer to a
+ * question (`direction` for a design question, the question's tasks for a detail one), and
+ * `not read` for each one it skipped, with the factory's reason from `resolveAnswers()`'s notes.
+ * A comment that is no quote-reply records nothing here: the run gave it no outcome, so the next
+ * full re-plan gives it one.
+ */
+function answerCommentOutcomes(
+  resolved: Resolved,
+  quotes: readonly AnswerComment[],
+  questions: readonly BoardQuestion[],
+): CommentOutcomeOutput[] {
+  const read = new Set(quotes.map((quote) => quote.id));
+  const applied = new Map<number, { tasks: string[]; direction: boolean }>();
+  const apply = (comment: number | null, tasks: readonly string[], direction: boolean) => {
+    if (comment === null || !read.has(comment)) return;
+    const entry = applied.get(comment) ?? { tasks: [], direction: false };
+    applied.set(comment, {
+      tasks: [...new Set([...entry.tasks, ...tasks])],
+      direction: entry.direction || direction,
+    });
+  };
+  for (const item of resolved.feedback) apply(item.comment, [item.task], false);
+  for (const answer of resolved.answers) {
+    const question = questions.find((candidate) => candidate.id === answer.question);
+    apply(answer.comment, question?.tasks ?? [], question?.kind === "design");
+  }
+  for (const entry of resolved.settled ?? []) apply(entry.answer.comment, [], true);
+  const outcomes: CommentOutcomeOutput[] = [];
+  for (const quote of quotes) {
+    const record = applied.get(quote.id);
+    if (record !== undefined) {
+      outcomes.push({
+        comment: quote.id,
+        outcome: "applied",
+        tasks: record.tasks,
+        direction: record.direction,
+      });
+      continue;
+    }
+    const note = resolved.notes.find((entry) => entry.comment === quote.id);
+    if (note === undefined) continue;
+    outcomes.push({
+      comment: quote.id,
+      outcome: "not read",
+      reason: clip(note.text, MAX_COMMENT_REASON_CHARS),
+    });
+  }
+  return outcomes;
+}
+
+/**
  * What `#publish()` writes: a questions revision, a plan's tasks, or a carry re-plan's merged
  * board, which is written as it is but for `planned_at`.
  */
@@ -907,6 +1046,8 @@ interface CarryInput {
   policy: RepoPolicy;
   /** The repository's root names at `headSha`. */
   root: readonly string[];
+  /** What the run read of the writer comments, whose records the merge keeps (`mergeCarry()`). */
+  read: CommentRead;
 }
 
 /**
@@ -1336,7 +1477,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         boardProblem: problem ?? undefined,
       });
       const approval = current.tip !== null && current.problem === null ? current.approval : null;
-      return { direction, previousBoard, problem, boardTip: current.tip, approval };
+      // What this run read of the writer comments, which its board records when it publishes
+      // (`#publish()`): the last id read, and each comment's author and body hash.
+      return {
+        direction,
+        previousBoard,
+        problem,
+        boardTip: current.tip,
+        approval,
+        read: await readComments(direction),
+      };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
@@ -1357,6 +1507,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       run: "label",
       previous: null,
       approval: loaded.approval,
+      read: loaded.read,
     });
   }
 
@@ -1385,6 +1536,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       run: CarryRun;
       /** The previous board as a board, when the run read one; null when it read none. */
       previous: Board | null;
+      /** What the run read of the writer comments, which its board records (`readComments()`). */
+      read: CommentRead;
       /** The answer run's resolved answers and feedback, when it recorded some. */
       resolved?: Resolved | null;
       /**
@@ -1474,12 +1627,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         feedback: loaded.resolved?.feedback ?? previous.feedback ?? [],
         policy: policy.policy,
         root,
+        read: loaded.read,
       });
     }
 
     // The previous board and the writers' comments, as the questions round and the plan checks
     // read them (`previousQuestions()`).
     const history = previousQuestions(previousBoard, direction, approval);
+    // The previous board's comment record and the comments this run read: every comment the board
+    // has not recorded needs an outcome from the planner (`commentOutcomeErrors()`).
+    const comments = commentHistory(loaded.previousBoard, loaded.read);
 
     // The questions round: a plan that depends on a design decision asks it before it plans a
     // task, and publishes a questions revision instead.
@@ -1491,6 +1648,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previousBoard,
       previous: history,
       approval,
+      comments,
     });
     if (!asked.ok) return asked.result;
     if (asked.revision !== null) {
@@ -1502,6 +1660,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         previousBoard,
         approval,
         content: { phase: "questions", revision: asked.revision },
+        comments: { read: loaded.read, outcomes: asked.outcomes },
       });
     }
 
@@ -1536,12 +1695,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         counted.paths,
         undefined,
         history ?? undefined,
+        comments,
       );
       log("plan", { runId, ...output, valid: checked.ok });
       if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
       return checked;
     });
     let plan: ValidPlan;
+    // The output the board is published from: the plan itself, or the one the fix round returned.
+    let accepted: PlanOutput = output;
     if (first.ok) {
       plan = first.plan;
     } else {
@@ -1565,6 +1727,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           fixedTree.paths,
           undefined,
           history ?? undefined,
+          comments,
         );
         log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
         if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
@@ -1583,6 +1746,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return { status: "plan-invalid", errors: second.errors, comment };
       }
       plan = second.plan;
+      accepted = fixed;
     }
 
     return this.#publish(step, runId, {
@@ -1593,6 +1757,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previousBoard,
       approval,
       content: { plan },
+      // The planner's outcome per writer comment, which the board records with the comment's
+      // author and body hash (`commentRecords()`).
+      comments: { read: loaded.read, outcomes: readCommentOutcomes(accepted).outcomes },
     });
   }
 
@@ -1697,6 +1864,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         feedback: input.feedback,
         carry: checked.carry,
         policy: input.policy,
+        // The comments the run read: the feedback's quote-replies get an `applied` record, and
+        // the mark moves over them (`mergeCarry()`), never over a comment it gave no outcome.
+        comments: input.read,
         run: {
           plan_run: runId,
           // `#publish()`'s `planned-at` step sets the board's own time; the merge needs one.
@@ -1822,8 +1992,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previous: PreviousQuestions | null;
       /** The previous board's approval record, which the prompt shows (`approvalLines()`). */
       approval: ApprovalRecord | null;
+      /** The previous board's comment record and the comments this run read. */
+      comments: CommentHistory;
     },
-  ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
+  ): Promise<
+    | { ok: true; revision: QuestionsRevision | null; outcomes: CommentOutcomeOutput[] }
+    | { ok: false; result: PlanResult }
+  > {
     const repo = this.#repository;
     const previousRound = questionsRoundOf(input.previousBoard, input.direction.pin.sha256);
     // A design question a writer already answered in the same words is settled, not asked again:
@@ -1843,7 +2018,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       timeout: "30 minutes",
     });
     const first = await step.do("validate-questions", async () => {
-      const checked = checkQuestions(output, previousRound, previous, input.previous);
+      const checked = checkQuestions(
+        output,
+        previousRound,
+        previous,
+        input.previous,
+        input.comments,
+      );
       const settled = checked.ok && checked.revision === null && output.questions.length > 0;
       log("questions", { runId, ...output, valid: checked.ok, settled });
       if (!checked.ok) {
@@ -1851,14 +2032,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       return checked;
     });
-    if (first.ok) return { ok: true, revision: first.revision };
+    if (first.ok) {
+      return { ok: true, revision: first.revision, outcomes: readCommentOutcomes(output).outcomes };
+    }
     const fixed: QuestionsOutput = await step.prompt("fix-questions", {
       prompt: fixQuestionsPrompt(first.errors),
       output: questionsOutputSchema,
       timeout: "20 minutes",
     });
     const second = await step.do("validate-fixed-questions", async () => {
-      const checked = checkQuestions(fixed, previousRound, previous, input.previous);
+      const checked = checkQuestions(
+        fixed,
+        previousRound,
+        previous,
+        input.previous,
+        input.comments,
+      );
       const settled = checked.ok && checked.revision === null && fixed.questions.length > 0;
       log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2, settled });
       if (!checked.ok) {
@@ -1866,7 +2055,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       return checked;
     });
-    if (second.ok) return { ok: true, revision: second.revision };
+    if (second.ok) {
+      return { ok: true, revision: second.revision, outcomes: readCommentOutcomes(fixed).outcomes };
+    }
     const comment = await this.#comment(
       step,
       runId,
@@ -1905,6 +2096,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previousBoard: string | null;
       /** The previous board's approval record, whose recommendations settle as `accepted`. */
       approval?: ApprovalRecord | null;
+      /**
+       * The writer comments this run read and the planner's outcome for each, which the board
+       * records beside its tasks and its settled list (`publishedComments()`). Absent on a carry
+       * re-plan, whose merge wrote the record itself (`mergeCarry()`).
+       */
+      comments?: { read: CommentRead; outcomes: readonly CommentOutcomeOutput[] };
       content:
         | { phase: "questions"; revision: QuestionsRevision }
         | { plan: ValidPlan }
@@ -1965,6 +2162,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
+      // The writer comments this run read, with the planner's outcome for each: the previous
+      // board's records with this run's on top, and the mark moved to the last comment it read
+      // (`publishedComments()`). A carry re-plan passes none: its merge wrote the record.
+      const recorded =
+        input.comments === undefined
+          ? null
+          : publishedComments(input.previousBoard, input.comments.read, input.comments.outcomes);
+      // The board's comment record and its mark, beside the settled list it carries: a board that
+      // records nothing keeps the keys it had.
+      const commentFields =
+        recorded === null
+          ? {}
+          : {
+              comments_read_through: recorded.mark,
+              ...(recorded.comments.length === 0 ? {} : { comments: recorded.comments }),
+            };
       // A carry re-plan's board is the merge itself: its questions, its answers and its questions
       // round are the ones `mergeCarry()` kept, never carried again. Only `planned_at` is this
       // run's, from the step above, and its settled list is named even when the board it merged
@@ -2000,6 +2213,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 settled,
                 replan: false,
                 answers_read_through: previous?.readThrough ?? 0,
+                ...commentFields,
               }
             : {
                 version: 1,
@@ -2015,6 +2229,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 settled,
                 replan: false,
                 answers_read_through: previous?.readThrough ?? 0,
+                ...commentFields,
               };
       }
       // What the re-plan changed since the board it read, worked out here, where both boards
@@ -2183,6 +2398,36 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("run-end", { runId, status: "refused", reason });
     });
     return { status: "refused", reason, comment };
+  }
+
+  /**
+   * Ends an answer, tasks or amend run whose issue's writer comments hold more than a run reads
+   * (`readDirection()`'s refusal, `MAX_COMMENT_TOTAL_CHARS`): posts the factory's own words, with
+   * one line per comment that does not fit, and records and plans nothing. The plan run posts the
+   * same refusal from `loadDirection()` (`#refuseLabel()`), before it plans.
+   */
+  async #refuseComments(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    what: string,
+    refusal: DirectionRefusal,
+  ): Promise<PlanResult> {
+    const comment = await this.#comment(
+      step,
+      runId,
+      issue,
+      renderRefused({ runId, what, reason: refusal.reason, details: refusal.details }),
+    );
+    await step.do("record-end", async () => {
+      log("run-end", {
+        runId,
+        status: "refused",
+        reason: refusal.reason,
+        details: refusal.details,
+      });
+    });
+    return { status: "refused", reason: refusal.reason, comment };
   }
 
   async #approve(
@@ -3283,6 +3528,30 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           rerender: edit !== null,
         };
       }
+      const direction = await readDirection(github, this.#repo, issue);
+      // Every run that reads the direction's comments refuses past the limit, before it records
+      // anything on a cut: the refusal is the factory's own words (`readDirection()`).
+      if (direction.refusal !== undefined) {
+        log("run-end", { runId, status: "refused", reason: direction.refusal.reason });
+        return { kind: "refuse" as const, refusal: direction.refusal };
+      }
+      const read = await readComments(direction);
+      // What the run did with each quote-reply it read: `applied` for the ones it recorded,
+      // `not read` for the ones it skipped. A comment that is no quote-reply records nothing, so
+      // the next full re-plan gives it its outcome.
+      const records = mergeComments(
+        board.comments,
+        commentRecords(
+          read.comments ?? [],
+          answerCommentOutcomes(resolved, quotes, board.questions),
+        ),
+      );
+      // The mark moves only over the comments the run gave an outcome: a plain comment stays
+      // above it, and the next full re-plan reads it as new.
+      const mark = records.reduce(
+        (high, record) => Math.max(high, record.id),
+        board.comments_read_through ?? 0,
+      );
       return {
         kind: "record" as const,
         tip,
@@ -3299,15 +3568,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           // they are, and the board can still be approved.
           replan: board.phase === "questions" || effect === "patch" ? false : true,
           answers_read_through: readThrough,
+          ...(records.length === 0 ? {} : { comments: records }),
+          ...(mark === 0 ? {} : { comments_read_through: mark }),
         },
         patch: effect === "patch",
         notes,
         // What the answers and the feedback resolved to, which a carry re-plan reads.
         resolved,
-        direction: await readDirection(github, this.#repo, issue),
+        direction,
+        read,
       };
     });
     if (loaded.kind === "skip") return { status: "skipped", reason: loaded.skip };
+    if (loaded.kind === "refuse") {
+      return this.#refuseComments(step, runId, trigger.issue, "The answer run", loaded.refusal);
+    }
 
     const notesComment =
       loaded.notes.length > 0
@@ -3506,6 +3781,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       run: "answer",
       previous: loaded.board,
       resolved: loaded.resolved,
+      read: loaded.read,
     });
   }
 
@@ -3678,6 +3954,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (setup.policyProblem) {
       // The board's checks depend on the policy, and the drain read it valid: it broke since.
       return this.#amendNote(step, runId, issue, pending, prefix, { kind: "on-hold" });
+    }
+    // An amend reads the direction's comments too, and refuses past the limit rather than plan on
+    // a cut: the comment is answered once, and the board and its comment mark stand.
+    if (setup.direction.refusal !== undefined) {
+      return this.#amendRefusal(step, runId, issue, pending, prefix, setup.direction.refusal);
     }
     const output = await step.prompt(`${prefix}-amend`, {
       prompt: amendPrompt({
@@ -3937,6 +4218,59 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         approvedSha: written.approvedSha,
         approval: written.approval,
       },
+    };
+  }
+
+  /**
+   * Answers a `/plan` comment whose amend may not read the direction's comments: they hold more
+   * than a run reads (`MAX_COMMENT_TOTAL_CHARS`), so the run refuses rather than plan on a cut
+   * (`readDirection()`'s refusal). The comment is answered once, with the factory's own words and
+   * one line per comment that does not fit, and carries `amendMarker()` so it is never planned
+   * again; the board stands, and so does its comment mark (`mergeAmend()` never moves it).
+   */
+  async #amendRefusal(
+    step: ThinkWorkflowStep,
+    runId: string,
+    issue: number,
+    pending: AmendPending,
+    name: string,
+    refusal: DirectionRefusal,
+  ): Promise<{ kind: "refused"; outcome: AmendOutcome; shown: null }> {
+    // The note names the `/plan` comment it answers in its body, as `renderAmendRefused()`'s does:
+    // the drain reads that marker to know the comment is handled (`notedAmends()`), and a retried
+    // step finds the note it wrote instead of posting a second one.
+    const body = [
+      amendMarker(issue, pending.comment),
+      renderRefused({
+        runId,
+        what: "The amend",
+        reason: refusal.reason,
+        details: refusal.details,
+      }),
+    ].join("\n");
+    const url = await step.do(`${name}-refusal`, GITHUB_RETRY, async () => {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const url = await upsertMarkedComment(
+        github,
+        this.#repo,
+        issue,
+        botLogin,
+        amendMarker(issue, pending.comment),
+        body,
+      );
+      log("amend-refused", {
+        runId,
+        issue,
+        comment: pending.comment,
+        reason: refusal.reason,
+        url,
+      });
+      return url;
+    });
+    return {
+      kind: "refused",
+      outcome: { kind: "refused", comment: pending.comment, reason: refusal.reason, url },
+      shown: null,
     };
   }
 
@@ -4437,15 +4771,25 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         questions: checked.board.questions.length,
         answers: checked.board.answers.map((answer) => answer.kind),
       });
+      const direction = await readDirection(github, this.#repo, issue);
+      // A run that reads the comments refuses past the limit, before it plans on a cut.
+      if (direction.refusal !== undefined) {
+        log("run-end", { runId, status: "refused", reason: direction.refusal.reason });
+        return { kind: "refuse" as const, refusal: direction.refusal };
+      }
       return {
         kind: "ok" as const,
         tip,
         // The questions revision itself, answers and all, is the previous board the planner reads.
         previousBoard: current.board,
-        direction: await readDirection(github, this.#repo, issue),
+        direction,
+        read: await readComments(direction),
       };
     });
     if (loaded.kind === "skip") return { status: "skipped", reason: loaded.skip };
+    if (loaded.kind === "refuse") {
+      return this.#refuseComments(step, runId, trigger.issue, "Planning", loaded.refusal);
+    }
 
     await step.do("plan-started", () => this.agent.planStarted(runId));
     await this.#planningLabel(step, runId, trigger.issue, "on");
@@ -4456,6 +4800,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // The tasks run never carries: it plans a questions revision in full.
       run: "tasks",
       previous: null,
+      read: loaded.read,
     });
   }
 
