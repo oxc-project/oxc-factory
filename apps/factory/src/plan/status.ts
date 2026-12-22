@@ -146,6 +146,13 @@ export interface TaskStatus {
    * a task that has none, and on a re-planned one (`carryStatus()`).
    */
   stale?: StaleMark;
+  /**
+   * The writer's comment that holds the task, with its author and what lifted it
+   * (`HoldStatus`): a quote-reply on the task's line or an exact `Hold:` comment holds it, and
+   * every task that depends on it, until a re-plan, a `/plan edit`, a `/fix`, the task's merge or
+   * the comment's deletion lifts it. Absent on a task no comment holds.
+   */
+  held?: HoldStatus;
 }
 
 /** `TaskStatus.fix_request`: a writer's granted `/fix` waiting for a free slot. */
@@ -174,6 +181,28 @@ export interface StaleMark {
    * null when the compare cannot tell which files changed ("changed too much to tell").
    */
   paths: string[] | null;
+}
+
+/**
+ * What lifted a task's hold (`TaskStatus.held`): a re-plan (`carryStatus()`), a `/plan edit`
+ * (`amendStatus()`), a writer's `/fix`, the task's merge, or the deletion of the comment that
+ * held it, which holds nothing any more. `carryStatus()` carries a record across a re-plan; the
+ * lift itself is recorded by the advance that finds it.
+ */
+export const HOLD_LIFTS = ["replan", "plan-edit", "fix", "merge", "deleted"] as const;
+export type HoldLift = (typeof HOLD_LIFTS)[number];
+
+/**
+ * `TaskStatus.held`: a writer's comment that holds a task, and every task that depends on it,
+ * until something lifts it.
+ */
+export interface HoldStatus {
+  /** The comment that holds it: a quote-reply on the task's line, or an exact `Hold:` comment. */
+  comment: number;
+  /** The login of the writer whose comment holds it. */
+  author: string;
+  /** null while it holds; what lifted it once it no longer does (`HOLD_LIFTS`). */
+  outcome: HoldLift | null;
 }
 
 /**
@@ -289,6 +318,14 @@ const statusSchema = z
             .object({
               pr: z.number().int().positive().nullable(),
               paths: z.array(z.string().min(1)).max(MAX_STALE_PATHS).nullable(),
+            })
+            .strict()
+            .optional(),
+          held: z
+            .object({
+              comment: z.number().int().positive(),
+              author: z.string().min(1),
+              outcome: z.enum(HOLD_LIFTS).nullable(),
             })
             .strict()
             .optional(),
@@ -592,7 +629,9 @@ function sameWork(a: BoardTask, b: BoardTask): boolean {
  * done conditions and builder; every other task starts over. The time spent, the budget and the
  * handled resume carry over, so a re-plan does not reset the cap; but when the budget is spent,
  * the new approval adds `budgetMs` (`BOARD_BUDGET_MS` in `schedule.ts`), as a resume after a
- * budget stop does, since the carried board starts `building` and would stop again at once.
+ * budget stop does, since the carried board starts `building` and would stop again at once. A
+ * task that is still on the board keeps its hold record (`TaskStatus.held`), whether it keeps its
+ * merge or starts over, so the re-plan's lift can be recorded on it.
  */
 export function carryStatus(
   previous: { board: Board; status: BuildStatus },
@@ -609,9 +648,12 @@ export function carryStatus(
     const index = previous.board.tasks.findIndex((old) => old.id === task.id);
     const old = previous.board.tasks[index];
     const oldStatus = previous.status.tasks[index];
+    // A hold record stays with the task it names, so the re-plan that lifts it can say so.
+    const held = oldStatus?.held === undefined ? {} : { held: structuredClone(oldStatus.held) };
     if (old && oldStatus?.state === "merged" && sameWork(old, task)) {
       return {
         ...freshTask(task),
+        ...held,
         state: "merged",
         pr: oldStatus.pr,
         head: oldStatus.head,
@@ -619,7 +661,7 @@ export function carryStatus(
         ...(oldStatus.covered_by === undefined ? {} : { covered_by: oldStatus.covered_by }),
       };
     }
-    return freshTask(task);
+    return { ...freshTask(task), ...held };
   });
   // The measures start over with the re-planned tasks: a carried merge keeps no rounds, and no
   // review of the replaced board's pull requests is counted for the new one.
