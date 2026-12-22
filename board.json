@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 384,
+  "direction": {
+    "title": "`agents.self_filing` only controls issues the factory opens in that repository",
+    "sha256": "0542c59b5af8deb63dc9431de86ee502524699468f823e29ee59acc3ad0ba78e",
+    "updated_at": "2026-12-22T09:17:34Z"
+  },
+  "base_sha": "3531c7120ec61ba06dccb408c8d083cb45f8c67c",
+  "plan_run": "plan-384-actions-51020236840",
+  "planned_at": "2026-12-22T09:25:07.272Z",
+  "summary": "Narrow `agents.self_filing` to what its name says: whether the factory may open issues in that repository. The five kinds that already file in the factory's own repository — build, plan, review, stuck, command — always file, whatever the switch says. The wait on a red default branch is always kept and released. The switch keeps only `main:red`, `env:broken` and `idle`. Reports name another repository's issues as `owner/repo#12` in code, so nothing links or pings there. Four tasks: the filing decision and text, the sweep, the plan runs' hold, and the docs.",
+  "questions": [],
+  "out_of_scope": [
+    "Showing on the board that a task waits for a red default branch: #256 adds the place that says what each task waits for. Until then, with the switch off, the wait shows only in the sweep's log.",
+    "New kinds of reports, such as failed triage runs (#381). They are the factory's own failures too, so they follow item 1, and #381's line that nothing is filed with the switch off in the factory's own repository goes."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Narrow the filing switch: the five factory kinds always file, with cross-repo references",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/filing/",
+        "apps/factory/src/workers-test/workflows/filing.test.ts",
+        "apps/factory/src/review/workflow.ts"
+      ],
+      "changes": [
+        "apps/factory/src/filing/decide.ts",
+        "apps/factory/src/filing/decide.test.ts",
+        "apps/factory/src/filing/step.ts",
+        "apps/factory/src/filing/text.ts",
+        "apps/factory/src/filing/text.test.ts",
+        "apps/factory/src/filing/report.ts",
+        "apps/factory/src/filing/agent.ts",
+        "apps/factory/src/workers-test/workflows/filing.test.ts",
+        "apps/factory/src/review/workflow.ts"
+      ],
+      "brief": "Today one switch gates every report: `filingEnabled()` in `src/filing/decide.ts` makes `filingDecision()` answer nothing, and `fileReport()` in `src/filing/step.ts` returns before it reads anything. #384 narrows it to the issues the factory opens in the repository itself.\n\nRead first: `FILING_REPO`, `filingRepo()` and `chainIssue()` in `src/filing/report.ts`; `filingDecision()` and `FilingAsk` (`repos`, `config`) in `src/filing/decide.ts`; `fileReport()` and `syncGroup()` in `src/filing/step.ts`; #384's items 1, 2 and 5.\n\nThe decision:\n\n- It gates only the three kinds `FILING_REPO` sends to the repository the run worked on: `main`, `env`, `idle`. With the switch off they still answer nothing.\n- The five kinds that file in the factory's own repository — `build`, `plan`, `review`, `stuck`, `command` — always decide, whatever the switch says. With the switch off they may write only in the factory's own repository (`ask.repos.factory`): a key whose recorded issue is in the other repository is read as if the key had none, and `chainIssue()` is honoured only when the report's own repository is the factory's own. So a failure on an issue the factory opened in the other repository, such as the weekly upgrade's, opens a new issue here even when an earlier failure commented there; in the factory's own repository the chain comment stays. Everything else — pending opens and leases, the once-a-day note, groups — is unchanged, and now also runs for these kinds with the switch off. An open re-maps the key through `filing.filed()`.\n- `fileReport()` drops its early return: it reads and asks for every report, and the decision gates the three kinds. It still reads the repository's config and passes it to the object.\n\nThe text (item 2): in `src/filing/text.ts`, a report about another repository (`report.repo` is not the factory's own) writes `owner/repo#12` in inline code where a bare `#N` stands today — in the title, the headline and a group's rows — so oxc-factory's own `#N` is not linked and the other repository's issue gets no mention. The website links stay. Thread the repositories from the decision's call sites (`reportTitle`, `reportBody`, `groupTitle`, `groupBody`) and from `syncGroup()` in `step.ts` into these functions and `groupRow()`.\n\nComments: update `decide.ts`, `step.ts` (also `FilingStepResult.decision`), `filing/agent.ts` (`decide()`), and the post-incomplete comment in `src/review/workflow.ts`: with the switch off, a review that posted nothing now files in the factory's own repository.\n\nTests:\n\n- `decide.test.ts`: with the switch off, `main`, `env` and `idle` still decide nothing; each of the five kinds decides as with the switch on, writing only in the factory's own repository; a key recorded to the other repository's issue, and a chain issue there, are skipped so the report opens here; in the factory's own repository the chain comment stays. With the switch on, every existing decision is unchanged.\n- `text.test.ts`: a report about another repository holds `owner/repo#12` in inline code in title, headline, body and group rows, and no bare `#N`; one about the factory's own repository keeps `#N`.\n- `workers-test/workflows/filing.test.ts`: flip the two off-tests (\"records nothing and decides nothing with agents.self_filing off\", \"files nothing at all when the repository has agents.self_filing off\"). Seed a second repository (the fakes support one) and add: with the switch off, each of the five kinds filed through `fileReport` — the one path every run and the sweep files through — opens an issue in the factory's own repository and writes nothing to the other one; and a plan failure on an issue the App filed in the other repository (the weekly upgrade's), with the key already recorded to that issue, opens a new issue in the factory's own.",
+      "done": [
+        "`vp run ready` passes.",
+        "`decide.test.ts` shows with the switch off: `main`, `env` and `idle` decide nothing; each of `build`, `plan`, `review`, `stuck` and `command` decides as with the switch on and writes only in the factory's own repository.",
+        "`decide.test.ts` shows with the switch off a key recorded to the other repository's issue and a chain issue there are skipped, so the report opens in the factory's own repository; in the factory's own repository the chain comment stays.",
+        "`text.test.ts` shows a report about another repository writes `owner/repo#12` in inline code in its title, headline and group rows and no bare `#N`; a report about the factory's own keeps `#N`.",
+        "`filing.test.ts` shows with the switch off each of the five kinds filed through `fileReport` opens in the factory's own repository and writes nothing to the other one, and a plan failure on an issue the App filed in the other repository opens here.",
+        "With the switch on, the existing unit and live filing tests pass unchanged."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The sweep keeps the red-main record, stuck and command filings, whatever the switch says",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/sweep/",
+        "apps/factory/src/workers-test/workflows/sweep*.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/sweep/workflow.ts",
+        "apps/factory/src/workers-test/workflows/sweep.test.ts",
+        "apps/factory/src/workers-test/workflows/sweep-stuck.test.ts",
+        "apps/factory/src/workers-test/workflows/sweep-idle.test.ts"
+      ],
+      "brief": "The sweep gates everything on the switch: `#readMain()` in `src/sweep/workflow.ts` records its head read and answers `held` and `released` only when `filingEnabled()` says yes, and `#sweep()` runs its stuck, command, `main:red`, `env:broken` and idle steps only then. #384's items 1, 3 and 5 make the record and the stuck and command findings independent of it.\n\nRead first: `#sweep()`, `#readMain()`, `#stuck()`, `#commands()`, `#fileMainRed()`, `#closeMainRed()` in `src/sweep/workflow.ts`; `sweepMainRead()` in `src/sweep/record.ts`; #384's items 3 to 5 and its Constraints.\n\n- `#readMain()` always records its read through the filing object and always answers `held` and `released` from `sweepMainRead()`, whatever the switch says. Drop the `if (filing)` guard; keep the `filing` flag for the steps that file in the repository itself.\n- `#sweep()` runs `#stuck()` and `#commands()` whatever the switch says; `#fileMainRed()`, `#fileEnvironment()` and `#idle()` only with it on. A release still runs `#closeMainRed()`, so a `main:red` issue the sweep filed while the switch was on still closes.\n- The sweep still lists only repositories with the plan agent on (`listServedRepositories(this.env, \"plan\")`): a repository that runs triage only, in shadow mode, is never swept. Change nothing there; add the test.\n- Update the file's header and step comments to the narrower switch.\n\nTests in `apps/factory/src/workers-test/workflows/`:\n\n- `sweep.test.ts`, with the switch off: a red head starts the hold and opens no issue; two green sweeps in a row release the hold and wake every board in the registry; `env:broken` files nothing.\n- `sweep.test.ts`: a repository with only triage on, in shadow mode, seeded on the App's installation, is not swept.\n- `sweep-stuck.test.ts`, with the switch off: a stuck run files its issue in the factory's own repository, and the issue closes once every run it lists has ended.\n- `sweep-idle.test.ts`, with the switch off: an unanswered command files in the factory's own repository and its record is dropped; an idle pull request files nothing.\n- With the switch on, the existing tests pass unchanged.",
+      "done": [
+        "`vp run ready` passes.",
+        "`sweep.test.ts` shows with the switch off a red head starts the hold and opens no issue, and two green sweeps in a row release it and wake the boards in the registry.",
+        "`sweep.test.ts` shows with the switch off `env:broken` files nothing, and `sweep-idle.test.ts` shows an idle pull request files nothing while an unanswered command files in the factory's own repository.",
+        "`sweep-stuck.test.ts` shows with the switch off a stuck run files in the factory's own repository, and its issue closes once every run it lists has ended.",
+        "`sweep.test.ts` shows a repository with only triage on, in shadow mode, is not swept.",
+        "A maintainer with Cloudflare access confirms after the deploy that the hourly sweep completes in production and reads the default branch's checks green in each repository with the plan agent on."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The plan runs keep the hold and record head reads, whatever the switch says",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/plan/advance.ts",
+        "apps/factory/src/plan/advance.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/schedule.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
+      ],
+      "brief": "The plan runs read the red-main hold and report their own head read only with the switch on (`holdFact()` in `src/plan/advance.ts`, the advance in `src/plan/workflow.ts`). #384 item 3 makes both always run.\n\nRead first: `holdFact()` and `advanceMainRead()` in `src/plan/advance.ts`; the advance around `filingEnabled(config)` in `src/plan/workflow.ts` (the `recordMain()` call, `holdFact(...)` and `mainRed`); `BoardFacts.hold` in `src/plan/schedule.ts`; #384 item 3.\n\n- `holdFact()` always reads the record: drop the `filingEnabled` gate, and its `config` parameter if nothing else needs it (its only caller is the advance). A failed read still throws, so the step retries.\n- The advance always reports its own read of the head to the filing object: drop the `if (filing)` guard around `recordMain(advanceMainRead(...))`.\n- The `main:red` filing stays gated: `mainRed: filing && redHead` keeps the switch.\n- Update the comments: `holdFact()` in `advance.ts`, `BoardFacts.hold` in `schedule.ts`, and the advance's filing comments in `workflow.ts` (`#file()`'s doc, the one above the `holdFact` call, the `mainRed` one).\n\nTests:\n\n- `advance.test.ts`: `holdFact()` answers what the record says with the switch off, and still throws on a failed read.\n- `plan.test.ts`, with the switch off: flip \"holds nothing for a repository with self filing off\" — the seeded red record now holds the board, so the task stays waiting and no build starts, the advance records its own head read, no `main:red` issue is filed, and two green sweep reads release the hold so the next advance builds.\n- `plan.test.ts`, with the switch off: flip \"files nothing for a repository with self filing off\" — the build failure the advance gave up on now files an issue in the factory's own repository through `advance-file`; a failed plan run on the planner's own steps files its report there too, through the machinery the failure-notice tests use.\n- With the switch on, the existing hold and filing tests pass unchanged.",
+      "done": [
+        "`vp run ready` passes.",
+        "`advance.test.ts` shows `holdFact()` answers what the red-main record says with the switch off, and still throws on a failed read.",
+        "`plan.test.ts` shows with the switch off a red default branch holds the board, no `main:red` issue is filed, the advance records its head read, and two green reads release the hold.",
+        "`plan.test.ts` shows with the switch off a build failure the advance gave up on and a failed plan run both file in the factory's own repository, replacing the tests that expected nothing.",
+        "With the switch on, the existing hold and filing tests in `plan.test.ts` pass unchanged."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Docs and AGENTS.md describe the narrower self-filing switch",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/self-filing.md",
+        "docs/agents/environments.md",
+        "README.md",
+        "docs/onboarding/oxc/README.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/self-filing.md",
+        "docs/agents/environments.md",
+        "README.md",
+        "docs/onboarding/oxc/README.md"
+      ],
+      "brief": "The docs still describe the old switch and its \"deploy the sweep first\" warning (#384's Done when). Build after t01 to t03 merged, so the clone holds their code.\n\nRead first: `docs/agents/self-filing.md` (the whole page: what the switch covers, the sweep's steps, the hold, \"Turning it on\"); `docs/agents/environments.md` (the `agents` row and the `agents.self_filing` paragraphs); `AGENTS.md` (the `src/filing/` and `src/sweep/` code map entries, the `self-filing` rules — the hold and sweep bullets — and the scheduler's hold bullet in the plan rules); `README.md` (the paragraph on the issues the factory files itself, and the served-repositories paragraph); `docs/onboarding/oxc/README.md` (the Agents bullet).\n\nWrite the narrower switch everywhere, in simple English:\n\n- `agents.self_filing` covers only `main:red`, `env:broken` and `idle`, the kinds that open in the repository itself. It stays off by default.\n- The factory's own failures — `build`, `plan`, `review`, `stuck`, `command` — always file in the factory's own repository, whatever the switch says; a report about another repository names its issues as `owner/repo#12` in code.\n- The wait on a red default branch is always kept, and two green sweeps in a row release it and wake the boards; with the switch off there is just no issue.\n- The warning to turn the switch on only once the sweep is deployed is gone: the sweep is deployed, and the hold no longer depends on the switch.\n- In `docs/onboarding/oxc/`, `environment.json` stays exactly as it is; only the README's Agents bullet changes, to say what the switch covers. This task changes no code: the code comments belong to t01 to t03.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/self-filing.md` says the switch covers only `main:red`, `env:broken` and `idle`, the five kinds always file in the factory's own repository, the hold is always kept, and the \"deploy the sweep first\" step is gone.",
+        "`docs/agents/environments.md`, `README.md` and `docs/onboarding/oxc/README.md` describe the narrower switch, and `docs/onboarding/oxc/environment.json` is byte for byte unchanged.",
+        "`AGENTS.md`'s `self-filing` rules, the scheduler's hold bullet and the `src/filing/` and `src/sweep/` code map entries match the new behavior."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
