@@ -302,7 +302,95 @@
     }
   ],
   "answers": [],
+  "replan": true,
+  "answers_read_through": 7950581698,
   "settled": [],
-  "replan": false,
-  "answers_read_through": 0
+  "feedback": [
+    {
+      "task": "t01",
+      "text": "1. Replace the cap bullet: `readSchemaIssues()` takes the most issues to name. Prompts and logs use 20; the planner's public failure notice keeps 3, as `report.test.ts` checks today. The rest are counted.\n2. Add: a wrong discriminator (`invalid_union`) carries its allowed values in `options`, not `values`. `maskedPath()` must also walk a discriminated union, or the captain's `actions[0].action` shows as `actions[0].?`. Never print `unrecognized_keys.keys`: those are the model's own words.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t02",
+      "text": "Add the step names and replay rules, since code outside steps runs again on every replay:\n\n- Log the warning inside a step `<turn>-invalid`, and read `turnFailure()` inside a step `<turn>-ended`, as the build's `#turn()` does. `<turn>` is the turn that just ended. A record that can't be read is not `no-output`.\n- An ask is named `<name>-ask-<n>`: `<name>` is the name the caller passed, never an ask's own, and `n` is the phase's count. If `plan` used one ask, `fix-plan`'s first is `fix-plan-ask-2`.\n- The counter is a plain object the caller creates once per phase; a replay rebuilds it.\n- A run already past its failure when this deploys may run one extra turn. That is accepted: add no code for it.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t03",
+      "text": "Add to the brief how to script the tests:\n\n- A turn with no report: answer with `text` and no tool call, for the turn's own prompt and also for `TOOL_CALL_NUDGE` (`tool-choice.ts`). Each such turn makes three model calls. Scripted only for the prompt, the test hangs.\n- No value from the report: put a unique marker in the bad report only, and look for it in the ask's `lastUserText` and in the warning, not in the whole request, which holds the conversation.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t04",
+      "text": "Add the same two notes on scripting tests as in t03.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t05",
+      "text": "1. Add the same two notes on scripting tests as in t03.\n2. Add: the before-ask hook reads `sandboxLost()` in a step of its own, `<name>-sandbox-ask-<n>`. The existing `<name>-sandbox` step still runs once, after the helper returns or throws, and still outranks the report and the error.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t06",
+      "text": "1. Add `apps/factory/src/plan/count.test.ts` to `files` and `changes`. It reads `plan/workflow.ts` as text and pins the prompt calls and the count and validate steps. Point it at the new calls, allowing line breaks. Keep its checks: each plan is counted after its turn and before its check, at `headSha`, and the check gets those counts and paths.\n2. Replace done item 2, and the same words in the tests paragraph. A wrong field three times makes the run error, so it never reaches the comment that counts tries: \"Another returns a wrong field three times: the run errors, and its notice says it failed at step `plan-ask-2` and names the field. A separate test has the plan and all three fix turns refused by `checkPlan()`: the run ends `plan-invalid`, and its comment says 4 times.\"\n3. Add: `renderPlanInvalid()` takes the number of checked turns. The carry and the amend pass 2 until t07. Existing tests that expect `twice` for the plan change to 4.\n4. Add the same two notes on scripting tests as in t03.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t07",
+      "text": "1. Replace done item 2, and the same words in the tests paragraph: \"Another returns a wrong field three times: each run errors with today's failure notice. Separate tests have the base turn and all three fix turns refused by the checks: the carry ends `plan-invalid` and the amend posts its invalid note, each saying 4 times.\"\n2. Replace item 3 of the brief: `PLANNER_STEPS` and `stepSchema()` gain the carry's new names only. Amend steps are not in `PLANNER_STEPS` today, so their failures file nothing. Keep that: new amend names start with `${prefix}-` and are not mapped.\n3. In done item 4 and the last test, replace \"is explained and filed as today\" with \"gets today's amend failure notice and files nothing\".\n4. Add: the existing test `names the planner's cause when a carry turn's output does not fit the carry schema` now fails at `carry-ask-2`. Script the ask prompts in it.\n5. Add the same two notes on scripting tests as in t03.",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    },
+    {
+      "task": "t08",
+      "text": "Add: the caps in `captainActionsSchema` give a `custom` issue with no expected value. Name its path and code, never its message.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-22T12:19:15Z",
+      "comment": 7950581698,
+      "revision": "942ca5642ecdaf02a0942b4335088b5b8c6c3947"
+    }
+  ],
+  "comments": [
+    {
+      "id": 7950581698,
+      "by": "Dunqing",
+      "sha256": "5425ccace47a3a01fe66f035d4c6c9593ea8d157675b09d3b5758abaafe3fd93",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08"
+        ],
+        "direction": false
+      }
+    }
+  ],
+  "comments_read_through": 7950581698
 }
