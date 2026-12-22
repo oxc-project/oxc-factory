@@ -73,6 +73,10 @@ export default defineConfig({
       // The platform's sandbox stands in for the container; the runner backend needs a rate
       // limiter the platform does not bind, so it stays off.
       FACTORY_SANDBOX_BACKENDS: "container",
+      // Whether `crons/` start the weekly upgrade and the hourly sweep. Off until this deployment
+      // replaces the Cloudflare one, so the two never sweep the same repositories; cutover turns
+      // it on in the same pull request that points the App's webhook here.
+      FACTORY_CRONS: "off",
     },
   },
 });
