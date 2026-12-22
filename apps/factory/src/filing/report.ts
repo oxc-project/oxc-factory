@@ -109,6 +109,15 @@ export function filingRepo(kind: ReportKind, repos: FilingRepos): string {
   return repos[FILING_REPO[kind]];
 }
 
+/**
+ * Whether a report of `kind` files in the repository the run worked on, and so needs that
+ * repository's `agents.self_filing`: `main`, `env` and `idle` do. Every other kind files in the
+ * factory's own repository, whatever the switch says.
+ */
+export function filesInTarget(kind: ReportKind): boolean {
+  return FILING_REPO[kind] === "target";
+}
+
 /** A build's failure on a task of a direction issue's board. */
 export interface BuildReport {
   kind: "build";

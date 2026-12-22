@@ -513,9 +513,10 @@ const configFields = {
       review: z.boolean().default(true),
       triage: z.boolean().default(true),
       /**
-       * File an issue for each problem the factory finds (a run that failed for good, a red
-       * main, a stuck run, an idle pull request or command) instead of only reporting it in the
-       * run. A person still starts each run the issue would.
+       * Let the factory open `main:red`, `env:broken` and `idle` issues in this repository. The
+       * factory's own failures (`build`, `plan`, `review`, `stuck` and `command`) always file in
+       * its own repository, and the wait on a red default branch is always on. A person still
+       * starts each run the issue would.
        */
       self_filing: z.boolean().default(false),
     })

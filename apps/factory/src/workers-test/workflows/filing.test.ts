@@ -20,7 +20,7 @@ import type { FailureWhy } from "../../build/progress.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { DEFAULT_CONFIG, type RepositoryConfig } from "../../environment.ts";
 import type { FilingAgent, FilingAskInput } from "../../filing/agent.ts";
-import { emptyLedger, ledgerDay } from "../../filing/budget.ts";
+import { ledgerDay } from "../../filing/budget.ts";
 import {
   PENDING_NOTE_LEASE_MS,
   PENDING_OPEN_LEASE_MS,
@@ -29,9 +29,12 @@ import {
 import { SELF_FILED_LABEL } from "../../filing/labels.ts";
 import {
   buildFailureReport,
+  incompleteReviewReport,
   mainRedReport,
+  planFailureReport,
   reportKey,
   stuckRunReport,
+  unansweredCommandReport,
   type Report,
 } from "../../filing/report.ts";
 import { fileReport, type FilingStepInput, type FilingStepResult } from "../../filing/step.ts";
@@ -42,6 +45,8 @@ import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
+/** A repository a run worked on: the switch decides what the factory writes there. */
+const TARGET = "oxc-project/oxc";
 const BOT = "oxc-factory[bot]";
 const REV = "a".repeat(40);
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
@@ -107,6 +112,15 @@ function ask(report: Report, overrides: Partial<FilingAskInput> = {}): FilingAsk
 function created(): readonly { method: string; url: string }[] {
   return fakeGitHub().requests.filter(
     (request) => request.method === "POST" && request.url.endsWith(`/${REPO}/issues`),
+  );
+}
+
+/** Every write the factory made to `repo`: what it creates, edits or deletes there. */
+function writesTo(repo: string): readonly { method: string; url: string }[] {
+  return fakeGitHub().requests.filter(
+    (request) =>
+      ["POST", "PATCH", "PUT", "DELETE"].includes(request.method) &&
+      request.url.includes(`/repos/${repo}/`),
   );
 }
 
@@ -349,10 +363,15 @@ describe("the filing object", () => {
     expect(taken.note?.caller).toEqual(other);
   });
 
-  it("records nothing and decides nothing with agents.self_filing off", async () => {
+  it("decides a factory kind with agents.self_filing off, and nothing for the three it gates", async () => {
+    // A build's own failure is the factory's, so the switch does not cover it.
     const answer = await filing().decide(ask(failure(225), { config: DEFAULT_CONFIG }));
-    expect(answer.decision).toBeNull();
-    expect(await filing().ledger()).toEqual(emptyLedger());
+    expect(answer.decision?.action).toBe("open");
+    expect(answer.pending?.caller).toEqual(CALLER);
+    expect(await filing().ledger()).toEqual({ day: ledgerDay(NOW), noted: {} });
+    // A red main opens in the repository itself, so the switch still covers it.
+    const main = await filing().decide(ask(mainRedReport(REPO), { config: DEFAULT_CONFIG }));
+    expect(main.decision).toBeNull();
   });
 });
 
@@ -681,11 +700,130 @@ describe("the filing step", () => {
     expect((await filing().keyed(reportKey(failure(226))))?.issue).toBe(opened.issue);
   });
 
-  it("files nothing at all when the repository has agents.self_filing off", async () => {
+  it("files a build failure in the factory's own repository with agents.self_filing off", async () => {
     const result = await file({ report: failure(225), config: DEFAULT_CONFIG });
-    expect(result.decision).toBeNull();
-    expect(result.issue).toBeNull();
-    expect(created()).toHaveLength(0);
-    expect(await filing().ledger()).toEqual(emptyLedger());
+    expect(result.decision?.action).toBe("open");
+    expect(result.issue).not.toBeNull();
+    expect(created()).toHaveLength(1);
+    expect(
+      fakeGitHub()
+        .issue(result.issue ?? 0)
+        ?.labels.map((label) => label.name),
+    ).toEqual([SELF_FILED_LABEL]);
+  });
+});
+
+describe("the filing step with self filing off", () => {
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    // The factory's own repository, which the App is installed on, and one a run worked on.
+    fakeGitHub().seedRepository({ owner: "oxc-project", repo: "oxc-factory" });
+    fakeGitHub().seedInstalledRepository(TARGET);
+    for (const repo of [REPO, TARGET]) {
+      await runInDurableObject(filingAgent(env, repo), async (_agent, state) => {
+        await state.storage.deleteAll();
+      });
+    }
+  });
+
+  /** A build failure on `issue` of the repository the run worked on. */
+  function buildOnTarget(issue: number): Report {
+    const report = buildFailureReport({
+      repo: TARGET,
+      issue,
+      task: "t01",
+      rev: REV,
+      run: `build-${issue}-aaaaaaaa`,
+      why: VERIFY_ERROR,
+      base: null,
+    });
+    if (report === null) throw new Error("expected a report");
+    return report;
+  }
+
+  it("files each of the factory's own five kinds in the factory's own repository", async () => {
+    const reports: Report[] = [
+      buildOnTarget(225),
+      planFailureReport({
+        repo: TARGET,
+        issue: 225,
+        rev: REV,
+        run: "plan-225-aaaaaaaa",
+        cause: { step: "questions", timedOut: false },
+      })!,
+      incompleteReviewReport({
+        repo: TARGET,
+        pr: 123,
+        rev: REV,
+        run: "review-123-aaaaaaaa",
+        why: "sandbox",
+      }),
+      stuckRunReport({
+        repo: TARGET,
+        issue: 225,
+        task: "t01",
+        run: "build-225-bbbbbbbb",
+        agent: "build",
+      }),
+      unansweredCommandReport({
+        repo: TARGET,
+        issue: 225,
+        comment: 9,
+        run: "review-225-aaaaaaaa",
+      }),
+    ];
+
+    const issues: (number | null)[] = [];
+    for (const report of reports) {
+      const result = await file({ report, config: DEFAULT_CONFIG });
+      expect(result.decision?.action).toBe("open");
+      issues.push(result.issue);
+    }
+
+    // One issue each, created in the factory's own repository, and no write to the other.
+    expect(issues.every((issue) => issue !== null)).toBe(true);
+    expect(created()).toHaveLength(reports.length);
+    expect(writesTo(TARGET)).toEqual([]);
+    // The issue is about the other repository, so its text names that issue in code.
+    const body = fakeGitHub().issue(issues[0] ?? 0)?.body ?? "";
+    expect(body).toContain("`oxc-project/oxc#225`");
+    expect(body).not.toMatch(/(?<![\w/])#225/);
+  });
+
+  it("files here for a plan failure on the issue the factory opened in the other repository", async () => {
+    const report = planFailureReport({
+      repo: TARGET,
+      issue: 225,
+      rev: REV,
+      run: "plan-225-aaaaaaaa",
+      cause: { step: "questions", timedOut: false },
+    })!;
+    const key = reportKey(report);
+    // The week's issue in the other repository: the App's own and labelled, with an earlier
+    // failure's comment on it, which the filing object recorded for the key.
+    fakeGitHub().seedIssue({
+      number: 225,
+      title: "The week's dependency upgrade",
+      body: "Upgrade the dependencies.",
+      labels: [SELF_FILED_LABEL],
+      user: BOT,
+    });
+    await filingAgent(env, TARGET).filed({ key, repo: TARGET, issue: 225 });
+
+    const result = await file({ report, config: DEFAULT_CONFIG });
+
+    expect(result.decision?.action).toBe("open");
+    expect(created()).toHaveLength(1);
+    expect(fakeGitHub().issue(result.issue ?? 0)?.title).toBe(
+      "Factory: `oxc-project/oxc#225` plan run failed (planner)",
+    );
+    // The key maps to the new issue now, in the factory's own repository.
+    expect(await filingAgent(env, TARGET).keyed(key)).toMatchObject({
+      repo: REPO,
+      issue: result.issue,
+    });
+    expect(writesTo(TARGET)).toEqual([]);
   });
 });

@@ -132,8 +132,9 @@ export class FilingAgent extends DurableObject<Env> {
 
   /**
    * Decides `ask`, and records what the decision takes: the ledger, and the key's pending open.
-   * A repository with `agents.self_filing` off writes nothing and answers no decision. The same
-   * caller asking again gets the same open.
+   * A repository with `agents.self_filing` off answers no decision for a `main`, `env` or `idle`
+   * report, and a decision for every other kind, which files in the factory's own repository. The
+   * same caller asking again gets the same open.
    */
   async decide(ask: FilingAskInput): Promise<FilingAnswer> {
     const key = reportKey(ask.report);
