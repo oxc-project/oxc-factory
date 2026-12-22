@@ -35,10 +35,9 @@ So when a request needs a write, the reply says in one line what a maintainer wo
 
 ## Using it on a repository
 
-1. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.captain` on. Without the file, or with an invalid one, every agent is off there.
+1. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.captain` on. Without the file, or with an invalid one, every agent is off there. The App delivers the repository's comment events to the factory, so the repository adds no workflow for them (step 4 of [Deploy](../../README.md#deploy)).
 2. Commit a skill at `.agents/skills/captain/answer/SKILL.md`. [This repository's skill](../../.agents/skills/captain/answer/SKILL.md) is an example. Without one, the factory's default stands in.
-3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), so the repository's comment events reach the factory (step 4 of [Deploy](../../README.md#deploy)).
-4. The captain also reads the other public repositories that `.agents/captain.json` in the factory's own repository (`FACTORY_REPO`) lists. Commit the file there:
+3. The captain also reads the other public repositories that `.agents/captain.json` in the factory's own repository (`FACTORY_REPO`) lists. Commit the file there:
 
    ```json
    { "repositories": ["owner/one", "owner/two"] }

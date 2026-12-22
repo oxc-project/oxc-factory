@@ -574,7 +574,8 @@ describe("POST /webhook in the Workers runtime", () => {
       {
         why: "a bot's label",
         payload: { ...planLabeled(), sender: { login: "oxc-factory[bot]", type: "Bot" } },
-        reason: "sender oxc-factory[bot] is a bot",
+        // Turned away before any route, as the relay the App's webhook replaced did.
+        reason: "sent by a bot",
       },
       {
         why: "an action no route lists",

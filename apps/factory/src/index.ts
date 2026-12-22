@@ -54,6 +54,7 @@ import {
 import {
   isForkPullRequest,
   isValidDeliveryId,
+  sentByBot,
   verifySignature,
   type WebhookPayload,
 } from "./webhook.ts";
@@ -374,9 +375,15 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     });
     return Response.json({ disposition: "ignored", reason: NOT_SERVED.private }, { status: 202 });
   }
-  // The App delivers a fork's pull request events too; the factory acts on none by itself.
-  if (isForkPullRequest(event, payload)) {
-    const reason = "a fork's pull request";
+  // The App delivers every event; the factory acts on none a bot sent (the App's own included)
+  // nor, by itself, on a fork's pull request, as the relay it replaced never forwarded them.
+  const skipped = sentByBot(payload)
+    ? "sent by a bot"
+    : isForkPullRequest(event, payload)
+      ? "a fork's pull request"
+      : null;
+  if (skipped !== null) {
+    const reason = skipped;
     log("webhook-ignored", { githubEvent: event, action: payload.action, deliveryId, reason });
     return Response.json({ disposition: "ignored", reason }, { status: 202 });
   }

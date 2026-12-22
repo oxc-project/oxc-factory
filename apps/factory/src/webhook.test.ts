@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   isForkPullRequest,
+  sentByBot,
   hasLabel,
   isBot,
   isValidDeliveryId,
@@ -79,6 +80,14 @@ describe("isForkPullRequest", () => {
 
   it("is not a comment, even on a fork's pull request", () => {
     expect(isForkPullRequest("issue_comment", pr("someone/oxc"))).toBe(false);
+  });
+});
+
+describe("sentByBot", () => {
+  it("is a delivery whose sender is a bot account, by type as the relay checked", () => {
+    expect(sentByBot({ sender: { login: "oxc-factory[bot]", type: "Bot" } })).toBe(true);
+    expect(sentByBot({ sender: { login: "alice", type: "User" } })).toBe(false);
+    expect(sentByBot({})).toBe(false);
   });
 });
 

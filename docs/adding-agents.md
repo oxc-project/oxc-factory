@@ -145,12 +145,15 @@ Paths below are under `apps/factory/` unless they start with `apps/website/`, `d
 1. `src/index.ts`: export the agent class and the Workflow class. If events start it, add its `route()` to the dispatch in `POST /webhook` and enqueue on its agent. For a scheduled agent, use `scheduled()` or `POST /run`.
 2. `src/agents.ts`: add an accessor that gets the Durable Object by name, for example one per repository (`repo`) or per issue (`` `${repo}#${issue}` ``), and add its switch to `AgentName` and `.agents/environment.json`'s `agents` (`src/environment.ts`). No binding lists the repositories an agent works on: the factory serves every repository of `FACTORY_REPO`'s owner with the App installed and a valid config (`src/served.ts`), so the route checks the repository's switch (`agentEnabled()`), and a cron's loop lists the served repositories with its switch on (`listServedRepositories()`).
 
-### 3. Cloudflare config: `cloudflare.config.ts`
+### 3. Deployment config: `apps/agents` and `cloudflare.config.ts`
 
-1. A `defineContainer({ name: "factory-<agent>-sandbox", ... })`, if it has a sandbox.
-2. Under `exports`: the agent with `exports.durableObject({ storage: "sqlite", container })`, and the Workflow with `exports.workflow({ name: "<agent>", concurrency: { limit: N }, defaultRetention: RETENTION })`. The concurrency limit is how many sandboxes run at once.
-3. Under `env`: the Durable Object binding, named after the class in upper snake case (`FooAgent` → `FOO_AGENT`), since the Agents SDK finds a Workflow's agent by that name; and the Workflow binding (`FOO_WORKFLOW`). It needs no repository binding.
-4. Each new binding or secret gets a comment in this file and a line in [README.md](../README.md)'s Configuration section, and any workflow that passes it (`.github/workflows/deploy.yml`) changes in the same change. Follow the naming rule in AGENTS.md (Repository).
+The deployment is the Void app `apps/agents`. `apps/factory/cloudflare.config.ts` declares the same names for the Worker's types and the Workers-runtime tests, so change both.
+
+1. `apps/agents/durable-objects/<agent>-agent.ts`: register the agent class, imported from `../src/factory.ts`, as the other files there do: `defineDurableObject({ name: "foo-agent", class: FooAgent })` in `foo-agent.ts`. Void binds it as `FOO_AGENT`, the `name` in upper snake case. Keep `name` the class name in kebab case: the Agents SDK finds a Workflow's agent by that binding.
+2. `apps/agents/workflows/<agent>.ts`: register the Workflow class with `defineWorkflowEntrypoint()`, wrapped in `indexed("<agent>", …)` so its runs reach the run history. Void binds it as `WORKFLOW_<AGENT>`.
+3. `apps/agents/void.config.ts`: add `workflow("<agent>", "<Agent>Workflow", N)` to `workflows`. The concurrency limit is how many sandboxes run at once. A sandbox needs nothing more: every agent shares the platform's sandbox and its one instance type.
+4. `apps/factory/cloudflare.config.ts`: the same, for a Cloudflare deployment and the types: a `defineContainer({ name: "factory-<agent>-sandbox", ... })` if it has a sandbox; under `exports`, the agent with `exports.durableObject({ storage: "sqlite", container })` and the Workflow with `exports.workflow({ name: "<agent>", concurrency: { limit: N }, defaultRetention: RETENTION })`; under `env`, the Durable Object binding (`FOO_AGENT`) and the Workflow binding (`WORKFLOW_FOO`). It needs no repository binding.
+5. Each new binding or secret gets a comment in `cloudflare.config.ts`, its entry in `apps/agents/void.config.ts` (a var) or `apps/agents/env.ts` (a secret, then `void secret put` on the project), and a line in [README.md](../README.md)'s Configuration section, in the same change. Follow the naming rule in AGENTS.md (Repository).
 
 ### 4. Names other code keeps in lists
 
@@ -160,10 +163,9 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 2. `scripts/logs.ts`: add the Workflow name to `WORKFLOWS`, and its run id prefixes to `RUN_ID_PREFIXES`, so `logs.ts` finds its runs.
 3. `apps/website/src/agents.ts`: add an entry to `AGENTS` (`id`, `name`, `description`, `workflow`, and `schedule` for a cron agent). The pages under `/agents/$agent` need nothing else.
 
-### 5. The relay, if events start it
+### 5. Events, if they start it
 
-1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in AGENTS.md first: no checkout, no event text in commands, no `uses:` line.
-2. `src/relay.test.ts`: import the new `webhook.ts`, add it to `ROUTE_MODULES`, and add its route to `routes()`. It collects exported `*_LABEL`, `*_LABELS` and `*_COMMAND` values by itself, but only from modules it imports.
+The GitHub App delivers its events to `POST /webhook` directly, so a route needs no workflow or relay file. The App subscribes to **Issues**, **Issue comment**, **Pull request** and **Pull request review comment**. An agent that acts on another kind of event needs that subscription added on the App, and a line in the README's Deploy step that lists them. A fork's pull request events never reach a route (`isForkPullRequest()`; Events rules in AGENTS.md).
 
 ### 6. The Workers-runtime test config
 

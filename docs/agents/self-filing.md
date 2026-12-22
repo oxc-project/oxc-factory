@@ -42,7 +42,7 @@ The weekly dependency upgrade's issue is the factory's own too, and carries `fac
 
 ## The sweep
 
-The Worker's second cron, `0 * * * *`, starts one sweep every hour, all day, in UTC. A Worker cron has no working hours, so the sweep does not keep to them either.
+The factory's second cron, `0 * * * *` (`crons/sweep.ts` in `apps/agents`), starts one sweep every hour, all day, in UTC, while the deployment's `FACTORY_CRONS` is `on`. A cron has no working hours, so the sweep does not keep to them either.
 
 - One run per tick, and one at a time. The run id names the tick (`sweep-<YYYYMMDDTHHMM>`; `sweepRunId()` in `src/sweep/cron.ts`), so a re-delivered tick joins the run it started, and two sweeps never count one green read twice.
 - It reads the repositories the factory serves with the plan agent on, listed from the App's installation on the factory's owner (`listServedRepositories()`). It reads each one's own `.agents/environment.json`, so a repository with `agents.self_filing` off gets nothing filed and keeps no hold.
@@ -73,7 +73,7 @@ The limits below are the factory's own. A repository cannot change them.
 
 ## Turning it on
 
-1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `WORKFLOW_SWEEP`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
+1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `WORKFLOW_SWEEP`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task), with `FACTORY_CRONS` set to `on`. Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
 2. **Ask for it in the repository.** Set `agents.self_filing: true` in `.agents/environment.json`, and `self_filing_max_per_day` if the default 5 is too many. Both are in [Repository environments](environments.md).
 3. **Bound it in the deployment.** `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and a repository's key only lowers it.
-4. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx cf workflows instances get <id> --workflow-name sweep` show.
+4. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx apps/factory/scripts/logs.ts <id> --workflow sweep` show.
