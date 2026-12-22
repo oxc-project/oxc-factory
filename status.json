@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 4,
-      "suggestion": 6,
+      "reviews": 5,
+      "suggestion": 8,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -80,7 +80,8 @@
       "id": "t04",
       "pr": 390,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "7bfe9ef27b3bf34399b54d540538b7e5bc8a9930",
+      "state": "ready"
     },
     {
       "attempt": 1,
@@ -147,8 +148,6 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts",
           "apps/factory/src/review/planned.test.ts",
           "apps/factory/src/review/planned.ts",
           "apps/factory/src/workers-test/workflows/fix-command.test.ts"
@@ -169,13 +168,6 @@
       "id": "t09",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/report.test.ts",
-          "apps/factory/src/plan/report.ts"
-        ],
-        "pr": 352
-      },
       "state": "waiting"
     },
     {
