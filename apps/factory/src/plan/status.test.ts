@@ -3,6 +3,7 @@ import type { Board, BoardTask } from "./board.ts";
 import { worstTask } from "./fit.ts";
 import { BOARD_BUDGET_MS, MAX_CONFLICT_ROUNDS, MAX_FIX_ROUNDS, STATUS_CAPS } from "./schedule.ts";
 import {
+  HOLD_LIFTS,
   STATUS_FILE,
   amendStatus,
   carryStatus,
@@ -465,6 +466,80 @@ describe("a stale mark", () => {
     const carried = carryStatus(previous, b, SHA2, BOARD_BUDGET_MS);
     expect(carried.tasks[0]!.stale).toBeUndefined();
     expect(parseStatus(JSON.stringify(carried), b, SHA2, STATUS_CAPS)).toMatchObject({ ok: true });
+  });
+});
+
+describe("a hold record", () => {
+  it("accepts one while it holds, one that has lifted, and a status written without one", () => {
+    const b = board([task("t01"), task("t02")]);
+    const status = statusOf(b, [
+      { held: { comment: 1234, author: "writer", outcome: null } },
+      { held: { comment: 1234, author: "writer", outcome: "merge" } },
+    ]);
+    expect(check(b, status)).toMatchObject({ ok: true });
+    // Every lift the factory records parses.
+    for (const outcome of HOLD_LIFTS) {
+      status.tasks[0]!.held = { comment: 1234, author: "writer", outcome };
+      expect(check(b, status)).toMatchObject({ ok: true });
+    }
+    // A status an earlier factory wrote has no record at all, and still parses.
+    const older = structuredClone(status);
+    delete older.tasks[0]!.held;
+    delete older.tasks[1]!.held;
+    expect(check(b, older)).toMatchObject({ ok: true });
+  });
+
+  it("refuses a record with no comment, no author, an unknown lift or a field of its own", () => {
+    const b = board([task("t01")]);
+    const bent = (held: unknown) => {
+      const status = statusOf(b);
+      status.tasks[0]!.held = held as BuildStatus["tasks"][number]["held"];
+      return check(b, status);
+    };
+    expect(bent({ comment: 1234, author: "writer", outcome: null })).toMatchObject({ ok: true });
+    expect(bent({ comment: 0, author: "writer", outcome: null })).toMatchObject({ ok: false });
+    expect(bent({ comment: 1234, author: "", outcome: null })).toMatchObject({ ok: false });
+    expect(bent({ comment: 1234, author: "writer", outcome: "approved" })).toMatchObject({
+      ok: false,
+    });
+    expect(bent({ comment: 1234, author: "writer", outcome: null, note: "x" })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it("carries a record across a re-plan, and starts a task the re-plan adds without one", () => {
+    const b = board([task("t01"), task("t02")]);
+    const previous = {
+      board: b,
+      status: statusOf(b, [
+        {
+          state: "merged",
+          attempt: 1,
+          pr: 7,
+          head: HEAD,
+          held: { comment: 1234, author: "writer", outcome: "merge" },
+        },
+        { held: { comment: 5678, author: "writer", outcome: null } },
+      ]),
+    };
+    const carried = carryStatus(previous, b, SHA2, BOARD_BUDGET_MS);
+    // The task keeps its record, whether it keeps its merge or starts over.
+    expect(carried.tasks[0]!.held).toEqual({ comment: 1234, author: "writer", outcome: "merge" });
+    expect(carried.tasks[1]!.held).toEqual({ comment: 5678, author: "writer", outcome: null });
+    // The carried record is its own copy, not the previous status's.
+    carried.tasks[1]!.held!.author = "someone-else";
+    expect(previous.status.tasks[1]!.held).toEqual({
+      comment: 5678,
+      author: "writer",
+      outcome: null,
+    });
+    // A task the re-plan adds has no record.
+    const nextBoard = board([task("t01"), task("t02"), task("t03")]);
+    const added = carryStatus(previous, nextBoard, SHA2, BOARD_BUDGET_MS);
+    expect(added.tasks[2]!.held).toBeUndefined();
+    expect(parseStatus(JSON.stringify(added), nextBoard, SHA2, STATUS_CAPS)).toMatchObject({
+      ok: true,
+    });
   });
 });
 
