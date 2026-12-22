@@ -692,6 +692,345 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
+  it("waits for a writer's issue, even where the repository opts in", async () => {
+    // The fast path never builds a bug its own writer filed: that writer already owns the fix, so
+    // the board waits for their `plan: approved` as any other does (rule 1). The log names the
+    // rule that kept the fast path from approving it.
+    await configure({ triage: { fast_path: true } });
+    fakeGitHub().seedPermission("alice", "write");
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "alice",
+    });
+    const logs = captureLogs();
+    const trigger = opened("delivery-writer");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).toContain("plan: ready");
+      expect(labels).not.toContain("plan: approved");
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        fastPath: true,
+        approved: false,
+        rule: "author-can-push",
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("waits when a file the investigation names lies outside fast_path_paths", async () => {
+    // The repository narrows its fast path to the crates; the investigation names a file under
+    // apps/, so the board waits (rule 2). Every named file counts, not the hand-off's capped list.
+    await configure({ triage: { fast_path: true, fast_path_paths: ["crates/**"] } });
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    const logs = captureLogs();
+    const trigger = opened("delivery-paths");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      const labels =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.labels.map((label) => label.name) ?? [];
+      expect(labels).not.toContain("plan: approved");
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: false,
+        rule: "outside-paths",
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("hands nothing over while an open pull request closes the issue, whatever the fast path says", async () => {
+    // A former App's pull request counts like anyone else's: its body closes the issue, so the
+    // work is under way and triage hands nothing to the plan agent (rule 3). The comment names it.
+    await configure({ triage: { fast_path: true } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    github.seedPullRequest({
+      number: 90,
+      title: "Fix the logs script",
+      body: "Closes #78",
+      head: "someone/fix-logs",
+      headSha: github.branchTip("main")!,
+      user: "oxc-captain[bot]",
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger = opened("delivery-pull");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ handOff: "not-handed-off" });
+      const bodies =
+        fakeGitHub()
+          .issue(ISSUE)
+          ?.comments.map((comment) => comment.body)
+          .join("\n") ?? "";
+      expect(bodies).toContain(
+        "I did not hand it to the plan agent: pull request `#90` already closes it.",
+      );
+      expect(await plans.get()).toHaveLength(0);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("hands nothing over while an open pull request closes the issue, without the fast path too", async () => {
+    // Where the repository does not opt in, this rule is the only visible change: a person's open
+    // pull request still stops the hand-off, and the board is never written.
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    github.seedPullRequest({
+      number: 91,
+      title: "Fix the logs script",
+      body: "Fixes oxc-project/oxc-factory#78",
+      head: "reporter/fix-logs",
+      headSha: github.branchTip("main")!,
+      user: "reporter",
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const trigger = opened("delivery-pull-off");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ handOff: "not-handed-off" });
+      expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBeNull();
+      expect(await plans.get()).toHaveLength(0);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("hands the bug over when an open pull request only mentions the issue", async () => {
+    // A body that names the issue without a closing keyword is no reason to wait.
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    github.seedPullRequest({
+      number: 92,
+      title: "Refactor the logs script",
+      body: "See #78 for the crash this prepares for.",
+      head: "reporter/logs-refactor",
+      headSha: github.branchTip("main")!,
+      user: "reporter",
+    });
+    const trigger = opened("delivery-pull-mention");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("leaves the board unapproved when the author's push access cannot be read", async () => {
+    // The read has its own step and retries; once they are spent, the rules were not checked, so
+    // the board waits rather than approving itself, and the log names the read (rule 4).
+    await configure({ triage: { fast_path: true } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "alice",
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      github.failNext("GET", `/repos/${REPO}/collaborators/alice/permission`);
+    }
+    const logs = captureLogs();
+    const trigger = opened("delivery-unreadable");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: false,
+        rule: "author-unreadable",
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("leaves the board unapproved when the open pull requests cannot be read", async () => {
+    // The other read rule 4 names: an open pull request that closes the issue would stop the
+    // hand-off, and once its retries are spent the rule was not checked, so the board waits and
+    // the log names that read.
+    await configure({ triage: { fast_path: true } });
+    const github = fakeGitHub();
+    github.seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      github.failNext("GET", `/repos/${REPO}/pulls`);
+    }
+    const logs = captureLogs();
+    const trigger = opened("delivery-pulls-unreadable");
+    const runId = triageRunId(trigger);
+    const planRun = await trackRun(
+      "PLAN_WORKFLOW",
+      planRunId({ issue: ISSUE, kind: "bug", deliveryId: runId }),
+    );
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: runId,
+      params: trigger,
+    });
+    try {
+      expect(await run.step("hand-off")).toEqual({ status: "handed-off", approved: false });
+      await run.waitForStatus("complete");
+      await planRun.waitForStatus("complete");
+      expect(await planRun.output()).toMatchObject({ status: "bug-ready" });
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        approved: false,
+        rule: "pulls-unreadable",
+      });
+    } finally {
+      await run.dispose();
+      await planRun.dispose();
+    }
+  }, 120_000);
+
+  it("logs the rule that stopped a bug's hand-off", async () => {
+    // The comment says why the bug was not handed over; the log names the rule that decided it.
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "reporter",
+    });
+    fakeModel().answers([
+      {
+        when: "Investigate it as the skill says",
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: {
+              ...INVESTIGATION,
+              reproduction: { status: "not-reproduced", steps: "", evidence: "" },
+            },
+          },
+        ],
+      },
+    ]);
+    const logs = captureLogs();
+    const trigger = opened("delivery-not-reproduced");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ handOff: "not-handed-off" });
+      expect(logs.find((entry) => entry.event === "bug-not-handed-off")).toMatchObject({
+        reason: "the bug was not reproduced",
+        rule: "reproduction",
+      });
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
   it("applies the repository's priority and area labels, and leaves an assigned bug's fix to its assignee", async () => {
     // oxc's families: one priority (`- P`), areas (`A-`), checked against the labels it has.
     await configure({ labels: { priority_prefix: "- P", area_prefix: "A-" } });
@@ -987,6 +1326,72 @@ describe("the triage Workflow", () => {
       ).toEqual([]);
       // The run did the work: one model turn, the investigation.
       expect(fakeModel().requests).toHaveLength(1);
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+
+  it("records what the rules would decide in shadow mode, with the plan and build agents off", async () => {
+    // A repository comparing the factory with its own bot turns the plan and build agents off, so
+    // no board can be built there. A shadow run still says what the rules would decide, and the
+    // rule behind it, apart from the agents it turns off: the oxc pack's own switches.
+    await configure({
+      triage: { shadow: true, fast_path: true },
+      agents: { plan: false, build: false },
+    });
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 86;
+    github.seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "alice",
+    });
+    const plans = await trackAll("PLAN_WORKFLOW");
+    const logs = captureLogs();
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-15" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({
+        status: "triaged",
+        state: "confirmed",
+        handOff: null,
+        comment: "",
+      });
+      // The decision and the rule behind it, in the run's log only.
+      expect(logs.find((entry) => entry.event === "bug-approval")).toMatchObject({
+        fastPath: true,
+        approved: false,
+        rule: "author-can-push",
+      });
+      const report = logs.find((entry) => entry.event === "shadow-report");
+      expect(report).toBeDefined();
+      const body = String(report!.body);
+      expect(body).toContain("would wait for a writer's `plan: approved`");
+      expect(body).toContain("the issue's author can push to the repository");
+      expect(body).toContain("turns the plan and build agents off");
+
+      // Nothing reached GitHub, and no plan run started.
+      const issue = github.issue(issueNumber)!;
+      expect(issue.labels).toEqual([]);
+      expect(issue.comments).toEqual([]);
+      expect(await plans.get()).toHaveLength(0);
+      expect(
+        github.requests.filter(
+          (request) =>
+            request.method !== "GET" &&
+            !request.url.endsWith("/access_tokens") &&
+            !request.url.endsWith("/installation/token"),
+        ),
+      ).toEqual([]);
     } finally {
       await run.dispose();
       await plans.dispose();

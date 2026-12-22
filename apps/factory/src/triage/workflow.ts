@@ -16,6 +16,7 @@ import {
 } from "../github.ts";
 import { describeError, log } from "../log.ts";
 import { inlineCode } from "../markdown.ts";
+import { openClosingPull, type ClosingPull } from "../pulls.ts";
 import { labelNames } from "../webhook.ts";
 import type { BugTrigger } from "../plan/webhook.ts";
 import {
@@ -41,17 +42,21 @@ import { SKILL_PATH, investigatePrompt } from "./prompt.ts";
 import {
   assignedReason,
   bugHandOff,
+  closingPullReason,
   commentMarker,
   failureComment,
   failureMarker,
+  fastPathDecision,
   investigationSchema,
   lastReportAt,
   noHandOffReason,
+  noHandOffRule,
   renderComment,
   shouldHandOff,
   type HandOff,
   type Investigation,
   type OwnerOutcome,
+  type ShadowRecord,
 } from "./report.ts";
 import { rerunRefusal, type Trigger } from "./webhook.ts";
 
@@ -71,6 +76,18 @@ export type TriageResult =
       owners: string[];
       comment: string;
     };
+
+/** What the rules a hand-off reads of a repository's config are. */
+interface HandOffRules {
+  /** `triage.fast_path`: the repository builds such a bug with no writer in between. */
+  fastPath: boolean;
+  /** `triage.fast_path_paths`: the patterns a fast-path bug may touch; null for every path. */
+  paths: readonly string[] | null;
+  /** Whether the repository's plan agent is on. */
+  plan: boolean;
+  /** Whether this run only records its decision (`triage.shadow`). */
+  shadow: boolean;
+}
 
 /**
  * `github`, with label creation a no-op: `loadIssue()` creates the state labels a repository
@@ -232,6 +249,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         triage,
         shadow: config.triage.shadow,
         plan: agentEnabled(config, "plan"),
+        build: agentEnabled(config, "build"),
+        fastPath: config.triage.fast_path,
+        fastPathPaths: config.triage.fast_path_paths,
         skillPath,
         rules,
       });
@@ -239,8 +259,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         triage,
         shadow: config.triage.shadow,
         plan: agentEnabled(config, "plan"),
+        build: agentEnabled(config, "build"),
         rerun: config.triage.rerun,
         fastPath: config.triage.fast_path,
+        fastPathPaths: config.triage.fast_path_paths,
         skillPath,
         rules,
       };
@@ -376,46 +398,33 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
 
     // Whether a bug is handed over is decided before the report, which says it; the hand-off
     // itself is the run's last write, after the report, so the plan run it starts never races it.
-    // A shadow run hands nothing over, so its report says no hand-off was made.
-    const handOff: HandOff | null = shadow
-      ? null
-      : investigation.kind === "feature"
+    // A shadow run asks the same question and keeps the answer for its record: it hands nothing
+    // over, so its report says what the rules would have decided, and writes nothing.
+    const decided: HandOff | null =
+      investigation.kind === "feature"
         ? null
-        : !shouldHandOff(investigation)
-          ? { status: "not-handed-off", reason: noHandOffReason(investigation) }
-          : // In a step, so a replay reads the decision the comment was posted with, never the
-            // issue as a later read has it.
-            await step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
-              // Read live, never from the agent or the issue's text: an assigned bug's fix is its
-              // assignees', as an assigned feature request is left to them (`#assignOwners()`),
-              // and the fast path reads the issue's author and labels.
-              const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
-              const { data: current } = await github.rest.issues.get({
-                ...this.#repo,
-                issue_number: issue.number,
-              });
-              const assignees = (current.assignees ?? []).map((user) => user.login);
-              if (!config.plan) {
-                const reason = "the repository turns the plan agent off";
-                log("bug-not-handed-off", { runId, reason });
-                return { status: "not-handed-off", reason };
-              }
-              if (assignees.length > 0) {
-                log("bug-not-handed-off", { runId, reason: "assigned", assignees });
-                return { status: "not-handed-off", reason: assignedReason(assignees) };
-              }
-              // Where the repository opts in, the hand-off approves the board it writes, so the
-              // factory builds it with no writer in between. Never for the factory's own issue:
-              // that is its report, filed for a person (`fastPathAllowed()`).
-              const approved =
-                fastPath &&
-                fastPathAllowed(
-                  { user: current.user ?? undefined, labels: current.labels },
-                  ownLogins,
-                );
-              log("bug-approval", { runId, fastPath, approved });
-              return { status: "handed-off", approved };
-            });
+        : await this.#decideHandOff(
+            issue.number,
+            issue.author,
+            investigation,
+            {
+              fastPath,
+              // A run whose read-config ran before `triage.fast_path_paths` was read replays
+              // without it: every path counted then, as now.
+              paths: config.fastPathPaths ?? null,
+              plan: config.plan,
+              shadow,
+            },
+            runId,
+            step,
+          );
+    const handOff: HandOff | null = shadow ? null : decided;
+    // What a shadow run would have decided, for its log-only report. Never in `handOff`: a
+    // handed-off value there would start the real hand-off.
+    const shadowRecord: ShadowRecord | null =
+      shadow && decided !== null
+        ? { handOff: decided, plan: config.plan, build: config.build }
+        : null;
 
     const state = finalState(investigation);
     const duplicateOf =
@@ -473,6 +482,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
             state,
             investigation,
             handOff,
+            shadow: shadowRecord,
             duplicateOf,
             owners,
           });
@@ -643,6 +653,115 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
     }
     return owners;
+  }
+
+  /**
+   * What a run decides about a confirmed bug, and why: whether it hands the bug to the plan agent,
+   * and whether the hand-off approves the board it writes. Each rule that reads GitHub reads it in
+   * a step of its own, caught here in the workflow body: a catch inside a step would end the read
+   * on its first failure and skip the retries. A read that still fails leaves the board unapproved,
+   * with the read named in the log. A shadow run asks the same question and keeps the answer for
+   * its record; it hands nothing over.
+   */
+  async #decideHandOff(
+    issue: number,
+    author: string,
+    investigation: Investigation,
+    rules: HandOffRules,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<HandOff> {
+    // A bug the investigation does not support is not handed over at all: no read is needed, and
+    // the log names the rule that stopped it, as the comment's reason does.
+    if (!shouldHandOff(investigation)) {
+      const reason = noHandOffReason(investigation);
+      const rule = noHandOffRule(investigation);
+      return step.do("no-hand-off", async (): Promise<HandOff> => {
+        log("bug-not-handed-off", { runId, reason, rule });
+        return { status: "not-handed-off", reason };
+      });
+    }
+    // Rule 3, for every confirmed bug, whatever `triage.fast_path` says: a person's open pull
+    // request that closes the issue means the work is under way, so nothing is handed over at all.
+    let closing: ClosingPull | null = null;
+    let pullsReadable = true;
+    try {
+      closing = await step.do("read-open-pulls", GITHUB_RETRY, async () => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        return await openClosingPull(github, this.#repo, issue);
+      });
+    } catch {
+      // The retries are spent: the rules were not checked, so the board waits.
+      pullsReadable = false;
+    }
+    // Rule 1: a writer's issue waits. This read matters only to approval, so it runs where the
+    // fast path is on. A read that fails leaves `authorWrites` null, and the board waits.
+    let authorWrites: boolean | null = null;
+    if (rules.fastPath) {
+      try {
+        authorWrites = await step.do("read-author-access", GITHUB_RETRY, async () => {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          return await hasWriteAccess(github, this.#repo, author);
+        });
+      } catch {
+        // The retries are spent: the author's push access is unknown, so the board waits.
+        authorWrites = null;
+      }
+    }
+    // In a step, so a replay reads the decision the comment was posted with, never the issue as a
+    // later read has it.
+    return step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
+      if (closing !== null) {
+        log("bug-not-handed-off", {
+          runId,
+          reason: "an open pull request closes it",
+          pull: closing.number,
+        });
+        return { status: "not-handed-off", reason: closingPullReason(closing.number) };
+      }
+      // Read live, never from the agent or the issue's text: an assigned bug's fix is its
+      // assignees', as an assigned feature request is left to them (`#assignOwners()`), and the
+      // fast path reads the issue's author and labels.
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const { data: current } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: issue,
+      });
+      const assignees = (current.assignees ?? []).map((user) => user.login);
+      // A shadow run records what the rules would decide, so its repository's agent switches do
+      // not stop the record: the report says them apart from the decision.
+      if (!rules.plan && !rules.shadow) {
+        const reason = "the repository turns the plan agent off";
+        log("bug-not-handed-off", { runId, reason });
+        return { status: "not-handed-off", reason };
+      }
+      if (assignees.length > 0) {
+        log("bug-not-handed-off", { runId, reason: "assigned", assignees });
+        return { status: "not-handed-off", reason: assignedReason(assignees) };
+      }
+      // Where the repository opts in, the hand-off approves the board it writes, so the factory
+      // builds it with no writer in between. Never for the factory's own issue: that is its
+      // report, filed for a person (`fastPathAllowed()`). The rule that stopped it, if one did,
+      // goes in the log beside the answer.
+      const decision = fastPathDecision({
+        enabled: rules.fastPath,
+        allowed: fastPathAllowed(
+          { user: current.user ?? undefined, labels: current.labels },
+          ownLogins,
+        ),
+        authorWrites,
+        pullsReadable,
+        paths: rules.paths,
+        files: investigation.bug.files,
+      });
+      log("bug-approval", {
+        runId,
+        fastPath: rules.fastPath,
+        approved: decision.approved,
+        rule: decision.rule,
+      });
+      return { status: "handed-off", approved: decision.approved, rule: decision.rule };
+    });
   }
 
   /**

@@ -13,16 +13,20 @@ import {
   MAX_HAND_OFF_FILES,
   assignedReason,
   bugHandOff,
+  closingPullReason,
   commentMarker,
   failureComment,
   failureMarker,
+  fastPathDecision,
   handOffFiles,
   investigationSchema,
   lastReportAt,
   nextStep,
   noHandOffReason,
+  noHandOffRule,
   renderComment,
   renderHandOff,
+  renderShadow,
   shouldHandOff,
   spansAreas,
   type Investigation,
@@ -390,6 +394,168 @@ describe("fastPathAllowed", () => {
     expect(fastPathAllowed(issue("alice", "User", ["factory: self-filed"]), APP)).toBe(false);
     expect(fastPathAllowed(issue("alice", "User", ["Factory: Self-Filed"]), APP)).toBe(false);
     expect(fastPathAllowed(issue("alice", "User", ["factory: red-main"]))).toBe(false);
+  });
+});
+
+describe("fastPathDecision", () => {
+  // A person's unassigned bug, in a repository that opts in, with no read failed.
+  const base = {
+    enabled: true,
+    allowed: true,
+    authorWrites: false,
+    pullsReadable: true,
+    paths: null,
+    files: ["apps/factory/src/triage/report.ts"],
+  };
+
+  it("approves the board where every rule holds", () => {
+    expect(fastPathDecision(base)).toEqual({ approved: true, rule: null });
+  });
+
+  it("never approves where the repository does not opt in, and names no rule", () => {
+    expect(fastPathDecision({ ...base, enabled: false })).toEqual({ approved: false, rule: null });
+    // The rules it would not have asked are still no reason to approve anything.
+    expect(
+      fastPathDecision({ ...base, enabled: false, authorWrites: true, paths: ["docs/**"] }),
+    ).toEqual({ approved: false, rule: null });
+  });
+
+  it("waits for a writer's issue, whoever wrote it", () => {
+    expect(fastPathDecision({ ...base, authorWrites: true })).toEqual({
+      approved: false,
+      rule: "author-can-push",
+    });
+    expect(fastPathDecision({ ...base, authorWrites: true, paths: ["docs/**"] })).toEqual({
+      approved: false,
+      rule: "author-can-push",
+    });
+  });
+
+  it("waits for the factory's own issue, whatever the rules say", () => {
+    expect(fastPathDecision({ ...base, allowed: false })).toEqual({
+      approved: false,
+      rule: "own-issue",
+    });
+  });
+
+  it("waits when a read failed, and names the read", () => {
+    expect(fastPathDecision({ ...base, authorWrites: null })).toEqual({
+      approved: false,
+      rule: "author-unreadable",
+    });
+    expect(fastPathDecision({ ...base, pullsReadable: false })).toEqual({
+      approved: false,
+      rule: "pulls-unreadable",
+    });
+  });
+
+  describe("where the config names fast_path_paths", () => {
+    const paths = ["apps/factory/src/triage/**", "apps/factory/src/pulls.ts"];
+
+    it("approves a bug whose every named file lies inside the patterns", () => {
+      expect(
+        fastPathDecision({
+          ...base,
+          paths,
+          files: ["apps/factory/src/triage/report.ts", " apps/factory/src/pulls.ts "],
+        }),
+      ).toEqual({ approved: true, rule: null });
+    });
+
+    it("waits when a named file lies outside the patterns", () => {
+      expect(
+        fastPathDecision({
+          ...base,
+          paths,
+          files: ["apps/factory/src/triage/report.ts", "apps/website/src/plan-board.ts"],
+        }),
+      ).toEqual({ approved: false, rule: "outside-paths" });
+    });
+
+    it("waits when the investigation names no file", () => {
+      expect(fastPathDecision({ ...base, paths, files: [] })).toEqual({
+        approved: false,
+        rule: "no-files",
+      });
+      expect(fastPathDecision({ ...base, paths, files: ["", "   "] })).toEqual({
+        approved: false,
+        rule: "no-files",
+      });
+    });
+
+    it("checks every file, past the hand-off's own cap: 21 named, the last one outside", () => {
+      // The hand-off carries at most MAX_HAND_OFF_FILES, so its last entry is dropped there; the
+      // rule still reads it, and the board waits.
+      const files = Array.from(
+        { length: MAX_HAND_OFF_FILES },
+        (_, index) => `apps/factory/src/triage/file-${index}.ts`,
+      );
+      files.push("apps/website/src/plan-board.ts");
+      const named = investigation({ bug: { files } });
+      expect(handOffFiles(named)).toHaveLength(MAX_HAND_OFF_FILES);
+      expect(handOffFiles(named)).not.toContain("apps/website/src/plan-board.ts");
+      expect(fastPathDecision({ ...base, paths, files })).toEqual({
+        approved: false,
+        rule: "outside-paths",
+      });
+    });
+  });
+});
+
+describe("noHandOffRule", () => {
+  it("names the rule of shouldHandOff() that failed", () => {
+    expect(noHandOffRule(investigation({ kind: "question" }))).toBe("kind");
+    expect(
+      noHandOffRule(
+        investigation({ reproduction: { status: "not-reproduced", steps: "", evidence: "" } }),
+      ),
+    ).toBe("reproduction");
+    expect(noHandOffRule(investigation({ confidence: "low" }))).toBe("confidence");
+  });
+});
+
+describe("closingPullReason", () => {
+  it("names the open pull request that closes the issue", () => {
+    expect(closingPullReason(12)).toBe("pull request `#12` already closes it");
+  });
+});
+
+describe("renderShadow", () => {
+  it("says what the rules would decide, the rule behind it, and the agents off apart", () => {
+    const body = renderShadow({
+      handOff: { status: "handed-off", approved: false, rule: "author-can-push" },
+      plan: false,
+      build: false,
+    });
+    expect(body).toContain("would wait for a writer's `plan: approved`");
+    expect(body).toContain("the issue's author can push to the repository");
+    expect(body).toContain("turns the plan and build agents off");
+    expect(body).toContain("This shadow run wrote nothing to GitHub");
+  });
+
+  it("says where the fast path would approve the board", () => {
+    const body = renderShadow({
+      handOff: { status: "handed-off", approved: true, rule: null },
+      plan: true,
+      build: true,
+    });
+    expect(body).toContain("the fast path would approve the board it writes");
+    expect(body).not.toContain("turns the");
+  });
+
+  it("says why it would hand nothing over", () => {
+    const body = renderShadow({
+      handOff: {
+        status: "not-handed-off",
+        reason: "it is assigned to `carol`, so the fix stays with that person",
+      },
+      plan: false,
+      build: true,
+    });
+    expect(body).toContain(
+      "I would not hand it to the plan agent: it is assigned to `carol`, so the fix stays with that person.",
+    );
+    expect(body).toContain("turns the plan agent off");
   });
 });
 
