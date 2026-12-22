@@ -1529,6 +1529,109 @@ describe("the captain Workflow", () => {
     expect(posted()[0]).toContain("edited after the request");
   }, 60_000);
 
+  it("adds no label to an issue that already carries a `plan:` or `implement:` label", async () => {
+    // The issue already waits on a label of the plan agent's own: a `plan: ready` board, and the
+    // `implement: run` a maintainer added by hand. Either one means the captain adds none of its own.
+    const issue = fakeGitHub().issue(ISSUE)!;
+    issue.labels.push(
+      { name: "plan: ready", color: "ededed", description: "" },
+      { name: "implement: run", color: "ededed", description: "" },
+    );
+    const comment = fakeGitHub().seedComment(ISSUE, { body: FIX, user: "maintainer" }).id;
+    fakeModel().answers([
+      {
+        when: FIX,
+        toolCalls: [
+          report({
+            answer: "I asked for the build.",
+            findings: [],
+            actions: [{ action: "implement_run", issue: ISSUE }],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w20"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w20", comment, body: FIX }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w20"), "complete");
+
+    // The `labeled` check refused it: no label POST reached GitHub, and the fixed line says why.
+    expect(await run.step("check-label-0")).toEqual({
+      ok: false,
+      refusal: "labeled",
+      issue: ISSUE,
+    });
+    expect(appPosts(`/repos/${REPO}/issues/${ISSUE}/labels`)).toBe(0);
+    expect(await run.output()).toMatchObject({ status: "answered", writes: 0 });
+    expect(posted()[0]).toContain("I did not add `implement: run`");
+    expect(posted()[0]).toContain("it already carries a `plan:` or `implement:` label");
+  }, 60_000);
+
+  it("adds no label to an issue that already has a plan board", async () => {
+    // The board branch is there: a one-task build from the issue as it stands is not what it needs,
+    // so the `board` check refuses the label before any POST reaches GitHub.
+    fakeGitHub().seedBranch(planBranch(ISSUE), head);
+    const comment = fakeGitHub().seedComment(ISSUE, { body: FIX, user: "maintainer" }).id;
+    fakeModel().answers([
+      {
+        when: FIX,
+        toolCalls: [
+          report({
+            answer: "I asked for the build.",
+            findings: [],
+            actions: [{ action: "implement_run", issue: ISSUE }],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w21"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w21", comment, body: FIX }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w21"), "complete");
+
+    expect(await run.step("check-label-0")).toEqual({ ok: false, refusal: "board", issue: ISSUE });
+    expect(appPosts(`/repos/${REPO}/issues/${ISSUE}/labels`)).toBe(0);
+    expect(await run.output()).toMatchObject({ status: "answered", writes: 0 });
+    expect(posted()[0]).toContain("I did not add `implement: run`");
+    expect(posted()[0]).toContain("it already has a plan board");
+  }, 60_000);
+
+  it("refuses a `plan_run` while the issue's board builds, with its fixed phrase and no label", async () => {
+    // The board is building, so a plan run would start over it: the `building` check refuses it.
+    fakeGitHub().issue(ISSUE)!.labels.push({
+      name: "plan: building",
+      color: "ededed",
+      description: "",
+    });
+    const comment = fakeGitHub().seedComment(ISSUE, { body: PLAN, user: "maintainer" }).id;
+    fakeModel().answers([
+      {
+        when: PLAN,
+        toolCalls: [
+          report({
+            answer: "I asked for a plan.",
+            findings: [],
+            actions: [{ action: "plan_run", issue: ISSUE }],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w22"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w22", comment, body: PLAN }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w22"), "complete");
+
+    expect(await run.step("check-label-0")).toEqual({
+      ok: false,
+      refusal: "building",
+      issue: ISSUE,
+    });
+    expect(appPosts(`/repos/${REPO}/issues/${ISSUE}/labels`)).toBe(0);
+    expect(await run.output()).toMatchObject({ status: "answered", writes: 0 });
+    expect(posted()[0]).toContain("I did not add `plan: run`");
+    expect(posted()[0]).toContain("its board is building, or a plan run is going on");
+  }, 60_000);
+
   it("approves the issue the same report opened, and hands its build on", async () => {
     // The fake numbers a new issue after the highest it holds, and the report names that number:
     // the target rule accepts an issue this run opened (`open_issue`'s result).
