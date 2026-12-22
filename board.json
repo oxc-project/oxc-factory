@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 359,
+  "direction": {
+    "title": "The planner sees the other open boards, so two boards don't plan the same work",
+    "sha256": "ffbade4b56ebd4ce6af2ce8fb8830206ccc565724d1d9ae93dc8d5e2ba265b6b",
+    "updated_at": "2026-12-22T04:43:15Z"
+  },
+  "base_sha": "4d2eaacf7eb2f6a47d97346b905dd0576c53f487",
+  "plan_run": "plan-359-actions-50974478493",
+  "planned_at": "2026-12-22T04:56:28.871Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "The planner will see the repository's other unfinished open boards as data: each board's issue, approval state, and its tasks' ids, titles, states and areas. For work an approved board already holds, it leaves the work out with a reference, or a task names that board's task in a new `waits_for` field, checked when a plan or amend is written and at approval. Waits end on events, never polling: a run that changes a task wakes the waiting boards, a busy board keeps the wake as a flag, a closed issue wakes them too. The relay change is drafted for a person; docs and both skills follow.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "What does the planner do about a board that is not approved yet?",
+      "options": {
+        "a": "It sees the board, and records the shared work with the mark \"not approved yet\". It does not leave work out or wait, since that board may never be approved.",
+        "b": "It does not see the board: the list holds approved and stopped boards only, so shared work with a board no one approved is planned again."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "What happens when another board is approved after this plan was written?",
+      "options": {
+        "a": "The approval run of this board says so in the status comment, naming the board; the approval still counts, and a writer decides whether to re-plan.",
+        "b": "The approval is refused until a re-plan has read the other board, so no board is approved while another holds work it names."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "t01 (M): a new module builds the list of the other unfinished open boards (issue, approval state, tasks, outline), capped at 20,000 characters and escaped; the plan, questions, carry and amend prompts show it; read steps and tests.",
+    "t02 (L, needs t01): `waits_for` on tasks and the left-out record on the board: schemas, the checks when a plan or an amend is written and at approval (never on an advance), the pre-approval status lines, worstStatusBytes().",
+    "t03 (L, needs t02): the scheduler: a `waits_for` task starts only once the other task merged, the advance reading the other boards; the wait's row and record, the hash of the other task, one ask when it changes, the /plan edit lift.",
+    "t04 (M, needs t03): the wake: a run that changes a task, or its board's state, wakes the boards waiting for it; a busy board keeps the wake as a flag until its run ends, never in the queue's pending place.",
+    "t05 (M, needs t04): a closed `plan:` issue: the plan route passes the close and wakes the boards that wait for it, as the merge fan-out wakes boards today.",
+    "t06 (S, a person applies it): the relay forwards issues.closed for a plan: issue; the factory drafts the diff on the issue.",
+    "t07 (S, needs t01 to t05): docs/agents/plan.md, AGENTS.md and both plan skills describe the list, `waits_for`, the row and the wake."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-22T04:56:28.871Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-22T04:56:28.871Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
