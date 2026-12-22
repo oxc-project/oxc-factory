@@ -3,6 +3,7 @@ import type { Octokit } from "../github.ts";
 import {
   captainCommandProblem,
   captainCommentProblem,
+  captainProof,
   captainRefusalReason,
   captainRequestText,
   readCaptainRequest,
@@ -324,5 +325,53 @@ describe("captainRequestText", () => {
     expect(captainRequestText("why does @oxc-captain answer?")).toBe(
       "why does @oxc-captain answer?",
     );
+  });
+});
+
+describe("captainProof", () => {
+  it("hands on the request, its delivered body's hash, the run and the maintainer", () => {
+    const handOff = captainProof({
+      repo: "oxc-project/oxc-factory",
+      request: request(),
+      author: "alice",
+      run: "captain-7-abc",
+      action: 2,
+    });
+    expect(handOff.captain).toEqual({
+      repo: "oxc-project/oxc-factory",
+      request: { issue: 7, kind: "issue", comment: 900, bodyHash: BODY_HASH },
+      run: "captain-7-abc",
+    });
+    // The maintainer the request read live names, never the payload's sender.
+    expect(handOff.labeler).toBe("alice");
+    expect(handOff.deliveryId).toBe("captain-7-abc-a2");
+  });
+
+  it("gives one action of one run one delivery, so a retry starts no second run", () => {
+    const proof = (action: number) =>
+      captainProof({ repo: "o/r", request: request(), author: "alice", run: "run-1", action });
+    expect(proof(0).deliveryId).toBe(proof(0).deliveryId);
+    expect(proof(0).deliveryId).not.toBe(proof(1).deliveryId);
+    // A plan run id built from it stays inside the Workflow's own cap.
+    expect(proof(0).deliveryId.length).toBeLessThan(60);
+  });
+
+  it("refuses an action index that is not a whole, non-negative number", () => {
+    for (const action of [-1, 1.5, Number.NaN]) {
+      expect(() =>
+        captainProof({ repo: "o/r", request: request(), author: "alice", run: "run-1", action }),
+      ).toThrow("Invalid action index");
+    }
+  });
+
+  it("keeps the request's kind, so a review-thread request stays one", () => {
+    const handOff = captainProof({
+      repo: "oxc-project/oxc-factory",
+      request: request({ issue: 15, kind: "review", comment: 901 }),
+      author: "alice",
+      run: "captain-15-abc",
+      action: 0,
+    });
+    expect(handOff.captain.request).toMatchObject({ issue: 15, kind: "review", comment: 901 });
   });
 });

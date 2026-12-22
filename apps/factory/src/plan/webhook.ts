@@ -4,6 +4,7 @@
  * hands the trigger to the issue's plan agent.
  */
 import { parseBuildBranch } from "../branches.ts";
+import type { CaptainProof } from "../captain/command.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { isBot, labelNames, type WebhookPayload } from "../webhook.ts";
@@ -201,9 +202,19 @@ export interface PlanTrigger {
   /**
    * Who added the trigger's label, as the webhook's sender. Never trusted as is: the queue
    * checks their write access live, and the run refuses unless the issue's events name them as
-   * the label's last adder and they can push (`checkLabeler()`).
+   * the label's last adder and they can push (`checkLabeler()`). Under a `captain` proof it is
+   * the maintainer whose request the captain handed on, from the request read live.
    */
   labeler?: string;
+  /**
+   * A `plan` or `implement` trigger the captain handed on in place of a writer's label event
+   * (`docs/design/captain-agent.md` §4): the maintainer's request, the captain run that added the
+   * label and the repository it did it on. The run accepts it only when every piece still holds
+   * live — the request re-read by id, its author a maintainer now, the captain's own record naming
+   * the label's event, that event the label's last adder, and the label still on the issue
+   * (`checkLabeler()`). A proof never stands for `plan: approved`.
+   */
+  captain?: CaptainProof;
   /**
    * An `answer` or `amend` trigger's webhook sender: who edited the status comment or wrote the
    * comment. Checked live like `labeler`; an `amend` run also re-reads the comment's own author.
@@ -360,6 +371,11 @@ export function planRunId(trigger: Pick<PlanTrigger, "issue" | "kind" | "deliver
  * week's issue it filed: the event is its authority, and its run reads the issue live.
  * An `answer` or `amend` trigger names its sender, checked live like a labeler: a writer's
  * comment may take or displace the pending slot.
+ *
+ * A `plan` or `implement` trigger the captain handed on names the maintainer as its `labeler`
+ * (`captainProof()`), so the queue checks their write access live as it checks any labeler's. That
+ * is the queue's check only: the run re-reads the request, the maintainer's own permission and the
+ * captain's record before it acts, and refuses unless all of them hold (`checkLabeler()`).
  */
 export function planAuthority(trigger: PlanTrigger): Authority {
   if (trigger.kind === "bug" || trigger.kind === "bump") return { kind: "event" };

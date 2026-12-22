@@ -35,6 +35,7 @@ import {
   renderProblem,
   renderBumpBuilding,
   renderCarryRefused,
+  renderImplementing,
   renderPlanInvalid,
   renderPlanReady,
   renderRefused,
@@ -2049,5 +2050,25 @@ describe("failureNotice of an amend run", () => {
     );
     expect(notice.body).toContain("next plan run");
     expect(notice.body).not.toContain("plan: run");
+  });
+});
+
+describe("renderImplementing", () => {
+  const status = "https://example.com/status";
+
+  it("names the writer who added the label", () => {
+    const body = renderImplementing("implement-42-run", REPO, "bob", SHA, status);
+    expect(body.startsWith(runMarker("implement-42-run"))).toBe(true);
+    expect(body).toContain("`bob` added `implement: run`");
+    expect(body).toContain(`https://github.com/${REPO}/commit/${SHA}`);
+    expect(body).toContain("[the plan](https://example.com/status)");
+  });
+
+  it("names the maintainer whose request the captain added the label for", () => {
+    // Under a captain proof the App added the label: "added" would name the wrong person.
+    const body = renderImplementing("implement-42-run", REPO, "alice", SHA, status, "captain");
+    expect(body).toContain("`alice` asked the captain for `implement: run`");
+    expect(body).not.toContain("added `implement: run`");
+    expect(body).toContain("approved by that label");
   });
 });

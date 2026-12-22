@@ -1,7 +1,7 @@
 import type { Disposition } from "../run-queue.ts";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { filingAgent, planAgent } from "../agents.ts";
+import { captainAgent, filingAgent, planAgent } from "../agents.ts";
 import { buildBranch } from "../branches.ts";
 import {
   shapeCompare,
@@ -153,6 +153,7 @@ import {
   type ApprovedBranch,
 } from "./branch.ts";
 import {
+  changedUnderProof,
   checkLabeler,
   directionHash,
   loadDirection,
@@ -163,6 +164,7 @@ import {
   type Direction,
   type Labeled,
   type ListedEvent,
+  type ProofReader,
 } from "./direction.ts";
 import {
   SKILL_PATH,
@@ -942,6 +944,20 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
+   * The reader a label check uses for a captain proof (`docs/design/captain-agent.md` §4): the
+   * captain's Durable Object for the request's own thread, asked for the captain run's proof
+   * record. A proof is never taken from the trigger, which a caller could build; only the record
+   * the captain's own step wrote, in that object's storage, stands.
+   */
+  #captainProofs(): ProofReader {
+    const repository = this.#repository;
+    return async (proof) => {
+      const agent = await captainAgent(this.env, repository, proof.request.issue);
+      return await agent.proofRecord(proof.run);
+    };
+  }
+
+  /**
    * The status comment's links: the website's board page, and, given the issue's comments, each
    * task's build progress comment and each draft task's draft comment.
    */
@@ -1293,13 +1309,18 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
       log("plan-start", { runId, repo: this.#repository, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const loadedDirection = await loadDirection(github, this.#repo, trigger);
+      const loadedDirection = await loadDirection(
+        github,
+        this.#repo,
+        trigger,
+        this.#captainProofs(),
+      );
       if ("skip" in loadedDirection) {
         log("run-end", { runId, status: "skipped", reason: loadedDirection.skip });
         return loadedDirection;
       }
       if ("refuse" in loadedDirection) return loadedDirection;
-      const { direction, labeled } = loadedDirection;
+      const { direction, by } = loadedDirection;
       const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
       if (current.tip !== null && current.problem === null && current.approved) {
         const refused = await this.#replanRefusal(github, trigger.issue, botLogin, runId);
@@ -1310,7 +1331,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       log("direction-loaded", {
         runId,
         issue: direction.url,
-        by: labeled.actor,
+        by,
         comments: direction.comments.length,
         sha256: direction.pin.sha256,
         boardTip: current.tip,
@@ -2170,13 +2191,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
         return { skip: "the issue is not an open issue" };
       }
-      const checked = await checkLabeler(github, this.#repo, trigger, labelNames(issue.labels));
+      const checked = await checkLabeler(
+        github,
+        this.#repo,
+        trigger,
+        labelNames(issue.labels),
+        this.#captainProofs(),
+      );
       if ("skip" in checked) {
         log("run-end", { runId, status: "skipped", reason: checked.skip });
         return checked;
       }
       if ("refuse" in checked) return checked;
-      return { by: checked.labeled.actor, labeled: checked.labeled };
+      return { by: checked.by, labeled: checked.labeled };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
@@ -2356,6 +2383,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * from the issue as the branch's first revision, and records the label as its approval, so the
    * reconcile that ends the run starts its build like any approved board's. No sandbox and no
    * planner: nothing but the issue's own title and body reaches the board.
+   *
+   * A trigger the captain handed on (`docs/design/captain-agent.md` §4) is checked by its proof
+   * instead of by a writer's label event: the App added the label, so `checkCaptainProof()` reads
+   * the request, its author's permission and the captain's record live. The maintainer the request
+   * names is then the approver `approval.json` records, and the issue may have changed since the
+   * label only by the captain run's own reply (`changedUnderProof()`); a title or body edit still
+   * refuses it.
    */
   async #implement(
     trigger: LabelTrigger,
@@ -2369,7 +2403,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     type Load =
       | { skip: string }
       | { refuse: string; details?: string[] }
-      | { labeled: Labeled; text: string; hadApproved: boolean };
+      | { labeled: Labeled; by: string; text: string; hadApproved: boolean };
     const loaded = await step.do("load-implement", GITHUB_RETRY, async (): Promise<Load> => {
       log("implement-start", { runId, repo, trigger });
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
@@ -2381,19 +2415,42 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         log("run-end", { runId, status: "skipped", reason: "the issue is not an open issue" });
         return { skip: "the issue is not an open issue" };
       }
-      const checked = await checkLabeler(github, this.#repo, trigger, labelNames(issue.labels));
+      const checked = await checkLabeler(
+        github,
+        this.#repo,
+        trigger,
+        labelNames(issue.labels),
+        this.#captainProofs(),
+      );
       if ("skip" in checked) {
         log("run-end", { runId, status: "skipped", reason: checked.skip });
         return checked;
       }
       if ("refuse" in checked) return checked;
-      const { labeled } = checked;
+      const { labeled, by } = checked;
       // The label approves the issue as it stood then: an edit since may not be what the writer
-      // read.
-      if (changedAfterLabel(issue.updated_at, labeled.at)) {
-        return {
-          refuse: `the issue changed at ${issue.updated_at}, after \`${label}\` was added at ${labeled.at}; review it, then add \`${label}\` again`,
-        };
+      // read. Under a captain proof the App wrote the label, and the captain's own reply follows
+      // it, so only that reply may have changed the issue since (`changedUnderProof()`).
+      if (trigger.captain === undefined) {
+        if (changedAfterLabel(issue.updated_at, labeled.at)) {
+          return {
+            refuse: `the issue changed at ${issue.updated_at}, after \`${label}\` was added at ${labeled.at}; review it, then add \`${label}\` again`,
+          };
+        }
+      } else {
+        const changed = await changedUnderProof(
+          github,
+          this.#repo,
+          trigger.issue,
+          issue.updated_at,
+          labeled,
+          trigger.captain.run,
+        );
+        if (changed !== null) {
+          return {
+            refuse: `the issue changed after \`${label}\` was added at ${labeled.at}: ${changed}; review it, then ask the captain for it again`,
+          };
+        }
       }
       // `updated_at` is only to the second, and the label itself sets it: read the edits' own
       // times, after the issue, so an edit since the read above shows too.
@@ -2448,16 +2505,16 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         repoLabels.map((name) => name.name),
         Object.values(PLAN_LABELS),
       );
-      log("implement-loaded", { runId, by: labeled.actor, sha256: board.direction.sha256, head });
+      log("implement-loaded", { runId, by, sha256: board.direction.sha256, head });
       const approved = PLAN_LABELS.approved.name.toLowerCase();
       const hadApproved = labelNames(issue.labels).some((name) => name.toLowerCase() === approved);
-      return { labeled, text, hadApproved };
+      return { labeled, by, text, hadApproved };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) {
       return this.#refuseLabel(step, runId, trigger, loaded.refuse, loaded.details ?? []);
     }
-    const { labeled, text } = loaded;
+    const { labeled, by, text } = loaded;
     // A run that writes no board takes back the `plan: approved` that remove-implement-label
     // added: left on, it would keep triage off an issue that has no approved board.
     const dropApproved = () =>
@@ -2484,9 +2541,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await removeLabels(github, this.#repo, trigger.issue, [label]);
     });
 
+    // Who added the label, as the commit says it: the writer, or the captain at a maintainer's
+    // request, where the maintainer is the approver.
+    const added =
+      trigger.captain === undefined
+        ? `\`${label}\` added by ${by}`
+        : `\`${label}\` added by the captain at ${by}'s request`;
     const published = await this.#publishShortcutBoard(step, runId, trigger.issue, {
       text,
-      message: `Implement #${trigger.issue}\n\nRun ${runId}: \`${label}\` added by ${labeled.actor}.`,
+      message: `Implement #${trigger.issue}\n\nRun ${runId}: ${added}.`,
       kind: "implement",
     }).catch(async (error: unknown) => {
       // Best effort: the run's own error is the one reported.
@@ -2499,9 +2562,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
     const { sha } = published;
 
+    // The label's own event: the App's, under a captain proof, and the maintainer the request
+    // names is the approver.
     const record: ApprovalRecord = {
       approved_sha: sha,
-      by: labeled.actor,
+      by,
       event_id: labeled.eventId,
       at: labeled.at,
     };
@@ -2520,7 +2585,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           board,
           sha,
           branch,
-          approval: { by: labeled.actor, sha, commit, at: labeled.at },
+          approval: { by, sha, commit, at: labeled.at },
           links: this.#statusLinks(),
         }),
       );
@@ -2529,12 +2594,19 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       step,
       runId,
       trigger.issue,
-      renderImplementing(runId, repo, labeled.actor, sha, status),
+      renderImplementing(
+        runId,
+        repo,
+        by,
+        sha,
+        status,
+        trigger.captain === undefined ? "label" : "captain",
+      ),
     );
     await step.do("record-end", async () => {
-      log("run-end", { runId, status: "implementing", sha, by: labeled.actor, commit });
+      log("run-end", { runId, status: "implementing", sha, by, commit });
     });
-    return { status: "implementing", sha, by: labeled.actor, commit, comment };
+    return { status: "implementing", sha, by, commit, comment };
   }
 
   /**

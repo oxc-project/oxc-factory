@@ -130,6 +130,29 @@ describe("planAuthority", () => {
     expect(planAuthority(base)).toEqual({ kind: "unverified" });
   });
 
+  it("trusts a captain hand-off's maintainer as a writer, and no trigger without one", () => {
+    const captain = {
+      repo: REPO,
+      request: { issue: 42, kind: "issue" as const, comment: 900, bodyHash: "a".repeat(64) },
+      run: "captain-42-run-1",
+    };
+    const implement: PlanTrigger = {
+      issue: 42,
+      kind: "implement",
+      deliveryId: "captain-42-run-1-a0",
+      labeler: "alice",
+      captain,
+    };
+    // The maintainer the request names is the labeler, so the queue checks them live as any
+    // writer's label is checked; the run checks the proof itself before it acts.
+    expect(planAuthority(implement)).toEqual({ kind: "writer", login: "alice" });
+    expect(planAuthority({ ...implement, kind: "plan" })).toEqual({
+      kind: "writer",
+      login: "alice",
+    });
+    expect(planAuthority({ ...implement, labeler: undefined })).toEqual({ kind: "unverified" });
+  });
+
   it("never trusts a tasks trigger, which an answer run starts itself", () => {
     const tasks: PlanTrigger = {
       issue: 42,
