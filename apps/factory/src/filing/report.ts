@@ -173,20 +173,30 @@ export interface StuckReport {
   agent: RunAgent;
 }
 
-/** The factory's own pull request that has waited for a person longer than the factory allows. */
+/**
+ * The factory's own pull request that has sat a day with no push, review or comment by a person,
+ * and that waits on no person: a task in review that no review answered. One that waits for a
+ * person's merge, and a bump-deps pull request that touches a path a person merges, are idle by
+ * design and never filed.
+ */
 export interface IdleReport {
   kind: "idle";
   repo: string;
   pr: number;
 }
 
-/** A writer's command that has had no answer from the factory. */
+/**
+ * A writer's command that has had no answer from the factory: one a review, captain or rebase
+ * queue recorded, whose run is past the run's own timeouts and has not ended.
+ */
 export interface UnansweredReport {
   kind: "command";
   repo: string;
   issue: number;
-  /** The comment that asked, by its GitHub id. */
-  comment: number;
+  /** The comment that gave it, by its GitHub id; null when it names none, as a `/review` does. */
+  comment: number | null;
+  /** The run the queue started for it: what the key names when the command has no comment. */
+  run: string;
 }
 
 /** One problem the factory found, as the filing step handles it. */
@@ -256,7 +266,7 @@ export function reportKey(report: Report): string {
     case "idle":
       return `idle:${source}:${report.repo}#${report.pr}`;
     case "command":
-      return `command:${source}:${report.repo}#${report.issue}@${report.comment}`;
+      return `command:${source}:${report.repo}#${report.issue}@${report.comment ?? report.run}`;
     case "env":
       return `${report.kind}:${source}:${report.repo}`;
   }
@@ -393,16 +403,25 @@ export function stuckRunReport(input: {
   return { kind: "stuck", ...input };
 }
 
-/** The report a sweep files for the factory's own pull request that waits for a person. */
+/**
+ * The report a sweep files for the factory's own pull request that has sat a day with no push,
+ * review or comment by a person, and that waits on no person (`sweep/idle.ts`): a task in review
+ * that no review answered. A pull request that waits for a person's merge, and a bump-deps one
+ * that touches a path a person merges, is idle by design and never filed.
+ */
 export function idlePullRequestReport(input: { repo: string; pr: number }): IdleReport {
   return { kind: "idle", ...input };
 }
 
-/** The report a sweep files for a writer's command that has had no answer. */
+/**
+ * The report a sweep files for a writer's command that has had no answer: one a queue recorded,
+ * whose run is two hours past its own timeouts and has not ended (`filing/command.ts`).
+ */
 export function unansweredCommandReport(input: {
   repo: string;
   issue: number;
-  comment: number;
+  comment: number | null;
+  run: string;
 }): UnansweredReport {
   return { kind: "command", ...input };
 }

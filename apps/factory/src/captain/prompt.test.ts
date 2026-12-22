@@ -3,6 +3,13 @@ import { PERSON_TEXTS, personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
 import { LOAD_SKILL_RULES } from "../skills.ts";
 import {
+  CAPTAIN_ACTION_NAMES,
+  CAPTAIN_ACTION_TIERS,
+  renderCaptainActionCaps,
+  renderCaptainActions,
+  renderCaptainVerbs,
+} from "./actions.ts";
+import {
   CAPTAIN_DATA_TAGS,
   CAPTAIN_WRAPPED_TAGS,
   SKILL_PATH,
@@ -320,11 +327,43 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain("read_commit` (with each changed file's patch)");
   });
 
-  it("says the turn writes nothing and holds no credential", () => {
-    expect(SYSTEM_PROMPT).toContain("You commit nothing");
+  it("says the factory does every write, and the turn holds no credential", () => {
+    // The read-only line became the actions: the request may ask for a listed write, and the
+    // Workflow does every write. The prompt may not still say the captain opens no issue.
+    expect(SYSTEM_PROMPT).not.toContain("open no issue");
+    expect(SYSTEM_PROMPT).not.toContain("add no label");
+    expect(SYSTEM_PROMPT).not.toContain("You only reply");
+    expect(SYSTEM_PROMPT).toContain("You do every write through the factory");
+    expect(SYSTEM_PROMPT).toContain("the factory does it, not you");
+    expect(SYSTEM_PROMPT).toContain("You commit nothing and push nothing");
     expect(SYSTEM_PROMPT).toContain("You never see a credential");
     expect(SYSTEM_PROMPT).toContain("`needs: { sandbox: true }`");
     expect(SYSTEM_PROMPT).toContain("`needs: { history: <commits> }`");
+  });
+
+  it("lists the five actions with their tiers and caps, and no others", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCaptainActions());
+    expect(SYSTEM_PROMPT).toContain(renderCaptainActionCaps());
+    for (const name of CAPTAIN_ACTION_NAMES) {
+      expect(SYSTEM_PROMPT).toContain("`" + name + "` (" + CAPTAIN_ACTION_TIERS[name] + ")");
+    }
+    expect(SYSTEM_PROMPT).toContain("a skill never adds an action or changes a tier");
+    // An action the list does not hold is no action: the report schema refuses it.
+    expect(SYSTEM_PROMPT).toContain("the factory refuses a report that names one it does not hold");
+  });
+
+  it("states the verb gate, and that the run reads the verb live again", () => {
+    expect(SYSTEM_PROMPT).toContain(renderCaptainVerbs());
+    expect(SYSTEM_PROMPT).toContain("with an optional `please`");
+    expect(SYSTEM_PROMPT).toContain("Any other first word asks for neither");
+    expect(SYSTEM_PROMPT).toContain("reads the verb again, from the comment it re-read live");
+  });
+
+  it("says a direction issue's feedback is no amendment to its board", () => {
+    expect(SYSTEM_PROMPT).toContain("On a direction issue");
+    expect(SYSTEM_PROMPT).toContain("does not read a request as an amendment to its board");
+    expect(SYSTEM_PROMPT).toContain("a plain comment");
+    expect(SYSTEM_PROMPT).toContain("`> Task` quote-reply");
   });
 
   it("renders the reference: every text a person can write, each with its access rule", () => {
@@ -347,7 +386,7 @@ describe("SYSTEM_PROMPT", () => {
       );
     }
     expect(SYSTEM_PROMPT).toContain("not a new permission");
-    expect(SYSTEM_PROMPT).toContain("you still only reply");
+    expect(SYSTEM_PROMPT).toContain("the actions list above decides what you may propose");
     expect(SYSTEM_PROMPT).toContain("never claim the asker can");
   });
 });

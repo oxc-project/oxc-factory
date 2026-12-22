@@ -26,6 +26,12 @@ export interface Trigger {
    * or a deletion since the delivery is seen.
    */
   comment: number;
+  /**
+   * The SHA-256 of the comment's body as delivered (`sha256Hex()`), never the text. The run
+   * compares it with the body it reads live and refuses a request whose body changed since
+   * (`readCaptainRequest()`), so an edit that keeps the mention steers nothing.
+   */
+  bodyHash: string;
   /** GitHub's `X-GitHub-Delivery`. Part of the run id, so redeliveries dedupe. */
   deliveryId: string;
   /**
@@ -41,6 +47,18 @@ export type Route = { trigger: Trigger } | { ignore: string };
 /** The Workflow instance id for a trigger: `[A-Za-z0-9_-]`, at most 100 characters. */
 export function captainRunId(trigger: Pick<Trigger, "issue" | "deliveryId">): string {
   return `captain-${trigger.issue}-${trigger.deliveryId}`;
+}
+
+/**
+ * The SHA-256 of `text`, as lowercase hex: one pure helper for every place the factory hashes a
+ * person's text instead of keeping it. `src/index.ts` hashes the delivered comment with it and the
+ * trigger carries that hash, the run compares it with the comment it reads live
+ * (`readCaptainRequest()`), and the captain proof hashes its request the same way, so no record
+ * carries anyone's words.
+ */
+export async function sha256Hex(text: string | null | undefined): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text ?? ""));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -63,12 +81,18 @@ export function isCaptainCommand(body: string | undefined): boolean {
  * edit, a deleted comment, another repository and every other event start nothing. Who may ask is
  * checked live by the run (`captainCommandProblem()`), because webhooks report private
  * organization members as contributors.
+ *
+ * `bodyHash` is the SHA-256 of the delivered comment's body (`sha256Hex()`), which `src/index.ts`
+ * computes before it routes, so the trigger carries the hash and never the text. A caller that
+ * only asks whether a delivery acts, as `relay.test.ts` does, leaves it out: the trigger then
+ * carries no hash, which no body's hash ever equals, so the run refuses that request as edited.
  */
 export function route(
   event: string,
   payload: WebhookPayload,
   repo: string,
   deliveryId: string,
+  bodyHash = "",
 ): Route {
   if (payload.repository?.full_name?.toLowerCase() !== repo.toLowerCase()) {
     return { ignore: `repository ${payload.repository?.full_name ?? "(none)"}` };
@@ -81,7 +105,8 @@ export function route(
   const comment = payload.comment;
   if (!comment) return { ignore: `${event} has no comment` };
   if (isBot(comment.user)) return { ignore: `comment author ${comment.user?.login} is a bot` };
-  if (!isCaptainCommand(comment.body)) {
+  const body = comment.body ?? "";
+  if (!isCaptainCommand(body)) {
     return { ignore: `comment does not start with ${CAPTAIN_COMMAND}` };
   }
   const target = kind === "issue" ? payload.issue : payload.pull_request;
@@ -90,6 +115,13 @@ export function route(
   const sender = payload.sender?.login;
   if (sender === undefined) return { ignore: `${event} names no sender` };
   return {
-    trigger: { issue: target.number, kind, comment: comment.id, deliveryId, sender },
+    trigger: {
+      issue: target.number,
+      kind,
+      comment: comment.id,
+      bodyHash,
+      deliveryId,
+      sender,
+    },
   };
 }

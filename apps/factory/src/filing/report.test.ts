@@ -112,9 +112,13 @@ describe("reportKey", () => {
       reportKey(stuckRunReport({ repo: REPO, issue: 225, task: "t01", run: RUN, agent: "build" })),
     ).toBe(`stuck:stuck:${REPO}#225/t01@${RUN}`);
     expect(reportKey(idlePullRequestReport({ repo: REPO, pr: 123 }))).toBe(`idle:idle:${REPO}#123`);
-    expect(reportKey(unansweredCommandReport({ repo: REPO, issue: 225, comment: 999 }))).toBe(
-      `command:unanswered:${REPO}#225@999`,
-    );
+    expect(
+      reportKey(unansweredCommandReport({ repo: REPO, issue: 225, comment: 999, run: RUN })),
+    ).toBe(`command:unanswered:${REPO}#225@999`);
+    // A /review names no comment: the run the queue started names it.
+    expect(
+      reportKey(unansweredCommandReport({ repo: REPO, issue: 225, comment: null, run: RUN })),
+    ).toBe(`command:unanswered:${REPO}#225@${RUN}`);
   });
 
   it("names the source of every kind", () => {

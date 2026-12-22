@@ -25,6 +25,14 @@ import { DurableObject } from "cloudflare:workers";
 import { repositories } from "../agents.ts";
 import { emptyLedger, noteIssue, notedKey, type FilingLedger } from "./budget.ts";
 import {
+  COMMAND_RECORD,
+  type CommandRecord,
+  type CommandWhere,
+  commandRecords,
+  withCommand,
+  withoutCommand,
+} from "./command.ts";
+import {
   filingDecision,
   type FilingAnswer,
   type FilingAsk,
@@ -215,6 +223,32 @@ export class FilingAgent extends DurableObject<Env> {
     const next = recordMainRead(previous, read);
     if (next !== null && next !== previous) await this.putRecord(MAIN_RECORD, next);
     return next;
+  }
+
+  /**
+   * The commands the queues recorded and no run has answered yet, oldest first (`./command.ts`).
+   * Review, captain and rebase record the writer's commands they take; the sweep files the ones
+   * whose run never answered, and the queue clears the ones its run did answer.
+   */
+  async commands(): Promise<CommandRecord[]> {
+    return commandRecords(await this.getRecord<unknown>(COMMAND_RECORD));
+  }
+
+  /**
+   * Records `command`, a command a queue accepted: one entry per run, so a delivery that records
+   * it again changes nothing. The queue that took it clears it when the run that answers it ends
+   * (`clearCommand()`).
+   */
+  async recordCommand(command: CommandRecord): Promise<void> {
+    await this.putRecord(COMMAND_RECORD, withCommand(await this.commands(), command));
+  }
+
+  /** Clears the records `where` names, and answers how many it cleared. */
+  async clearCommand(where: CommandWhere): Promise<number> {
+    const current = await this.commands();
+    const next = withoutCommand(current, where);
+    if (next.length !== current.length) await this.putRecord(COMMAND_RECORD, next);
+    return current.length - next.length;
   }
 
   /** A record a later task keeps by name: the red main (t05), the queue's commands (t12). */

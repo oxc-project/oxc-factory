@@ -2,7 +2,7 @@
 
 How each agent works, step by step, and how to use it on a repository.
 
-- [bump-deps](bump-deps.md): keeps dependencies and toolchain pins up to date.
+- [bump-deps](bump-deps.md): the weekly dependency upgrade, built as a one-task board.
 - [triage](triage.md): triages issues, hands confirmed bugs to the plan agent, and evaluates feature requests.
 - [review](review.md): reviews pull requests, and merges the ones it may merge.
 - [plan](plan.md): turns a direction issue into an approved task board, and schedules its build.
