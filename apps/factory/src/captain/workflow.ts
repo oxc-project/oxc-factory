@@ -34,6 +34,7 @@ import {
   deepenSandbox,
   prepareSandbox,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
@@ -504,6 +505,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       // The set is the agent's snapshot name, never the core skill's path: `load_skill` falls
       // back to `sets[snapshotName]` on a turn that named no set.
       await this.agent.storeSkills(runId, "captain", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, config.headSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,

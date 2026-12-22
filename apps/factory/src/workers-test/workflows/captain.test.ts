@@ -329,6 +329,52 @@ describe("the captain Workflow", () => {
     });
   });
 
+  it("gives a file's guides with read_file, in this repository alone", async () => {
+    const guided = await fakeGitHub().seedCommit({
+      message: "Add guides",
+      parents: [head],
+      files: {
+        "AGENTS.md": "The root guide.\n",
+        "docs/AGENTS.md": "The docs guide.\n",
+        "docs/a.md": "A note.\n",
+        ".agents/skills/captain/answer/SKILL.md": SKILL,
+        ".agents/captain.json": '{"repositories": ["oxc-project/oxc"]}',
+      },
+    });
+    fakeGitHub().seedBranch("main", guided);
+    const question = "what does the docs guide say?";
+    const ask = `@oxc-captain ${question}`;
+    const readA = (id: string, repo?: string) => ({
+      when: question,
+      times: 1,
+      toolCalls: [
+        {
+          name: "read_file",
+          args: { path: "/docs/a.md", ref: guided, ...(repo === undefined ? {} : { repo }) },
+          id,
+        },
+      ],
+    });
+    fakeModel().answers([
+      readA("read-other", "oxc-project/oxc"),
+      readA("read-own", REPO),
+      { when: question, toolCalls: [{ name: "think_final_answer", args: REPORT }] },
+    ]);
+    const comment = fakeGitHub().seedComment(ISSUE, { body: ask, user: "maintainer" }).id;
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d13g"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "d13g", comment, body: ask }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d13g"), "complete");
+
+    const answers = (fakeModel().requests[2]?.body.messages ?? []).filter(
+      (message) => message.role === "tool",
+    );
+    expect(answers).toHaveLength(2);
+    expect(JSON.stringify(answers[0])).not.toContain("repository_guides");
+    expect(JSON.stringify(answers[1])).toContain("The docs guide.");
+  });
+
   it("never lets the read token reach the sandbox, a tool result or a step result", async () => {
     const comment = seedRequest();
     const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d2"));

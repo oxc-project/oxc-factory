@@ -49,6 +49,7 @@ import {
   prepareSandbox,
   readPolicyFile,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import type { SkillIndexEntry } from "../skills.ts";
 import type { PlanAgent } from "./agent.ts";
@@ -1439,6 +1440,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const { github } = await connectApp(this.#creds, this.#repo);
       const read = await readSkillsAt(github, this.#repo, headSha, runId, "plan", SKILL_PATH);
       await this.agent.storeSkills(runId, "plan", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, headSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,
@@ -3636,6 +3638,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const { github } = await connectApp(this.#creds, this.#repo);
       const read = await readSkillsAt(github, this.#repo, headSha, runId, "plan", SKILL_PATH);
       await this.agent.storeSkills(runId, "plan", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, headSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,

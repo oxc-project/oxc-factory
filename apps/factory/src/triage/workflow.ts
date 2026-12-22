@@ -24,6 +24,7 @@ import {
   PREPARE_STEP,
   prepareSandbox,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
@@ -301,6 +302,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       const { github } = await connectApp(this.#creds, this.#repo);
       const read = await readSkillsAt(github, this.#repo, headSha, runId, "triage", skillPath);
       await this.agent.storeSkills(runId, "triage", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, headSha, runId);
       log("skill", {
         runId,
         path: skillPath,

@@ -266,6 +266,78 @@ describe("the triage Workflow", () => {
     }
   }, 120_000);
 
+  it("offers oxc's flat skills but the triage ones, and adds the guides a command's paths need", async () => {
+    const github = fakeGitHub();
+    const flat = (name: string) => `---\nname: ${name}\ndescription: ${name}\n---\nDo ${name}.\n`;
+    const head = await github.seedCommit({
+      message: "Lay the repository out as oxc",
+      parents: [github.branchTip("main")!],
+      files: {
+        "AGENTS.md": "The root guide.\n",
+        "crates/oxc_linter/AGENTS.md": "The linter guide.\n",
+        "crates/oxc_linter/src/lib.rs": "\n",
+        "crates/oxc_parser/AGENTS.md": "The parser guide.\n",
+        ".agents/environment.json": JSON.stringify({
+          setup: "true",
+          triage: { skill: "factory-triage" },
+        }),
+        ".agents/skills/factory-triage/SKILL.md": flat("factory-triage"),
+        ".agents/skills/insta-snapshots/SKILL.md": flat("insta-snapshots"),
+        ".agents/skills/triage/SKILL.md": flat("triage"),
+      },
+    });
+    github.seedBranch("main", head);
+    const read = "cat crates/oxc_linter/src/lib.rs";
+    fakeSandbox()
+      .scriptPrepare({ headSha: head })
+      .also([{ command: `bash -lc ${read}`, answer: { stdout: "fn main() {}\n" } }]);
+    github.seedIssue({ number: ISSUE, title: TITLE, body: "It crashes.", user: "reporter" });
+    const when = "Investigate it as the skill says";
+    fakeModel().answers([
+      {
+        when,
+        times: 1,
+        toolCalls: [{ name: "run_command", args: { command: read }, id: "read-1" }],
+      },
+      {
+        when,
+        times: 1,
+        toolCalls: [{ name: "run_command", args: { command: read }, id: "read-2" }],
+      },
+      { when, toolCalls: [{ name: "think_final_answer", args: INVESTIGATION }] },
+    ]);
+    const trigger = opened("delivery-guides");
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      const skills = (await run.step("read-skills")) as { index: readonly { name: string }[] };
+      expect(skills.index.map((entry) => entry.name)).toEqual(["insta-snapshots"]);
+      expect(JSON.stringify(skills)).not.toContain("guide");
+
+      await run.step("record-investigation");
+      await run.terminate();
+
+      const answers = (fakeModel().requests[2]?.body.messages ?? []).filter(
+        (message) => message.role === "tool",
+      );
+      expect(answers).toHaveLength(2);
+      const first = JSON.stringify(answers[0]);
+      expect(first).toContain("The root guide.");
+      expect(first).toContain("The linter guide.");
+      // Another crate's guide is listed, not loaded, and the second read brings none again.
+      expect(first).toContain("crates/oxc_parser/AGENTS.md");
+      expect(first).not.toContain("The parser guide.");
+      expect(JSON.stringify(answers[1])).toContain("fn main() {}");
+      expect(JSON.stringify(answers[1])).not.toContain("repository_guides");
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
   it("stands down when the issue gains a plan: label mid-run, posting nothing", async () => {
     // #107: a writer hands the issue to the plan agent while the run investigates. The label is
     // read live after the investigation (and again before a hand-off), and the run ends skipped:

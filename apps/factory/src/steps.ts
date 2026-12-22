@@ -7,7 +7,12 @@ import { NonRetryableError } from "cloudflare:workflows";
 import type { CaptainAgent, Deepened } from "./captain/agent.ts";
 import { captainHistoryDepth } from "./captain/limits.ts";
 import { isUnsupportedModeError } from "./changes.ts";
-import { defaultBranchHead, readEnvironment } from "./environment.ts";
+import {
+  defaultBranchHead,
+  readEnvironment,
+  readRepositoryConfig,
+  triageSkillPath,
+} from "./environment.ts";
 import { FACTORY_SKILL_FILES } from "./factory-skills.ts";
 import {
   Octokit,
@@ -20,6 +25,7 @@ import {
   type FileChange,
   type RepoRef,
 } from "./github.ts";
+import { readGuides } from "./guides-read.ts";
 import { describeError, log } from "./log.ts";
 import { MODELS_PATH, parseRepositoryModels, type ParsedRepositoryModels } from "./model.ts";
 import {
@@ -254,6 +260,9 @@ async function readModelsFile(
  * `cloudflare:workflows` import would keep it out of one. A core skill that is missing with no
  * bundled default, empty, not a file or too large fails the step without spending the retry; a
  * request error is rethrown, so `GITHUB_RETRY` retries it.
+ *
+ * The repository's config (`readRepositoryConfig()`, at the default branch's head) says which
+ * flat folder is the triage agent's core skill (`triage.skill`), so no other agent is offered it.
  */
 export async function readSkillsAt(
   github: Octokit,
@@ -263,6 +272,7 @@ export async function readSkillsAt(
   agent: SkillAgent,
   corePath: string,
 ): Promise<ReadSkills> {
+  const config = await readRepositoryConfig(github, `${ref.owner}/${ref.repo}`, runId);
   const read = await readSkills({
     github,
     ref,
@@ -271,6 +281,7 @@ export async function readSkillsAt(
     agent,
     corePath,
     factory: FACTORY_SKILL_FILES,
+    corePaths: [triageSkillPath(config.triage.skill)],
   });
   if (read.core.kind !== "file") {
     throw new NonRetryableError(coreSkillFailure(corePath, read.core));
@@ -281,6 +292,22 @@ export async function readSkillsAt(
     skills: read.skills,
     leftOut: read.leftOut,
   };
+}
+
+/**
+ * Reads the repository's guides (every `AGENTS.md`) at commit `sha`, the one the caller already
+ * trusts and reads its skills at, and stores them in the agent, whose tools add the ones that
+ * cover the files a turn opens (`src/guides.ts`). A run calls it in its read-skills step, so no
+ * step's result carries a guide's text.
+ */
+export async function storeGuidesAt(
+  agent: Pick<SandboxAgent, "storeGuides">,
+  github: Octokit,
+  ref: RepoRef,
+  sha: string,
+  runId: string,
+): Promise<void> {
+  await agent.storeGuides(runId, sha, await readGuides({ github, ref, sha, runId }));
 }
 
 /**

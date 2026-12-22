@@ -24,6 +24,10 @@ are until cutover. The factory runs one investigation instead of four stages, ke
 agent writes, and hands a confirmed bug to the plan agent; its skill still uses `ast-grep`,
 `cargo-insta` and the crate guides.
 
+oxc's other skills need no change: the factory offers every flat `.agents/skills/<name>/SKILL.md`
+to its agents, and gives them the root and crate `AGENTS.md` files as they open the crates'
+files.
+
 ## Apply steps
 
 1. **Copy the four files** into oxc as the table says, in one pull request.
@@ -71,6 +75,7 @@ agent writes, and hands a confirmed bug to the plan agent; its skill still uses 
    - delete `.github/workflows/triage.yml` and the `oxc-captain` App's secrets it used;
    - delete the bot's skill (`.agents/skills/triage/` with its step files), and, if you like, move
      the factory's skill there and drop `triage.skill` from `.agents/environment.json`;
+   - delete `.agents/skills/triage-bot-pr-writer/`, which is written for the bot's own output;
    - delete the bot's `triage:` labels that the factory does not use, and `triage: failed` if its
      description should be the factory's;
    - keep the bot installed for nothing else, or uninstall it.

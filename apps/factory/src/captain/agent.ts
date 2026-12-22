@@ -25,6 +25,7 @@ import { describeError, log } from "../log.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { type Disposition, QueuedSandboxAgent } from "../run-queue.ts";
 import type { CommandResult } from "../sandbox-agent.ts";
+import { withGuides } from "../guides.ts";
 import { LOAD_SKILL_TOOL } from "../skills.ts";
 import { WORKSPACE, truncateTail } from "../tools.ts";
 import { mayAskCaptain } from "./command.ts";
@@ -242,10 +243,26 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
       tools[name] = tool({
         description: read.description,
         inputSchema: read.parameters,
-        execute: (input: unknown) => read.run(input),
+        execute: async (input: unknown) => {
+          const answer = await read.run(input);
+          if (name !== "read_file") return answer;
+          const path = this.#ownPath(input);
+          return path === null ? answer : withGuides(answer, await this.guidesFor([path]));
+        },
       });
     }
     return { ...tools, ...super.getTools() };
+  }
+
+  /**
+   * The path a `read_file` call names in this repository, for the guides that cover it: null for
+   * another repository's file, whose guides this run does not hold.
+   */
+  #ownPath(input: unknown): string | null {
+    const { path, repo } = input as { path: string; repo?: string };
+    const own = this.repository().toLowerCase();
+    if (repo !== undefined && repo.trim().toLowerCase() !== own) return null;
+    return path.trim().replace(/^\/+/, "");
   }
 
   /** Each turn's step cap, and the tools it may call (`docs/…` §5). */

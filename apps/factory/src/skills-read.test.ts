@@ -454,6 +454,65 @@ describe("readCoreSkill", () => {
   });
 });
 
+describe("readSkills over oxc's own layout", () => {
+  /** The files under `.agents/skills/` on oxc's main, with the shadow pack's triage skill. */
+  const OXC = {
+    "factory-triage/SKILL.md": skillText("factory-triage"),
+    "insta-snapshots/SKILL.md": skillText("insta-snapshots"),
+    "migrate-oxfmt/SKILL.md": skillText("migrate-oxfmt"),
+    "migrate-oxlint/SKILL.md": skillText("migrate-oxlint"),
+    "migrate-oxlint/references/react-compiler.md": "# React Compiler\n",
+    "oxc-playground-url/SKILL.md": skillText("oxc-playground-url"),
+    "oxc-playground-url/scripts/decode.mjs": "export {};\n",
+    "oxc-playground-url/scripts/encode.mjs": "export {};\n",
+    "performance-lint-rules/SKILL.md": skillText("performance-lint-rules"),
+    "pr-writer/SKILL.md": skillText("pr-writer"),
+    "triage-bot-pr-writer/SKILL.md": skillText("triage-bot-pr-writer"),
+    "triage/SKILL.md": skillText("triage"),
+    "triage/reproduce.md": "# Reproduce\n",
+  };
+  const CONFIG = {
+    corePaths: [".agents/skills/factory-triage/SKILL.md"],
+    factory: [],
+  };
+  const OFFERED = [
+    "insta-snapshots",
+    "migrate-oxfmt",
+    "migrate-oxlint",
+    "oxc-playground-url",
+    "performance-lint-rules",
+    "pr-writer",
+    "triage-bot-pr-writer",
+  ];
+
+  it("offers every agent the flat skills, and neither triage skill", async () => {
+    const paths = {
+      build: CORE,
+      review: ".agents/skills/review/SKILL.md",
+      triage: ".agents/skills/factory-triage/SKILL.md",
+    } as const;
+    for (const agent of ["build", "review", "triage"] as const) {
+      const { github, reads } = stubGithub({ extras: OXC });
+      const read = await readOver(github, { ...CONFIG, agent, corePath: paths[agent] });
+      expect(read.index.map((entry) => entry.name)).toEqual(OFFERED);
+      expect(read.leftOut).toEqual([]);
+      expect(reads.filter((one) => one.startsWith("blob ")).sort()).toEqual(
+        OFFERED.map((name) => `blob blob-${name}/SKILL.md`),
+      );
+    }
+    expect(logs.warn).toEqual([]);
+  });
+
+  it("knows which skills have files of their own", async () => {
+    const read = await readOver(stubGithub({ extras: OXC }).github, CONFIG);
+    const folders = Object.values(read.skills).flatMap((skill) => skill.folder ?? []);
+    expect(folders.sort()).toEqual([
+      ".agents/skills/migrate-oxlint",
+      ".agents/skills/oxc-playground-url",
+    ]);
+  });
+});
+
 describe("readSkills with a core skill in a folder of its own", () => {
   const OWN = ".agents/skills/factory-triage/SKILL.md";
   const TRIAGE_BUNDLE: readonly SkillFile[] = [
