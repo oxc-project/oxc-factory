@@ -853,17 +853,19 @@ function timedOut(error: unknown, step: string | null): boolean {
 
 /**
  * The previous board as the plan's checks read it (`PreviousQuestions`): its questions, answers
- * and settled list, and the writers' comments that may reopen a settled question. Null when the
- * run read no board. The checks read it whether or not the issue's title and body changed, so a
- * dropped answer and a settled list past the cap are refused where the fix round can correct the
- * output.
+ * and settled list, the writers' comments that may reopen a settled question, and the approval
+ * `approval.json` records when the board was approved, which settles its recommendations as the
+ * approver's `accepted` answers (`carrySettled()`). Null when the run read no board. The checks
+ * read it whether or not the issue's title and body changed, so a dropped answer and a settled
+ * list past the cap are refused where the fix round can correct the output.
  */
 function previousQuestions(
   previousBoard: string | null,
   direction: Direction,
+  approval: ApprovalRecord | null,
 ): PreviousQuestions | null {
   const previous = previousAnswers(previousBoard);
-  return previous === null ? null : { previous, comments: direction.comments };
+  return previous === null ? null : { previous, comments: direction.comments, approval };
 }
 
 /**
@@ -1337,7 +1339,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         boardTip: current.tip,
         boardProblem: problem ?? undefined,
       });
-      return { direction, previousBoard, problem, boardTip: current.tip };
+      const approval = current.tip !== null && current.problem === null ? current.approval : null;
+      return { direction, previousBoard, problem, boardTip: current.tip, approval };
     });
     if ("skip" in loaded) return { status: "skipped", reason: loaded.skip };
     if ("refuse" in loaded) return this.#refuseLabel(step, runId, trigger, loaded.refuse);
@@ -1357,6 +1360,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // A label never carries: it re-plans the whole board (`carriesOnlyFeedback()`).
       run: "label",
       previous: null,
+      approval: loaded.approval,
     });
   }
 
@@ -1387,10 +1391,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       previous: Board | null;
       /** The answer run's resolved answers and feedback, when it recorded some. */
       resolved?: Resolved | null;
+      /**
+       * The previous board's approval record, when the branch held one: its `recommended`
+       * answers became the approver's `accepted` ones, so they ride the settled list and the
+       * prompts show them as taken (`carrySettled()`).
+       */
+      approval?: ApprovalRecord | null;
     },
   ): Promise<PlanResult> {
     const repo = this.#repository;
     const { direction, previousBoard } = loaded;
+    const approval = loaded.approval ?? null;
     // Earlier runs are on the issue as comments and on the board branch; this run starts a fresh
     // conversation. A step, so a replay never clears a prompt this run already submitted.
     await step.do("reset-conversation", () => this.agent.resetConversation());
@@ -1472,7 +1483,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     // The previous board and the writers' comments, as the questions round and the plan checks
     // read them (`previousQuestions()`).
-    const history = previousQuestions(previousBoard, direction);
+    const history = previousQuestions(previousBoard, direction, approval);
 
     // The questions round: a plan that depends on a design decision asks it before it plans a
     // task, and publishes a questions revision instead.
@@ -1484,6 +1495,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       index: skills.index,
       previousBoard,
       previous: history,
+      approval,
     });
     if (!asked.ok) return asked.result;
     if (asked.revision !== null) {
@@ -1493,6 +1505,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         headSha,
         boardTip: loaded.boardTip,
         previousBoard,
+        approval,
         content: { phase: "questions", revision: asked.revision },
       });
     }
@@ -1506,6 +1519,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         index: skills.index,
         direction,
         previousBoard,
+        approval,
       }),
       output: planOutputSchema,
       timeout: "60 minutes",
@@ -1583,6 +1597,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       headSha,
       boardTip: loaded.boardTip,
       previousBoard,
+      approval,
       content: { plan },
     });
   }
@@ -1812,8 +1827,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       /** The extras `load_skill` answers from, as the questions prompt's `<skills>` block lists. */
       index: readonly SkillIndexEntry[];
       previousBoard: string | null;
-      /** The previous board and its writers' comments, when the run read one. */
+      /** The previous board, its writers' comments and its approval, when the run read one. */
       previous: PreviousQuestions | null;
+      /** The previous board's approval record, which the prompt shows (`approvalLines()`). */
+      approval: ApprovalRecord | null;
     },
   ): Promise<{ ok: true; revision: QuestionsRevision | null } | { ok: false; result: PlanResult }> {
     const repo = this.#repository;
@@ -1830,6 +1847,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         index: input.index,
         direction: input.direction,
         previousBoard: input.previousBoard,
+        approval: input.approval,
       }),
       output: questionsOutputSchema,
       timeout: "30 minutes",
@@ -1877,8 +1895,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * status comment, and labels the issue `plan: ready`, so a writer can answer its questions or
    * approve it. The previous board's people's answers are carried to the questions asked again in
    * the same words (`carryAnswers()`), and every answered question rides the revision's settled
-   * list, whole with its answer, so `questions` asks only what is still open (`carrySettled()`);
-   * nothing is approved, so `plan: approved` goes.
+   * list, whole with its answer, so `questions` asks only what is still open (`carrySettled()`).
+   * When the previous board was approved (`approval`), its `recommended` answers settle as that
+   * approver's `accepted` ones, at the approval time. Nothing here is approved, so
+   * `plan: approved` goes.
    *
    * A carry re-plan's board comes ready-made (`mergeCarry()`): it is written as it is, but for
    * `planned_at`, which this run sets. Its questions, answers and questions round are the merge's,
@@ -1893,6 +1913,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       headSha: string;
       boardTip: string | null;
       previousBoard: string | null;
+      /** The previous board's approval record, whose recommendations settle as `accepted`. */
+      approval?: ApprovalRecord | null;
       content:
         | { phase: "questions"; revision: QuestionsRevision }
         | { plan: ValidPlan }
@@ -1937,6 +1959,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         previous: previous ?? { questions: [], answers: [] },
         questions: content.questions,
         comments: direction.comments,
+        approval: input.approval ?? null,
       });
       log("settled", {
         runId,

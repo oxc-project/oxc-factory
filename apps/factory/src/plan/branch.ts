@@ -82,7 +82,17 @@ export function isOwnRevision(
 export type BoardBranch =
   | { tip: null }
   | { tip: string; problem: string }
-  | { tip: string; problem: null; board: string | null; approved: boolean };
+  | {
+      tip: string;
+      problem: null;
+      board: string | null;
+      approved: boolean;
+      /**
+       * `approval.json`'s record, when the branch holds one: the approval a re-plan reads, whose
+       * `recommended` answers became the approver's `accepted` ones. Null when it holds none.
+       */
+      approval: ApprovalRecord | null;
+    };
 
 /**
  * Reads the board branch's history from `tip`, newest first, up to `MAX_REVISIONS`, and whether
@@ -115,7 +125,9 @@ export async function readHistory(
 
 /**
  * Reads the board branch: its tip, whether its history is the App's own
- * (`boardHistoryProblem`), and the `board.json` at the tip.
+ * (`boardHistoryProblem`), the `board.json` at the tip, and `approval.json`'s record when the
+ * branch holds one (`approval`, parsed; null when it holds none). A re-plan reads that record to
+ * settle the approved board's recommendations as its approver's `accepted` answers.
  */
 export async function readBoardBranch(
   github: Octokit,
@@ -126,11 +138,14 @@ export async function readBoardBranch(
   const read = await readCheckedBranch(github, ref, issue, botLogin);
   if (read.tip === null || read.problem !== null) return read;
   const { tip, files } = read;
+  const approvalBlob = files.get(APPROVAL_FILE);
   return {
     tip,
     problem: null,
     board: files.has(BOARD_FILE) ? await blobText(github, ref, files.get(BOARD_FILE)!) : null,
-    approved: files.has(APPROVAL_FILE),
+    approved: approvalBlob !== undefined,
+    approval:
+      approvalBlob === undefined ? null : parseApproval(await blobText(github, ref, approvalBlob)),
   };
 }
 
