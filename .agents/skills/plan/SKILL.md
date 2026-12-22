@@ -29,7 +29,7 @@ Return only these:
 - the tasks to drop, each with a `reason`. Only a task the feedback names as a whole may go: a done item is changed in its task, never dropped;
 - a new summary, when the feedback changes it.
 
-Everything else stays as it was: the other tasks, the questions, the answers and the out-of-scope list. Do not reword a question, and do not rename a task, to make room for the change.
+Everything else stays as it was: the other tasks, the questions, the answers, the picks and the out-of-scope list. A pick on the board stays as it is: record no new pick. Do not reword a question, and do not rename a task, to make room for the change.
 
 A done item's quote names that item alone. You may change only that item: give the task back with every other field and every other done item as the previous board has them.
 
