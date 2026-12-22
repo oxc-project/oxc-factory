@@ -138,8 +138,11 @@ GitHub-hosted runner.
   the report. `/triage` from someone who can push still re-runs it, and so does the author's reply
   on `triage: needs info`. After three failed runs in a row, comments start no more runs.
 - **Fast path.** `triage.fast_path` is on: an unassigned, reproduced, confidently diagnosed bug's
-  board is approved by the hand-off itself, so the build starts with no `plan: approved` wait. A
-  person still merges the pull request, and an assigned bug is still the assignee's.
+  board is approved by the hand-off itself, so the build starts with no `plan: approved` wait.
+  `triage.fast_path_paths` holds it to `crates/oxc_linter/**` and `apps/oxlint/**`, and
+  `triage.fast_path_max_open` caps the unfinished fast-path boards at 5. The area starts narrow:
+  oxc widens it only when another area proves itself there. A person still merges the pull request,
+  and an assigned bug is still the assignee's.
 - **Agents.** Only `triage` is on during the shadow week: `build`, `plan` and `review` are off
   until step 7, so nothing but the shadow investigation runs on oxc, and a `plan:` label or a pull
   request there starts no run. `bump-deps` stays off (oxc has Renovate), and so do `rebase`,
