@@ -3,7 +3,7 @@
  * plainly serializable (free-form values arrive as JSON strings), as server functions require.
  */
 
-import type { InstanceStatus } from "./server/cloudflare.ts";
+import type { InstanceStatus } from "./server/factory-api.ts";
 
 /** One row of an agent's runs list. */
 export interface RunSummary {

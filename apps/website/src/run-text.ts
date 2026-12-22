@@ -4,7 +4,7 @@
  * which a CI-like log reads in far fewer tokens than the JSON. Pure, so it is unit-tested.
  */
 import type { LogEntry, RunSummary, RunView } from "./run-view.ts";
-import type { InstanceStatus } from "./server/cloudflare.ts";
+import type { InstanceStatus } from "./server/factory-api.ts";
 
 /** How much of a command's output the default view keeps, from its end. */
 export const OUTPUT_TAIL_CHARS = 600;

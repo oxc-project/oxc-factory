@@ -3,7 +3,7 @@
  * Workers Logs events into a run's `LogEntry` lines. Pure, so it is unit-tested.
  */
 import type { LogEntry, RunStep, RunView } from "./run-view.ts";
-import type { Instance, TelemetryEvent } from "./server/cloudflare.ts";
+import type { Instance, TelemetryEvent } from "./server/factory-api.ts";
 
 export function toRunView(instance: Instance): RunView {
   const steps: RunStep[] = (instance.steps ?? [])

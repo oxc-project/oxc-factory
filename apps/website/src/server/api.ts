@@ -1,5 +1,5 @@
 /**
- * The read-only API, behind Cloudflare Access (pages are public): an agent's runs, and a
+ * The read-only API, public as the pages are: an agent's runs, and a
  * run's steps and log, the same data the pages show. Server-only.
  *
  * `?format=text` answers in plain text like `apps/factory/scripts/logs.ts` (`&verbose=1` keeps
@@ -8,7 +8,7 @@
  */
 import { findAgent, type Agent } from "../agents.ts";
 import { runText, runsText } from "../run-text.ts";
-import { CloudflareApiError } from "./cloudflare.ts";
+import { FactoryApiError } from "./factory-api.ts";
 import { readRun, readRuns } from "./run-data.ts";
 
 function json(body: unknown, status = 200): Response {
@@ -44,10 +44,9 @@ async function answer(
     return await read(agent);
   } catch (error) {
     console.error(error);
-    // The API's own message, without the request path, which names the account.
-    if (error instanceof CloudflareApiError) {
+    if (error instanceof FactoryApiError) {
       if (error.status === 404) return failure(request, "Not found", 404);
-      return failure(request, `Cloudflare API: ${error.detail}`, 502);
+      return failure(request, `Factory API: ${error.detail}`, 502);
     }
     return failure(request, error instanceof Error ? error.message : String(error), 502);
   }
