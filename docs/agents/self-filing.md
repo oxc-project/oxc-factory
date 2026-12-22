@@ -22,7 +22,7 @@ Filing is off until a repository asks for it with `agents.self_filing`, and the 
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------- |
 | `build:sandbox-lost` `build:error` `build:no-report` | A build the scheduler gave up on: the sandbox was lost, a step errored, or the turn returned no report.       | The factory's own |
 | `plan:planner`                                       | A plan run failed in the planner's own steps.                                                                 | The factory's own |
-| `review:post-incomplete`                             | A review found its sandbox gone on every retry, so it posted nothing.                                         | The factory's own |
+| `review:post-incomplete`                             | A review posted no verdict: its sandbox went on every retry, or every report's assessment said nothing.       | The factory's own |
 | `main:red`                                           | The default branch's own required checks read red. Starts the [hold](#the-hold).                              | The repository    |
 | `env:broken`                                         | Two environment builds in a row failed with the same inputs.                                                  | The repository    |
 | `stuck:stuck`                                        | A build run sits in one stage past that stage's own time limit, so nothing will finish it.                    | The factory's own |

@@ -111,7 +111,7 @@ export function commandRecords(value: unknown): CommandRecord[] {
  * How long past its run's own limits a command must stay recorded before the sweep files it: two
  * hours, a margin over limits that may under-count a run's turns. A captain's request may take six
  * 30-minute turns where `CAPTAIN_RUN_MS` counts three, and a review may take a second 60-minute
- * turn (`REVIEW_SANDBOX_RETRIES`), so a run still working is not filed as unanswered.
+ * turn (`REVIEW_TURN_RETRIES`), so a run still working is not filed as unanswered.
  */
 export const COMMAND_GRACE_MS = 2 * 60 * 60_000;
 

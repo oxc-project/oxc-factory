@@ -304,7 +304,12 @@ describe("reReviewed", () => {
     return { head: "b".repeat(40), runId: "review-15-build-bbbbbbbbbbbb", findings, judgements };
   }
 
-  const empty = { verdict: "approve" as const, summary: "Fixed.", findings: [], checks: [] };
+  const empty = {
+    verdict: "approve" as const,
+    summary: "The round fixed the finding, so the change stands.",
+    findings: [],
+    checks: [],
+  };
 
   it("reports a still-open finding again, with the previous text and the new reason", () => {
     const review = reReviewed(

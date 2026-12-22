@@ -8,11 +8,14 @@ import { changedPaths, retargetedReason } from "./merge.ts";
 import { headControlledByAuthor, type PullRequestContext } from "./pr.ts";
 import { escapeWrapperTags, renderFiles, renderPullRequest } from "./prompt.ts";
 import {
+  credibleAssessment,
   diffLines,
   effectiveVerdict,
+  MIN_ASSESSMENT_CHARS,
   mergeDecision,
   mergeKind,
   placeFindings,
+  renderIncomplete,
   renderNotMergedComment,
   renderReviewBody,
   reviewEvent,
@@ -227,6 +230,19 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
   };
 }
 
+describe("credibleAssessment", () => {
+  it("needs an assessment that says something", () => {
+    expect(credibleAssessment("Installs libatomic1 in the sandbox.")).toBe(true);
+    expect(credibleAssessment("x".repeat(MIN_ASSESSMENT_CHARS))).toBe(true);
+    expect(credibleAssessment("")).toBe(false);
+    expect(credibleAssessment(" \n\t ")).toBe(false);
+    // The word the report of #358 held: no assessment at all.
+    expect(credibleAssessment("placeholder")).toBe(false);
+    // Whitespace alone is not length.
+    expect(credibleAssessment("  " + "a  ".repeat(6))).toBe(false);
+  });
+});
+
 describe("effectiveVerdict", () => {
   it("does not count an approval with a blocking finding", () => {
     const blocking = { path: "a.ts", line: 1, severity: "blocking" as const, body: "Bug." };
@@ -234,6 +250,17 @@ describe("effectiveVerdict", () => {
     const suggestion = { ...blocking, severity: "suggestion" as const };
     expect(effectiveVerdict(review({ findings: [suggestion] }))).toBe("approve");
     expect(effectiveVerdict(review({ verdict: "comment" }))).toBe("comment");
+  });
+
+  it("does not count an approval whose assessment says nothing", () => {
+    expect(effectiveVerdict(review({ summary: "placeholder" }))).toBe("comment");
+    expect(effectiveVerdict(review({ summary: "" }))).toBe("comment");
+    expect(effectiveVerdict(review({ summary: " \n " }))).toBe("comment");
+    // A blocking finding is still the stronger answer.
+    const blocking = { path: "a.ts", line: 1, severity: "blocking" as const, body: "Bug." };
+    expect(effectiveVerdict(review({ summary: "placeholder", findings: [blocking] }))).toBe(
+      "request-changes",
+    );
   });
 });
 
@@ -253,6 +280,16 @@ describe("mergeKind", () => {
 describe("mergeDecision", () => {
   it("merges a maintainer's approved pull request", () => {
     expect(mergeDecision(input())).toEqual({ merge: true });
+  });
+
+  it("never merges on a report whose assessment says nothing", () => {
+    // The report of #358, as the review agent returned it: an approval with a placeholder
+    // assessment. It is not an approval, so the merge decision refuses it.
+    const report = review({ summary: "placeholder" });
+    expect(mergeDecision({ ...input(), verdict: effectiveVerdict(report) })).toEqual({
+      merge: false,
+      reason: "the review did not approve",
+    });
   });
 
   it("merges a bump-deps pull request that bumps each of the five kinds", () => {
@@ -1404,6 +1441,24 @@ describe("renderNotMergedComment", () => {
     const reason = retargetedReason("release/fix");
     expect(renderNotMergedComment("review-15-actions-1", SHA, reason, "review")).toContain(
       "its base branch changed to `release/fix` after the review read the old one.",
+    );
+  });
+});
+
+describe("renderIncomplete", () => {
+  it("says why no review was posted, in the factory's own words", () => {
+    const stopped = renderIncomplete("review-15-actions-1", SHA);
+    expect(stopped).toContain("its sandbox stopped before the review could finish");
+    expect(stopped).toContain("A writer can comment `/review` to run it again.");
+    const unjudged = renderIncomplete("review-15-actions-1", SHA, false, "assessment");
+    expect(unjudged).toContain("its report had no usable assessment of the change");
+    expect(unjudged).not.toContain("sandbox");
+    expect(unjudged).toContain("A writer can comment `/review` to run it again.");
+  });
+
+  it("offers the queue's retry on a run a merge label entered", () => {
+    expect(renderIncomplete("r", SHA, true, "assessment")).toContain(
+      "A writer can add `merge: run` or comment `/merge` to queue the merge again.",
     );
   });
 });

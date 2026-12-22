@@ -66,6 +66,9 @@ const COMMENTED_HEAD = "6".repeat(40);
 const LOST_HEAD = "7".repeat(40);
 const LOST_TWICE_HEAD = "8".repeat(40);
 const FILED_HEAD = "9".repeat(40);
+/** Heads of the tests that seed a report whose assessment says nothing: one each. */
+const PLACEHOLDER_HEAD = "c".repeat(40);
+const PLACEHOLDER_TWICE_HEAD = "d".repeat(40);
 /** The head whose own guides a review never gets. */
 const GUIDES_HEAD = "e".repeat(40);
 const FILING_FAILED_HEAD = "b".repeat(40);
@@ -519,7 +522,12 @@ describe("a re-review of a fix round's head", () => {
         toolCalls: [
           {
             name: "think_final_answer",
-            args: { verdict: "comment", summary: "Fine as it is.", findings: [], checks: [] },
+            args: {
+              verdict: "comment",
+              summary: "The review followed the base branch's skill only, and nothing else.",
+              findings: [],
+              checks: [],
+            },
           },
         ],
       },
@@ -575,7 +583,12 @@ describe("a re-review of a fix round's head", () => {
         toolCalls: [
           {
             name: "think_final_answer",
-            args: { verdict: "comment", summary: "Fine as it is.", findings: [], checks: [] },
+            args: {
+              verdict: "comment",
+              summary: "The review followed the base branch's skill only, and nothing else.",
+              findings: [],
+              checks: [],
+            },
           },
         ],
       },
@@ -607,7 +620,7 @@ describe("a re-review of a fix round's head", () => {
           name: "think_final_answer",
           args: {
             verdict: "approve",
-            summary: "Fine as it is.",
+            summary: "The note says why it exists, and the suggestion is done.",
             findings: [],
             checks: [],
           },
@@ -798,7 +811,7 @@ describe("a re-review of a fix round's head", () => {
           name: "think_final_answer",
           args: {
             verdict: "request-changes",
-            summary: "Say why.",
+            summary: "It still does not say why the note exists, so it needs another round.",
             findings: [
               { path: "docs/a.md", line: 2, severity: "blocking", body: "Say why it exists." },
             ],
@@ -846,6 +859,80 @@ describe("a re-review of a fix round's head", () => {
     },
   ];
 
+  /** A turn whose whole assessment is the word the report of #358 held. */
+  const placeholderTurn = [
+    {
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: { verdict: "approve", summary: "placeholder", findings: [], checks: [] },
+        },
+      ],
+      times: 1,
+    },
+  ];
+
+  it("reviews again when the report's assessment says nothing", async () => {
+    const head = await seedRepository(PLACEHOLDER_HEAD, [], PLACEHOLDER_HEAD);
+    await seedApprovedBoard(PLACEHOLDER_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PLACEHOLDER_HEAD },
+    });
+    fakeModel().answer(...placeholderTurn, {
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "comment",
+            summary: "The note says why it exists, and nothing else in the change needs a word.",
+            findings: [],
+            checks: [],
+          },
+        },
+      ],
+    });
+
+    const run = await start(trigger(PLACEHOLDER_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // One review, the retry's: the placeholder report was never posted.
+    expect(fakeSandbox().starts).toHaveLength(2);
+    expect(postedReviews()).toHaveLength(1);
+    expect(postedReviews()[0]).toContain("The note says why it exists");
+    expect(postedReviews()[0]).not.toContain("placeholder");
+  }, 120_000);
+
+  it("posts a fixed note, and no review, when every report's assessment says nothing", async () => {
+    const head = await seedRepository(PLACEHOLDER_TWICE_HEAD, [], PLACEHOLDER_TWICE_HEAD);
+    await seedApprovedBoard(PLACEHOLDER_TWICE_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PLACEHOLDER_TWICE_HEAD },
+    });
+    fakeModel().answer(...placeholderTurn, ...placeholderTurn);
+
+    const run = await start(trigger(PLACEHOLDER_TWICE_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // No review at all, and no merge: only the fixed note, which names the reason.
+    expect(postedReviews()).toEqual([]);
+    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("its report had no usable assessment");
+    expect(notes[0]).not.toContain("placeholder");
+    expect(await run.output()).toMatchObject({
+      status: "incomplete",
+      reason: "the review's report had no usable assessment",
+    });
+    expect(fakeGitHub().pullRequest(PR)?.merged).toBe(false);
+    // No verdict is recorded, so the scheduler reads the head as still pending.
+    const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.verdict(PLACEHOLDER_TWICE_HEAD),
+    );
+    expect(recorded).toBeNull();
+  }, 120_000);
+
   it("reviews again in a fresh sandbox when the review's sandbox stopped", async () => {
     const head = await seedRepository(LOST_HEAD, [], LOST_HEAD);
     await seedApprovedBoard(LOST_HEAD);
@@ -859,7 +946,12 @@ describe("a re-review of a fix round's head", () => {
       toolCalls: [
         {
           name: "think_final_answer",
-          args: { verdict: "approve", summary: "Fine as it is.", findings: [], checks: [] },
+          args: {
+            verdict: "approve",
+            summary: "The note says why it exists, so this is fine as it is.",
+            findings: [],
+            checks: [],
+          },
         },
       ],
     });
@@ -872,7 +964,7 @@ describe("a re-review of a fix round's head", () => {
     // One review, the retry's: the partial report was never posted.
     expect(fakeSandbox().starts).toHaveLength(2);
     expect(postedReviews()).toHaveLength(1);
-    expect(postedReviews()[0]).toContain("Fine as it is.");
+    expect(postedReviews()[0]).toContain("The note says why it exists, so this is fine as it is.");
     expect(postedReviews()[0]).not.toContain("partial");
   }, 120_000);
 
@@ -929,6 +1021,7 @@ describe("a re-review of a fix round's head", () => {
       pr: PR,
       rev: FILED_HEAD,
       run: reviewRunId(params),
+      why: "sandbox",
     });
     expect(await filingAgent(env, REPO).keyed(reportKey(report))).toEqual({
       repo: REPO,

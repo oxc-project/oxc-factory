@@ -26,7 +26,7 @@ export const reviewSchema = z.object({
   summary: z
     .string()
     .describe(
-      "Markdown, at most 3 sentences: your assessment. Whether the change is right and meets the task or description, the main risk, and what would change your verdict (or what a person merging must check by hand). When you do not approve, say why. Do not describe the change, list what you read or ran, or repeat your findings",
+      "Markdown, at most 3 sentences: your assessment. Whether the change is right and meets the task or description, the main risk, and what would change your verdict (or what a person merging must check by hand). When you do not approve, say why. Do not describe the change, list what you read or ran, or repeat your findings. An empty or one-word assessment is no review: it is never posted, and the turn is asked again",
     ),
   findings: z
     .array(
@@ -123,11 +123,32 @@ export function findingSeverity(severity: string): Finding["severity"] {
   return severity === "suggestion" || severity === "question" ? severity : "blocking";
 }
 
-/** The verdict the factory acts on: an approval with a blocking finding is not one. */
+/**
+ * Characters, whitespace collapsed, a review's assessment must have, so it says something: the
+ * floor the build agent's refusal reason has (`MIN_REASON_CHARS` in `../build/budget.ts`).
+ */
+export const MIN_ASSESSMENT_CHARS = 20;
+
+/**
+ * Whether a report's assessment says anything: `MIN_ASSESSMENT_CHARS` characters, whitespace
+ * collapsed, so an empty, blank or one-word field is none. Only its length is read, never its
+ * meaning, as `credibleRefusal()` reads a build's reason. A report whose assessment says nothing
+ * is never posted as a verdict and never counted as an approval: the run reviews again instead
+ * (`ReviewWorkflow`), and `effectiveVerdict()` refuses it whatever the run does.
+ */
+export function credibleAssessment(summary: string): boolean {
+  return Array.from(summary.replaceAll(/\s+/g, " ").trim()).length >= MIN_ASSESSMENT_CHARS;
+}
+
+/**
+ * The verdict the factory acts on: an approval with a blocking finding is not one, and neither is
+ * one whose assessment says nothing (`credibleAssessment()`), which is no approval at all.
+ */
 export function effectiveVerdict(review: Review): Verdict {
   if (review.verdict === "approve" && review.findings.some((f) => f.severity === "blocking")) {
     return "request-changes";
   }
+  if (review.verdict === "approve" && !credibleAssessment(review.summary)) return "comment";
   return review.verdict;
 }
 
@@ -627,16 +648,38 @@ export function incompleteMarker(runId: string): string {
 }
 
 /**
- * The note a run posts instead of a review when its sandbox stopped in every review turn: fixed
- * text, never the model's, so a partial review is never posted as a verdict.
+ * Why a run posted no review: every review turn's sandbox stopped (`sandbox`), or every turn's
+ * report had no usable assessment (`assessment`).
  */
-export function renderIncomplete(runId: string, headSha: string, queued = false): string {
+export type IncompleteReviewWhy = "sandbox" | "assessment";
+
+/** What the run says about an incomplete review of `why`, in a fixed phrase. */
+export function incompleteReason(why: IncompleteReviewWhy): string {
+  return why === "sandbox"
+    ? "the review's sandbox stopped"
+    : "the review's report had no usable assessment";
+}
+
+/**
+ * The note a run posts instead of a review when no review turn gave it one: fixed text, never the
+ * model's, so a partial review is never posted as a verdict.
+ */
+export function renderIncomplete(
+  runId: string,
+  headSha: string,
+  queued = false,
+  why: IncompleteReviewWhy = "sandbox",
+): string {
   const again = queued
     ? "A writer can add `merge: run` or comment `/merge` to queue the merge again."
     : "A writer can comment `/review` to run it again.";
+  const stopped =
+    why === "sandbox"
+      ? "its sandbox stopped before the review could finish"
+      : "its report had no usable assessment of the change";
   return [
     incompleteMarker(runId),
-    `The review of ${headSha.slice(0, 12)} is incomplete: its sandbox stopped before the review could finish, so no verdict was posted. ${again}`,
+    `The review of ${headSha.slice(0, 12)} is incomplete: ${stopped}, so no verdict was posted. ${again}`,
   ].join("\n\n");
 }
 

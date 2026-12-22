@@ -18,11 +18,11 @@ The steps:
    - findings, and each one asks for a change;
    - the checks it ran, which the review shows on one `Verified:` line.
 
-   An approval with a blocking finding counts as a request for changes.
+   An approval with a blocking finding counts as a request for changes, and an approval whose assessment says nothing is no approval at all (`effectiveVerdict()`).
 
    On the weekly upgrade's pull request, the prompt also says what to check (`BUMP_SECTION` in `src/review/prompt.ts`): every version change in the diff is named in the report; a raised `engines.node` names the dependency that needs it; each major upgrade cites a link to its own release notes for the new version; the lockfile follows from the upgrades the report names; and each source fix is the smallest change its upgrade needs, and weakens no check. What a release contains is not the review's to vet: pnpm's release age and `allowBuilds` carry that. What it cannot see is a blocking finding, so a person merges the pull request.
 
-   If the sandbox stops during the review, the agent's report is not used: it read a workspace that was gone. The factory starts a fresh sandbox at the same commit and runs the review again from a fresh conversation, once. If that sandbox stops too, it posts no review, only a fixed note that the review is incomplete and that a writer can comment `/review` to run it again. No verdict is recorded, so a build pull request's task stays in review until a writer's `/review` reviews it.
+   If the sandbox stops during the review, the agent's report is not used: it read a workspace that was gone. So is a report whose assessment says nothing: empty, blank, or shorter than `MIN_ASSESSMENT_CHARS` characters once its whitespace is collapsed, as the word `placeholder` is. A report like that judged nothing, and it is never posted and never counted as an approval. In either case the factory starts a fresh sandbox at the same commit and runs the review again from a fresh conversation, once. If the second turn's report is no better, it posts no review, only a fixed note that says the review is incomplete and why, and that a writer can comment `/review` to run it again. No verdict is recorded, so a build pull request's task stays in review until a writer's `/review` reviews it.
 
 4. The factory decides whether to merge, from the files that the commit changes against the base commit. Then it posts a GitHub review on that commit, with the decision in it. Findings are inline comments where the diff shows their lines. On the factory's own pull requests, GitHub allows only a comment.
 5. If the factory may merge, it waits up to 30 minutes for the required checks. Then it squash-merges exactly the reviewed commit. A failing optional check does not stop it.

@@ -50,7 +50,15 @@ describe("reportTitle", () => {
 
   it("titles every kind from its kind and its numbers", () => {
     expect(
-      reportTitle(incompleteReviewReport({ repo: REPO, pr: 123, rev: REV, run: "review-9-bbbb" })),
+      reportTitle(
+        incompleteReviewReport({
+          repo: REPO,
+          pr: 123,
+          rev: REV,
+          run: "review-9-bbbb",
+          why: "sandbox",
+        }),
+      ),
     ).toBe("Factory: #123 review posted nothing (post-incomplete)");
     expect(reportTitle(mainRedReport(REPO))).toBe("Factory: the default branch is red");
     expect(reportTitle(environmentBrokenReport(REPO, BROKEN) as Report)).toBe(
@@ -110,6 +118,18 @@ describe("reportBody", () => {
         `[The build agent on the website](${WEBSITE}/agents/build)`,
       ].join("\n"),
     );
+  });
+
+  it("says why a review posted nothing, in the factory's own words", () => {
+    const report = (why: "sandbox" | "assessment") =>
+      incompleteReviewReport({ repo: REPO, pr: 123, rev: REV, run: "review-9-bbbb", why });
+    expect(reportBody(report("sandbox"))).toContain(
+      "the review found its sandbox gone on every retry, so it posted no review",
+    );
+    expect(reportBody(report("assessment"))).toContain(
+      "the review's report had no usable assessment on every turn, so it posted no review",
+    );
+    expect(reportBody(report("assessment"))).not.toContain("sandbox");
   });
 
   it("leaves the link out when the website is unset or not a URL", () => {
