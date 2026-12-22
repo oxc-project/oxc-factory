@@ -59,8 +59,9 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "writer",
+      "fix_comment": 7943727132,
+      "fix_rounds": 2,
       "fix_rounds_given_back": 0,
       "head": "316a3f618bc8fcdca2f0f9e61f1200ceb4d165a1",
       "id": "t03",
@@ -68,7 +69,7 @@
       "reason": null,
       "review_counted": "316a3f618bc8fcdca2f0f9e61f1200ceb4d165a1",
       "run_key": "89d51df84226566a8c494c94a2a2f4350e621fec",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 0,
