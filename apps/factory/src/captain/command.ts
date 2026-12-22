@@ -1,8 +1,9 @@
 /**
  * The captain's request as the factory reads it back: the comment a trigger names, live. The run
  * (load-request) refuses unless it is still on that issue or pull request, still starts with the
- * mention, was written by a person, and that person may ask (`mayAskCaptain()`), read live. The webhook
- * payload's text is never read: the comment's id is, and GitHub says what the comment is now.
+ * mention, its body still hashes to the delivered one, was written by a person, and that person may
+ * ask (`mayAskCaptain()`), read live. The webhook payload's text is never used as the request: the
+ * comment's id and the hash of the body it delivered are, and GitHub says what the comment is now.
  */
 import {
   hasMaintainAccess,
@@ -12,7 +13,12 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { isBot, type User } from "../webhook.ts";
-import { CAPTAIN_COMMAND, isCaptainCommand, type CaptainCommentKind } from "./webhook.ts";
+import {
+  CAPTAIN_COMMAND,
+  isCaptainCommand,
+  sha256Hex,
+  type CaptainCommentKind,
+} from "./webhook.ts";
 
 /**
  * Why the factory does not answer a request: one fixed phrase each, so a log line or a run's
@@ -25,7 +31,7 @@ export type CaptainRefusal = "deleted" | "other" | "edited" | "author" | "no-mai
 const REASONS: Readonly<Record<CaptainRefusal, string>> = {
   deleted: `the ${CAPTAIN_COMMAND} comment was deleted`,
   other: `the ${CAPTAIN_COMMAND} comment is not on this issue or pull request`,
-  edited: `the ${CAPTAIN_COMMAND} comment was edited and no longer starts with ${CAPTAIN_COMMAND}`,
+  edited: `the ${CAPTAIN_COMMAND} comment was edited after it was delivered`,
   author: `the ${CAPTAIN_COMMAND} comment has no person as its author`,
   "no-maintain":
     "its author is neither a maintainer of the repository nor a member of its organization",
@@ -46,28 +52,36 @@ export interface ListedComment {
   user: User | null;
 }
 
-/** The request a run checks: which comment, and the issue or pull request it must be on. */
+/** The request a run checks: which comment, its issue or pull request, and the body's hash. */
 export interface CaptainRequest {
   issue: number;
   kind: CaptainCommentKind;
   comment: number;
+  /**
+   * The SHA-256 of the comment's body as delivered (`sha256Hex()`), which the comment read live
+   * must still match. An edit that keeps the mention and its author changes it, so it refuses.
+   */
+  bodyHash: string;
 }
 
 /**
  * Why `comment`, as GitHub has it now, does not stand for a request on `request`'s issue or pull
  * request, or null if it does: it is on that issue or pull request, still starts with the
- * mention, and was written by a person. Whether the person may ask is checked separately
- * (`captainCommandProblem()`).
+ * mention, its body still hashes to the delivered one, and a person wrote it. Whether the person
+ * may ask is checked separately (`captainCommandProblem()`).
  */
-export function captainCommentProblem(
+export async function captainCommentProblem(
   comment: ListedComment | null,
   request: CaptainRequest,
-): CaptainRefusal | null {
+): Promise<CaptainRefusal | null> {
   if (!comment) return "deleted";
   const url = request.kind === "review" ? comment.pull_request_url : comment.issue_url;
   const on = request.kind === "review" ? `/pulls/${request.issue}` : `/issues/${request.issue}`;
   if (!url?.endsWith(on)) return "other";
-  if (!isCaptainCommand(comment.body ?? "")) return "edited";
+  const body = comment.body ?? "";
+  // An edit that keeps the mention still changes the body, so its hash is what refuses it.
+  if (!isCaptainCommand(body)) return "edited";
+  if ((await sha256Hex(body)) !== request.bodyHash) return "edited";
   if (!comment.user || isBot(comment.user)) return "author";
   return null;
 }
@@ -124,7 +138,7 @@ export async function readCaptainRequest(
   request: CaptainRequest,
 ): Promise<CaptainRequestRead> {
   const comment = await readComment(github, ref, request);
-  const problem = captainCommentProblem(comment, request);
+  const problem = await captainCommentProblem(comment, request);
   if (problem) return { problem };
   // `captainCommentProblem()` refused a comment without a person as its author; this only narrows.
   const author = comment?.user?.login;

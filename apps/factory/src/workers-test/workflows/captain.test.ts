@@ -496,6 +496,31 @@ describe("the captain Workflow", () => {
     expect(readTokens()).toEqual([]);
   });
 
+  it("refuses a comment edited after its delivery, with no reply and no record", async () => {
+    // The delivery carries the body the maintainer wrote; the comment is then edited. The mention
+    // stays its first word and its author stays the same, so only the body's hash tells.
+    const comment = fakeGitHub().seedComment(ISSUE, { body: REQUEST, user: "maintainer" });
+    const delivery = commentDelivery({ deliveryId: "e1", comment: comment.id });
+    comment.body = `${REQUEST} The crash is on main.`;
+    // What the thread's record already holds, which this refused request must leave as it is.
+    const before = await (await captainAgent(ISSUE)).record();
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("e1"));
+    started.push(run);
+
+    const response = await post(delivery);
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("e1"), "complete");
+    expect(await run.output()).toEqual({
+      status: "refused",
+      reason: "the @oxc-captain comment was edited after it was delivered",
+    });
+
+    // No reply, no turn, and nothing added to the thread's record for the next request.
+    expect(posted()).toEqual([]);
+    expect(fakeModel().requests).toEqual([]);
+    expect(await (await captainAgent(ISSUE)).record()).toEqual(before);
+  });
+
   it("notes the request a newer one replaced, from the reply step, not the webhook", async () => {
     // The first run holds its turn in the model call, so the queue has one active run.
     fakeModel().hold();

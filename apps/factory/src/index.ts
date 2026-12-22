@@ -9,7 +9,7 @@ import {
   runnerCoordinator,
   triageAgent,
 } from "./agents.ts";
-import { route as routeCaptain } from "./captain/webhook.ts";
+import { route as routeCaptain, sha256Hex } from "./captain/webhook.ts";
 import { readRepositoryConfig, type RepositoryConfig } from "./environment.ts";
 import { weeklyRunId } from "./filing/weekly.ts";
 import type { WeeklyParams } from "./filing/weekly-workflow.ts";
@@ -383,7 +383,16 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   // The captain's mention is the captain's alone, so its route comes first: a request on a
   // `plan:` issue is never read as an answer, and one on a pull request is never a review. The
   // handler only enqueues: the run re-reads the comment, checks its author live and replies.
-  const captain = routeCaptain(event, payload, captainRepo ?? "", deliveryId);
+  // The delivered comment's hash, which the run compares with the comment it reads live: an edit
+  // that keeps the mention changes it, so the request no longer stands. The trigger carries the
+  // hash and never the text.
+  const captain = routeCaptain(
+    event,
+    payload,
+    captainRepo ?? "",
+    deliveryId,
+    await sha256Hex(payload.comment?.body),
+  );
   if ("trigger" in captain) {
     const trigger = captain.trigger;
     // A repository may turn the captain off: its delivery starts nothing, and the log says so.
