@@ -20,7 +20,7 @@ Write in simple English: short sentences and common words.
 - A summary a maintainer can approve in a minute: the goal, the approach and what changes for the people who use the project, in a short paragraph. The task table sits below it, so do not list the tasks.
 - Tasks a reviewer can review one at a time, each with one deliverable, usually one pull request, and a size: S (under an hour), M (a few hours) or L (a day or more). Split an L task whose parts can land on their own.
 - Dependencies only where a task needs another task's code. Tasks with no dependency between them may run at the same time, so their file areas must not overlap.
-- Questions only when the plan depends on the answer, each with a recommendation and options that are clearly different, answerable in one line. Keep an answered question unchanged, so its answer stays on the board.
+- Questions only when the plan depends on the answer, each with a recommendation and options that are clearly different, answerable in one line. Keep an answered question unchanged, so its answer stays on the board. A value the direction or a writer asks for and does not give — a cap, a limit, a threshold, a default, a name — is a detail question: give it 2 to 4 options and a recommendation, and write the briefs its answer changes as `per qN`, so the answer reaches the build beside the brief. A value a writer already gave is used as given: ask nothing for it and record no pick. A value that only shapes how a task's code is written inside its area, such as a local name or a test fixture, stays with the build. When the plan cannot ask — the open questions reach the cap, or a fix turn asks no question — record the value in `picks` instead: one entry with its `id` (`p1`, `p2`, ...), the `task` it affects, the `value`, what the ask `follows_from` in the direction, and a `reason`. A `value` is at most 100 characters, and `follows_from` and `reason` at most 200 each. A new pick takes the next id no pick on the previous board used: ids never restart at `p1`.
 
 ## File areas
 
@@ -35,7 +35,7 @@ Make each one possible to check: a named test next to the code, a doc section up
 
 ## Feedback on tasks
 
-When the factory asks only for the tasks a maintainer's feedback changes, return only those, the follow-ons one hop away with a reason, the tasks to add or drop with a reason, and a new summary when it changes. Everything else stays as it was. When the feedback needs more than that, return a broader change alone, with one short reason.
+When the factory asks only for the tasks a maintainer's feedback changes, return only those, the follow-ons one hop away with a reason, the tasks to add or drop with a reason, and a new summary when it changes. Everything else stays as it was. When the feedback needs more than that, return a broader change alone, with one short reason. A pick on the board stays as it is: record no new pick, and plan by a pick a writer answered, since that is a value a writer gave.
 
 ## Rules to plan around
 
