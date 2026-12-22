@@ -15,7 +15,7 @@ import type { TurnSteps } from "../build/budget.ts";
 import type { SkillCatalog } from "agents/skills";
 import type { Direction } from "../plan/direction.ts";
 import { SYSTEM_PROMPT, planPrompt } from "../plan/prompt.ts";
-import type { SkillFile } from "../skills.ts";
+import { alreadyActive, type SkillFile } from "../skills.ts";
 import type { ChangeCase, PlanCase } from "./case.ts";
 import { turnSkills, withCatalog } from "./skills.ts";
 import {
@@ -457,9 +457,10 @@ async function runTool(
         const input = readToolInput(loadSkillInput, call.input);
         if (!input.ok) return `Error: ${input.error}`;
         const { name } = input.input;
+        if (state.loaded.includes(name)) return alreadyActive(name);
         const answer = state.catalog?.activate(name);
         if (!answer?.ok) return `Error: ${answer?.error.message ?? `Skill not found: ${name}`}`;
-        if (!state.loaded.includes(name)) state.loaded.push(name);
+        state.loaded.push(name);
         return answer.value;
       }
       default:

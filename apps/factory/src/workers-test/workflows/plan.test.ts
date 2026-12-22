@@ -2749,13 +2749,13 @@ describe("the plan Workflow", () => {
     const requests = fakeModel().requests;
     // The planner's prompt lists the extra below its core skill, and never its path.
     expect(systemText(requests[1])).toContain("- lint: Run the linter before you plan.");
-    // The first load answered with the skill's text; so did the second.
+    // The first load answered with the skill's text; the second said it was already loaded.
     const toolResults = (index: number) =>
       JSON.stringify(
         (requests[index]?.body.messages ?? []).filter((message) => message.role === "tool"),
       );
     expect(toolResults(2)).toContain("Run `vp lint` first.");
-    expect(toolResults(3)).toContain("Run `vp lint` first.");
+    expect(toolResults(3)).toContain("already loaded in this turn");
   }, 120_000);
 
   it("keeps a run's skills across resetConversation, and gives another run none", async () => {

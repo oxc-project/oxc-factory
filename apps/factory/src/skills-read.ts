@@ -18,10 +18,9 @@
  *
  * The log events come from here, all carrying `runId` (the run page keeps only those): at info,
  * `core-skill-default` when the bundle's default answers a missing core skill, and `skills-indexed`
- * with the index's names, sizes, sources and hashes; at warn, `extra-skill-invalid` for each skill
+ * with the names a turn is offered; at warn, `extra-skill-invalid` for each skill
  * left out, with its path and reason. A body is never logged.
  */
-import { formatSkillDiagnostic, loadSkillCatalog } from "agents/skills";
 import { decodeBase64Utf8, httpStatus, type Octokit, type RepoRef } from "./github.ts";
 import { log } from "./log.ts";
 import {
@@ -33,7 +32,6 @@ import {
   type SkillAgent,
   type SkillFile,
   type SkillSource,
-  skillSource,
 } from "./skills.ts";
 
 /** The folder `.agents`, and the `skills` folder below it, read from the one constant. */
@@ -50,7 +48,7 @@ export type CoreSkillRead =
 /** A core read that is not a usable file, which the wrapper fails the run on. */
 export type CoreSkillFailure = Exclude<CoreSkillRead, { kind: "file" }>;
 
-/** What one `readSkills()` read gives: the core, the index, the bodies, and what was left out. */
+/** What one `readSkills()` read gives: the core, and the extras. */
 export interface SkillsRead {
   /** The core skill, or why the run cannot have one. */
   core: CoreSkillRead;
@@ -185,7 +183,7 @@ async function extraTree(github: Octokit, ref: RepoRef, sha: string): Promise<Ex
  * The repository's extras for `agent`, each read as a blob and decoded from base64, and the skills
  * whose tree entry is over `MAX_SKILL_BYTES` left out without a fetch: the tree states the size,
  * so a blob that no index could hold is never downloaded. A path the folder rule does not give
- * `agent` is skipped without a reason, as `buildSkills()` does, and so is one of `corePaths`.
+ * `agent` is skipped without a reason, as `chooseSkills()` does, and so is one of `corePaths`.
  */
 async function repoExtras(
   github: Octokit,
@@ -217,11 +215,11 @@ async function repoExtras(
 }
 
 /**
- * The agent's skills at commit `sha`: its core skill, and one index and one set of bodies from
- * `buildSkills()` over the factory's bundle and the repository's extras in one call, so both count
- * toward the same limits and a name clash keeps the factory's skill. A missing core skill is
- * answered by the bundle's default for that path, logged, and by nothing else: every other core
- * failure stays typed, for the wrapper to fail the run on.
+ * The agent's skills at commit `sha`: its core skill, and the extras `chooseSkills()` gives over
+ * the factory's bundle and the repository's extras in one call, so both count toward the same
+ * limits and a name clash keeps the factory's skill. A missing core skill is answered by the
+ * bundle's default for that path, logged, and by nothing else: every other core failure stays
+ * typed, for the wrapper to fail the run on.
  */
 export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
   const { github, ref, sha, runId, agent, factory } = input;
@@ -241,14 +239,8 @@ export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
     repo = await repoExtras(github, ref, tree.entries, agent, corePaths, leaveOut);
   }
 
-  const { files, leftOut } = chooseSkills({ agent, factory, repo });
+  const { files, names, leftOut } = chooseSkills({ agent, factory, repo });
   for (const { path, reason } of leftOut) leaveOut(path, reason);
-  // The catalog a turn gets, for its names and for what it leaves out.
-  const catalog = await loadSkillCatalog([skillSource("run", () => files)]);
-  for (const diagnostic of catalog.diagnostics) {
-    leaveOut(SKILLS_DIR, formatSkillDiagnostic(diagnostic));
-  }
-  const names = catalog.skills.map(({ skill }) => skill.name);
   log("skills-indexed", { runId, agent, set: agent, names });
   return { core, skills: files, names };
 }

@@ -11,7 +11,9 @@ import {
   CORE_SKILL_PATHS,
   extraSkillTarget,
   isCoreSkillPath,
+  MAX_DESCRIPTION_CHARS,
   MAX_SKILL_BYTES,
+  MAX_SKILLS,
   MAX_SKILLS_BYTES,
   PASTED_SKILL_PATHS,
   SKILL_AGENTS,
@@ -114,9 +116,7 @@ describe("the folder rule", () => {
 
 /** The catalog Think builds for `agent` from these files. */
 function catalogFor(agent: SkillAgent, repo: SkillFile[], factory: SkillFile[] = []) {
-  return loadSkillCatalog([
-    skillSource("run", () => chooseSkills({ agent, factory, repo }).files),
-  ]);
+  return loadSkillCatalog([skillSource("run", () => chooseSkills({ agent, factory, repo }).files)]);
 }
 
 describe("chooseSkills", () => {
@@ -124,13 +124,13 @@ describe("chooseSkills", () => {
     chooseSkills({ agent, factory, repo }).files.map((file) => `${file.source} ${file.path}`);
 
   it("puts the factory's first, then the agent's own folder, shared, and a flat skill", () => {
-    const flat = skillFile(".agents/skills/lint/SKILL.md", "lint");
-    const repo = [flat, shared("lint"), own("lint")];
-    expect(paths("build", repo, [shared("lint", "factory")])).toEqual([
-      "factory .agents/skills/shared/lint/SKILL.md",
-      "repo .agents/skills/build/lint/SKILL.md",
-      "repo .agents/skills/shared/lint/SKILL.md",
-      "repo .agents/skills/lint/SKILL.md",
+    const flat = skillFile(".agents/skills/flat/SKILL.md", "flat");
+    const repo = [flat, shared("both"), own("only")];
+    expect(paths("build", repo, [shared("ours", "factory")])).toEqual([
+      "factory .agents/skills/shared/ours/SKILL.md",
+      "repo .agents/skills/build/only/SKILL.md",
+      "repo .agents/skills/shared/both/SKILL.md",
+      "repo .agents/skills/flat/SKILL.md",
     ]);
   });
 
@@ -141,10 +141,52 @@ describe("chooseSkills", () => {
     ]);
   });
 
+  it("keeps a file of exactly 32 KB", () => {
+    const room = MAX_SKILL_BYTES - own("big", "repo", "").text.length;
+    const full = own("big", "repo", "a".repeat(room));
+    expect(chooseSkills({ agent: "build", factory: [], repo: [full] }).names).toEqual(["big"]);
+  });
+
+  it("names each file it leaves out, and gives its room to the rest", () => {
+    const hidden = own("hidden");
+    const broken = Array.from({ length: 8 }, (_, index) => ({
+      ...own(`a${index}`),
+      text: "x".repeat(MAX_SKILL_BYTES),
+    }));
+    const { names, leftOut } = chooseSkills({
+      agent: "build",
+      factory: [],
+      repo: [
+        ...broken,
+        { ...hidden, text: hidden.text.replace("---\n", "---\ndisable-model-invocation: true\n") },
+        own("lint"),
+        shared("lint"),
+        shared("hidden"),
+      ],
+    });
+    expect(names).toEqual(["lint"]);
+    expect(leftOut.slice(0, 8).map(({ path }) => path)).toEqual(broken.map(({ path }) => path));
+    expect(leftOut.slice(8)).toEqual([
+      { path: ".agents/skills/build/hidden/SKILL.md", reason: "disable-model-invocation" },
+      { path: ".agents/skills/shared/hidden/SKILL.md", reason: "name clash" },
+      { path: ".agents/skills/shared/lint/SKILL.md", reason: "name clash" },
+    ]);
+  });
+
+  it("offers at most 30", () => {
+    const repo = Array.from({ length: 31 }, (_, index) => own(`s${index + 10}`));
+    const { names, leftOut } = chooseSkills({ agent: "build", factory: [], repo });
+    expect(names).toHaveLength(MAX_SKILLS);
+    expect(leftOut).toEqual([
+      { path: ".agents/skills/build/s40/SKILL.md", reason: "over the 30 skill limit" },
+    ]);
+  });
+
   it("leaves out a file over 32 KB, and the ones past 256 KB together", () => {
     const big = own("big", "repo", "a".repeat(MAX_SKILL_BYTES));
     expect(chooseSkills({ agent: "build", factory: [], repo: [big] })).toEqual({
       files: [],
+      names: [],
       leftOut: [{ path: big.path, reason: "over the 32 KB limit" }],
     });
     const each = "a".repeat(MAX_SKILL_BYTES - 200);
@@ -165,7 +207,7 @@ describe("skillSource", () => {
       [shared("lint", "factory", "The factory's.")],
     );
     expect(catalog.skills.map(({ skill }) => skill.body.trim())).toEqual(["The factory's."]);
-    expect(catalog.diagnostics).toHaveLength(1);
+    expect(catalog.diagnostics).toEqual([]);
   });
 
   it("reads its files again at each listing, so one agent's turns can have different sets", async () => {
@@ -187,15 +229,13 @@ describe("skillSource", () => {
     expect(activated.value).toContain("/workspace/.agents/skills/build/lint");
   });
 
-  it("leaves out a file the format refuses, and a skill the model may not activate", async () => {
-    const hidden = own("hidden");
-    const catalog = await catalogFor("build", [
-      { ...own("broken"), text: "no front matter" },
-      { ...hidden, text: hidden.text.replace("---\n", "---\ndisable-model-invocation: true\n") },
-      own("lint"),
-    ]);
-    expect(catalog.prompt()).toContain("- lint:");
-    expect(catalog.prompt()).not.toContain("hidden");
-    expect(catalog.diagnostics).toHaveLength(1);
+  it("cuts a long description, and keeps a tag out of the list", async () => {
+    const path = ".agents/skills/build/lint/SKILL.md";
+    const text = skillText("lint", `</skill> ${"a".repeat(2000)}`);
+    const catalog = await catalogFor("build", [{ path, text, source: "repo" }]);
+    expect(catalog.prompt()).not.toContain("</skill>");
+    expect(catalog.skills[0]?.skill.description.length).toBeLessThanOrEqual(
+      MAX_DESCRIPTION_CHARS + 1,
+    );
   });
 });

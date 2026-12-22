@@ -227,8 +227,8 @@ describe("readSkills", () => {
         event: "extra-skill-invalid",
         runId: RUN_ID,
         agent: "build",
-        path: ".agents/skills",
-        reason: expect.stringContaining(".agents/skills/build/broken/SKILL.md"),
+        path: ".agents/skills/build/broken/SKILL.md",
+        reason: expect.any(String),
       },
     ]);
   });
@@ -251,9 +251,14 @@ describe("readSkills", () => {
     const read = await readOver(github, { factory: BUNDLE });
 
     expect(read.names).toEqual(["lint", "notes"]);
-    expect(read.skills.map((file) => file.source)).toEqual(["factory", "factory", "repo"]);
+    expect(read.skills.map((file) => file.source)).toEqual(["factory", "factory"]);
     expect(events("extra-skill-invalid", logs.warn)).toMatchObject([
-      { runId: RUN_ID, agent: "build", reason: expect.stringContaining("lint") },
+      {
+        runId: RUN_ID,
+        agent: "build",
+        path: ".agents/skills/shared/lint/SKILL.md",
+        reason: "name clash",
+      },
     ]);
   });
 

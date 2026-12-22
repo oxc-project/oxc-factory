@@ -10,10 +10,9 @@
 import { z } from "zod";
 import { MAX_FIX_FINDINGS, MAX_FIX_TEXT, type FixFindings } from "../review/planned.ts";
 import type { Verdict } from "../review/report.ts";
+import { MAX_DESCRIPTION_CHARS, MAX_SKILLS } from "../skills.ts";
 
-/** The most a case states of its skills: the format's own limit, and what one turn needs. */
-const MAX_CASE_DESCRIPTION = 1024;
-const MAX_CASE_SKILLS = 30;
+/** The most loads a case expects of its turn. */
 const MAX_CASE_LOADS = 8;
 
 /** The agents the eval runs a case through. */
@@ -111,7 +110,7 @@ export interface CaseFix {
 export interface CaseSkill {
   /** The name `activate_skill` takes; it must be the name of the skill's folder. */
   name: string;
-  /** What the skill is for, at most `MAX_CASE_DESCRIPTION` characters. */
+  /** What the skill is for, at most `MAX_DESCRIPTION_CHARS` characters. */
   description: string;
   /** The skill's text, as `activate_skill` answers it. */
   body: string;
@@ -253,18 +252,18 @@ const loadsSchema = z
   .array(z.string().regex(SKILL_NAME, "must be lowercase words joined by dashes"))
   .max(MAX_CASE_LOADS);
 
-/** A skill a case carries (`CaseSkill`), with the limits `buildSkills()` would hold it to. */
+/** A skill a case carries (`CaseSkill`), with the limits `chooseSkills()` would hold it to. */
 const caseSkillSchema = z
   .object({
     name: z.string().regex(SKILL_NAME, "must be lowercase words joined by dashes"),
-    description: z.string().trim().min(1).max(MAX_CASE_DESCRIPTION),
+    description: z.string().trim().min(1).max(MAX_DESCRIPTION_CHARS),
     body: z.string().trim().min(1),
   })
   .strict();
 
 const skillsSchema = z
   .array(caseSkillSchema)
-  .max(MAX_CASE_SKILLS)
+  .max(MAX_SKILLS)
   .refine(
     (skills) => new Set(skills.map((skill) => skill.name)).size === skills.length,
     "must not name one skill twice",

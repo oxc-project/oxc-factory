@@ -39,7 +39,9 @@ A skill's folder may hold scripts or reference files that its body names, as `sc
 
 ### The limits
 
-One extra's file is at most 32 KB, and all of an agent's extras together at most 256 KB, since one storage entry holds them. A file past either is left out, with the limit as its reason in the log, and the run goes on. There is no limit on how many skills a turn loads.
+An agent is offered at most 30 extras, the factory's and the repository's together. One extra's file is at most 32 KB, and all of them together at most 256 KB, since one storage entry holds them. A file past a limit is left out, with the limit as its reason in the log, and the run goes on. The list cuts a description at 1,024 characters, the format's own limit.
+
+There is no limit on how many skills a turn loads, but a second load of the same skill in a turn gets a short note instead of its text.
 
 ### Where a skill is read from
 

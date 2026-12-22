@@ -4,6 +4,8 @@ import {
   type ChatErrorContext,
   type ChatResponseResult,
   type ThinkSession,
+  type ToolCallContext,
+  type ToolCallDecision,
   type ToolCallResultContext,
   type TurnConfig,
   type TurnContext,
@@ -79,7 +81,7 @@ import {
   takeGuides,
   withGuides,
 } from "./guides.ts";
-import { ACTIVATE_SKILL, skillSource, type SkillFile } from "./skills.ts";
+import { ACTIVATE_SKILL, alreadyActive, skillSource, type SkillFile } from "./skills.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { createCompaction } from "./compaction.ts";
 import { snapshotRegistry, type StoredSnapshot } from "./snapshots.ts";
@@ -311,7 +313,7 @@ const GIVEN_GUIDES_KEY = "givenGuides";
 export interface StoredSkills {
   /** The run these sets belong to. `activate_skill` answers only while this is the current run. */
   runId: string;
-  /** Each set's skills, by name, keyed by the set's name. */
+  /** Each set's skill files, keyed by the set's name. */
   sets: Record<string, readonly SkillFile[]>;
 }
 
@@ -775,12 +777,27 @@ export abstract class SandboxAgent extends Think<Env> {
     return error;
   }
 
+  /**
+   * Answers a second load of a skill in one turn with a note: compaction cannot shorten the turn
+   * in progress, so repeats could fill the context.
+   */
+  override beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
+    if (ctx.toolName !== ACTIVATE_SKILL) return;
+    const { name } = ctx.input as { name: string };
+    if (this.#turn?.metrics.skillsLoaded.includes(name)) {
+      return { action: "substitute", output: alreadyActive(name) };
+    }
+  }
+
   /** Counts the turn's tool calls and the ones that threw, for its `turn-end` log. */
   override afterToolCall(ctx: ToolCallResultContext): void {
     const turn = this.#turn;
     if (turn && turn.requestId === ctx.requestId) addToolCall(turn.metrics, ctx.success !== false);
     if (ctx.toolName === ACTIVATE_SKILL && ctx.success !== false) {
-      this.ctx.waitUntil(this.#skillActivated(String((ctx.input as { name?: unknown }).name)));
+      const { name } = ctx.input as { name: string };
+      if (!turn?.metrics.skillsLoaded.includes(name)) {
+        this.ctx.waitUntil(this.#skillActivated(name));
+      }
     }
   }
 
@@ -908,7 +925,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * still lists the index its prompt carries.
    *
    * The set is always the agent's `snapshotName`, never a core skill's path such as
-   * `captain/answer`: `#loadSkill()` falls back to `sets[this.snapshotName]`.
+   * `captain/answer`: `#turnSkillSet()` falls back to `sets[this.snapshotName]`.
    */
   async storeSkills(runId: string, set: string, skills: readonly SkillFile[]): Promise<void> {
     const stored = await this.ctx.storage.get<StoredSkills>(SKILLS_KEY);
@@ -955,7 +972,7 @@ export abstract class SandboxAgent extends Think<Env> {
    * Records which of the run's skill sets this turn's `activate_skill` calls answer from, and the
    * workflow's prompt step name (`implement`, `self-review`, ...) that `skill-loaded` reports, in
    * its own storage key: a continuation calls `setStepBudget()` again, which replaces the whole
-   * `TurnSteps` record, so the record cannot live there. `#loadSkill()` ignores a record whose
+   * `TurnSteps` record, so the record cannot live there. `#turnSkillSet()` ignores a record whose
    * `runId` is not the current run's: one build Durable Object serves every attempt and fix round
    * of a task, so a record an earlier run left still names `review` when a fix round starts.
    */

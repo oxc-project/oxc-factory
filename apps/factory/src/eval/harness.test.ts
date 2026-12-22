@@ -182,7 +182,7 @@ describe("runPlanTurn", () => {
     );
     expect(results[0]).toContain('<skill_content name="workers-test">');
     expect(results[0]).toContain(CASE_SKILL.body);
-    expect(results[1]).toBe(results[0]);
+    expect(results[1]).toContain("already loaded in this turn");
     expect(results[2]).toMatch(/^Error: .*no-such-skill/);
   });
 

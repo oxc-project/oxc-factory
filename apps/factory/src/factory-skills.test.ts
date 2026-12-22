@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { parseSkill } from "agents/skills";
-import {
-  factoryCoreSkill,
-  factorySkillFiles,
-  FACTORY_SKILL_FILES,
-} from "./factory-skills.ts";
+import { factoryCoreSkill, factorySkillFiles, FACTORY_SKILL_FILES } from "./factory-skills.ts";
 import {
   chooseSkills,
   CORE_SKILL_PATHS,

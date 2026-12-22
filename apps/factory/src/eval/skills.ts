@@ -1,7 +1,8 @@
 /**
  * The skills a case's turn may load with `activate_skill`: the skills the case carries, and the extras
  * at the case's clone (`.agents/skills/<agent>/<name>/` and `.agents/skills/shared/`), as one
- * catalog. The harness gives it to the turn, so a model reads the same list and gets the same answers in the eval as in a run.
+ * catalog. The harness gives it to the turn, so a model reads the same list and gets the same
+ * answers in the eval as in a run.
  *
  * The clash rule is the factory's own, inverted: the order of `chooseSkills()` keeps the factory's skill over
  * the repository's, and here the case's skills are the ones that stand in for the factory's. A

@@ -271,8 +271,8 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
     return {
       ...base,
       maxSteps: CAPTAIN_STEP_BUDGET,
-      // `activate_skill` is active on every turn, before a sandbox exists: the index the answer
-      // prompt lists is what a turn loads from, and the load answers from the agent's own store.
+      // `activate_skill` is active before a sandbox exists, since its skills come from the agent's
+      // own store. Think offers it only when the run has a skill to load.
       activeTools: [
         ...READ_TOOL_NAMES,
         ACTIVATE_SKILL,

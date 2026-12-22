@@ -153,8 +153,8 @@ export function isReportMessage(message: SessionMessage): boolean {
 }
 
 /**
- * Whether a summary must never carry `message`'s content: wrapped data, or a turn's report. A
- * `activate_skill` answer wraps `<skill name="…">`, but it sits in a tool part's output, which
+ * Whether a summary must never carry `message`'s content: wrapped data, or a turn's report. An
+ * `activate_skill` answer wraps `<skill_content name="…">`, but it sits in a tool part's output, which
  * `wrappedTags()` does not read, so it never marks its message protected: `renderMessage()`
  * replaces that output and keeps the message's other tool calls.
  */

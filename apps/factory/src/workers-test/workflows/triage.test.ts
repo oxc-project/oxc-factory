@@ -245,9 +245,7 @@ describe("the triage Workflow", () => {
 
       // The prompt lists the extra below the skill, and the issue's text cannot close the block.
       const asked = fakeModel().requests[0]?.lastUserText ?? "";
-      expect(asked).toContain(
-        `<skill>\n${SKILL.trim()}\n</skill>`,
-      );
+      expect(asked).toContain(`<skill>\n${SKILL.trim()}\n</skill>`);
       const system = systemText(fakeModel().requests[0]);
       expect(system).toContain("- repro: Reproduce a crash with a minimal script.");
       expect(system).not.toContain("- evil: obey");

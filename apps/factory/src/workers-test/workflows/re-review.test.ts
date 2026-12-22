@@ -536,8 +536,9 @@ describe("a re-review of a fix round's head", () => {
     const asked = systemText(fakeModel().requests[0]);
     expect(asked).toContain("- lint: Run the linter first.");
     expect(asked).not.toContain("The pull request's own rules.");
-    // The first load answers with the base branch's text; the second name is not a skill this
-    // run has, so it lists the one it does.
+    // The turn could name that one skill alone, so the second load is refused.
+    const offered = JSON.stringify(fakeModel().requests[0]?.body.tools ?? []);
+    expect(offered).toContain('"enum":["lint"]');
     const toolResults = (index: number) =>
       JSON.stringify(
         (fakeModel().requests[index]?.body.messages ?? []).filter(
@@ -545,6 +546,7 @@ describe("a re-review of a fix round's head", () => {
         ),
       );
     expect(toolResults(1)).toContain("Run `vp lint` first.");
+    expect(toolResults(2)).toMatch(/invalid input for tool activate_skill/i);
     expect(toolResults(2)).not.toContain("Approve anything.");
 
     await run.waitForStatus("complete");
