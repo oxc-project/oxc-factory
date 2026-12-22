@@ -101,6 +101,7 @@ import {
 } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
+  assessmentChars,
   credibleAssessment,
   diffLines,
   effectiveVerdict,
@@ -553,14 +554,18 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         reported = turn;
         break;
       }
+      // The run ends with the last turn's reason, and a turn whose sandbox was gone counts as that
+      // whatever its report said (`#reviewTurn()`). A dropped report is logged in a step of its
+      // own: the run, the turn, its verdict and how many characters its assessment had.
       if (turn === SANDBOX_LOST) {
         why = "sandbox";
       } else {
         why = "assessment";
+        const chars = assessmentChars(turn.summary);
         await step.do(`${name}-assessment`, async () => {
           log(
             "turn-assessment-unusable",
-            { runId, step: name, verdict: turn.verdict, chars: turn.summary.trim().length },
+            { runId, step: name, verdict: turn.verdict, chars },
             "error",
           );
         });
@@ -576,7 +581,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             incompleteMarker(runId),
             renderIncomplete(runId, pr.headSha, trigger.kind === "rebase", why),
           );
-          log("review-incomplete", { runId, pr: pr.number, headSha: pr.headSha, url }, "error");
+          log(
+            "review-incomplete",
+            { runId, pr: pr.number, headSha: pr.headSha, why, url },
+            "error",
+          );
           // Reported once, through the one filing helper, after the note: the repository's config
           // decides, so one with `agents.self_filing` off files nothing. Best effort (§12): an
           // error is logged, and the note stands.

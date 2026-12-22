@@ -199,7 +199,8 @@ function answerReview(args: unknown): void {
 /** The review the second test's model posts: one blocking finding, so no merge. */
 const REVIEW_FINDING = {
   verdict: "request-changes",
-  summary: "The upgrade changes a pnpm setting, which a bump task may not.",
+  summary:
+    "The upgrade changes a pnpm setting, which a bump task may not, so a person must merge this one by hand.",
   findings: [
     {
       path: "pnpm-workspace.yaml",
@@ -214,7 +215,8 @@ const REVIEW_FINDING = {
 /** The review the first test's model posts: an approval with nothing to fix. */
 const REVIEW_APPROVED = {
   verdict: "approve",
-  summary: "Every version moved within the bump rules.",
+  summary:
+    "Every version moved within the bump rules, and the lockfile follows from them, so this merges as it stands.",
   findings: [],
   checks: ["vp run ready passed"],
 };

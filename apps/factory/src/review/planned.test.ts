@@ -306,7 +306,8 @@ describe("reReviewed", () => {
 
   const empty = {
     verdict: "approve" as const,
-    summary: "The round fixed the finding, so the change stands.",
+    summary:
+      "The round fixed the finding, so the change stands, and nothing else in the change needs a word from me.",
     findings: [],
     checks: [],
   };
@@ -347,7 +348,8 @@ describe("reReviewed", () => {
     };
     const review = {
       verdict: "request-changes" as const,
-      summary: "No.",
+      summary:
+        "It still does not say why the note exists, so it needs another round before it can merge.",
       findings: [reported],
       checks: [],
     };

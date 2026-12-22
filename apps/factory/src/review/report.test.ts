@@ -34,7 +34,8 @@ const SHA = "8c79f1f232351812ea917f1f38fd8b9508dba0af";
 function review(overrides: Partial<Review> = {}): Review {
   return {
     verdict: "approve",
-    summary: "Installs libatomic1 in the sandbox.",
+    summary:
+      "Installs libatomic1 in the sandbox, which vp run ready needs, and nothing else in the change needs a word.",
     findings: [],
     checks: ["vp run ready"],
     ...overrides,
@@ -231,36 +232,55 @@ function input(overrides: Partial<MergeInput> = {}): MergeInput {
 }
 
 describe("credibleAssessment", () => {
-  it("needs an assessment that says something", () => {
-    expect(credibleAssessment("Installs libatomic1 in the sandbox.")).toBe(true);
+  it("needs an assessment of at least the limit, its whitespace collapsed", () => {
+    expect(
+      credibleAssessment(
+        "Installs libatomic1 in the sandbox, which vp run ready needs, and nothing else in the change needs a word.",
+      ),
+    ).toBe(true);
     expect(credibleAssessment("x".repeat(MIN_ASSESSMENT_CHARS))).toBe(true);
+    expect(credibleAssessment("x".repeat(MIN_ASSESSMENT_CHARS - 1))).toBe(false);
     expect(credibleAssessment("")).toBe(false);
     expect(credibleAssessment(" \n\t ")).toBe(false);
     // The word the report of #358 held: no assessment at all.
     expect(credibleAssessment("placeholder")).toBe(false);
-    // Whitespace alone is not length.
-    expect(credibleAssessment("  " + "a  ".repeat(6))).toBe(false);
+    // Runs of whitespace collapse to one space, so padding is no length.
+    expect(credibleAssessment("a" + " ".repeat(500) + "b")).toBe(false);
+    // The limit is on the collapsed assessment, not on the raw field.
+    expect(credibleAssessment("a ".repeat(50))).toBe(false);
+    expect(credibleAssessment("a".repeat(50) + " " + "b".repeat(49))).toBe(true);
   });
 });
 
 describe("effectiveVerdict", () => {
+  const blocking = { path: "a.ts", line: 1, severity: "blocking" as const, body: "Bug." };
+
   it("does not count an approval with a blocking finding", () => {
-    const blocking = { path: "a.ts", line: 1, severity: "blocking" as const, body: "Bug." };
     expect(effectiveVerdict(review({ findings: [blocking] }))).toBe("request-changes");
     const suggestion = { ...blocking, severity: "suggestion" as const };
     expect(effectiveVerdict(review({ findings: [suggestion] }))).toBe("approve");
     expect(effectiveVerdict(review({ verdict: "comment" }))).toBe("comment");
   });
 
-  it("does not count an approval whose assessment says nothing", () => {
-    expect(effectiveVerdict(review({ summary: "placeholder" }))).toBe("comment");
-    expect(effectiveVerdict(review({ summary: "" }))).toBe("comment");
-    expect(effectiveVerdict(review({ summary: " \n " }))).toBe("comment");
+  it("counts no verdict of a report whose assessment says nothing", () => {
+    for (const verdict of ["approve", "request-changes", "comment"] as const) {
+      for (const summary of ["", " \n\t ", "placeholder", "x".repeat(MIN_ASSESSMENT_CHARS - 1)]) {
+        expect(effectiveVerdict(review({ verdict, summary }))).toBe("comment");
+      }
+    }
     // A blocking finding is still the stronger answer.
-    const blocking = { path: "a.ts", line: 1, severity: "blocking" as const, body: "Bug." };
     expect(effectiveVerdict(review({ summary: "placeholder", findings: [blocking] }))).toBe(
       "request-changes",
     );
+  });
+
+  it("counts each verdict of a report whose assessment is at the limit", () => {
+    const at = "x".repeat(MIN_ASSESSMENT_CHARS);
+    expect(effectiveVerdict(review({ verdict: "approve", summary: at }))).toBe("approve");
+    expect(effectiveVerdict(review({ verdict: "request-changes", summary: at }))).toBe(
+      "request-changes",
+    );
+    expect(effectiveVerdict(review({ verdict: "comment", summary: at }))).toBe("comment");
   });
 });
 

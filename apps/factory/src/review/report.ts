@@ -16,6 +16,13 @@ import { bumpRefusal, type BumpEvidence } from "./bump.ts";
 import { importsDenied, type ImportEvidence } from "./imports.ts";
 import { retargetedReason } from "./merge.ts";
 
+/**
+ * Characters, whitespace collapsed, a review's assessment must have, so it says something: the
+ * word `placeholder` has 11, and the report of #358 held nothing else. The build agent's refusal
+ * reason has its own floor (`MIN_REASON_CHARS` in `../build/budget.ts`).
+ */
+export const MIN_ASSESSMENT_CHARS = 100;
+
 /** What the agent returns after reviewing. Every field is required but `previous`. */
 export const reviewSchema = z.object({
   verdict: z
@@ -26,7 +33,7 @@ export const reviewSchema = z.object({
   summary: z
     .string()
     .describe(
-      "Markdown, at most 3 sentences: your assessment. Whether the change is right and meets the task or description, the main risk, and what would change your verdict (or what a person merging must check by hand). When you do not approve, say why. Do not describe the change, list what you read or ran, or repeat your findings. An empty or one-word assessment is no review: it is never posted, and the turn is asked again",
+      `Markdown, at most 3 sentences, at least ${MIN_ASSESSMENT_CHARS} characters: your assessment. Whether the change is right and meets the task or description, the main risk, and what would change your verdict (or what a person merging must check by hand). When you do not approve, say why. Do not describe the change, list what you read or ran, or repeat your findings. A shorter assessment does not count: an empty, blank or one-word one, like "placeholder", is no review, so it is never posted and the turn is asked again`,
     ),
   findings: z
     .array(
@@ -123,32 +130,32 @@ export function findingSeverity(severity: string): Finding["severity"] {
   return severity === "suggestion" || severity === "question" ? severity : "blocking";
 }
 
-/**
- * Characters, whitespace collapsed, a review's assessment must have, so it says something: the
- * floor the build agent's refusal reason has (`MIN_REASON_CHARS` in `../build/budget.ts`).
- */
-export const MIN_ASSESSMENT_CHARS = 20;
-
-/**
- * Whether a report's assessment says anything: `MIN_ASSESSMENT_CHARS` characters, whitespace
- * collapsed, so an empty, blank or one-word field is none. Only its length is read, never its
- * meaning, as `credibleRefusal()` reads a build's reason. A report whose assessment says nothing
- * is never posted as a verdict and never counted as an approval: the run reviews again instead
- * (`ReviewWorkflow`), and `effectiveVerdict()` refuses it whatever the run does.
- */
-export function credibleAssessment(summary: string): boolean {
-  return Array.from(summary.replaceAll(/\s+/g, " ").trim()).length >= MIN_ASSESSMENT_CHARS;
+/** How many characters an assessment has, its runs of whitespace collapsed to one space. */
+export function assessmentChars(summary: string): number {
+  return Array.from(summary.replaceAll(/\s+/g, " ").trim()).length;
 }
 
 /**
- * The verdict the factory acts on: an approval with a blocking finding is not one, and neither is
- * one whose assessment says nothing (`credibleAssessment()`), which is no approval at all.
+ * Whether a report is usable: its assessment has `MIN_ASSESSMENT_CHARS` characters, whitespace
+ * collapsed, so an empty, blank or one-word field is not usable. It reads the length and never the
+ * meaning, as `credibleRefusal()` reads a build's reason, and it holds for every verdict and for a
+ * re-review's judgements alike. A report it refuses is never posted as a verdict, never recorded
+ * and never counted as an approval: the run drops it, findings and judgements included, and
+ * reviews again (`ReviewWorkflow`); `effectiveVerdict()` refuses it whatever the run does.
+ */
+export function credibleAssessment(summary: string): boolean {
+  return assessmentChars(summary) >= MIN_ASSESSMENT_CHARS;
+}
+
+/**
+ * The verdict the factory acts on: an approval with a blocking finding is not one, and a report
+ * whose assessment says nothing (`credibleAssessment()`) is no verdict at all, whatever it said.
  */
 export function effectiveVerdict(review: Review): Verdict {
   if (review.verdict === "approve" && review.findings.some((f) => f.severity === "blocking")) {
     return "request-changes";
   }
-  if (review.verdict === "approve" && !credibleAssessment(review.summary)) return "comment";
+  if (!credibleAssessment(review.summary)) return "comment";
   return review.verdict;
 }
 

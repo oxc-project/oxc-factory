@@ -18,16 +18,16 @@ Filing is off until a repository asks for it with `agents.self_filing`, and the 
 
 ## The kinds it files
 
-| Report                                               | When                                                                                                          | Files in          |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `build:sandbox-lost` `build:error` `build:no-report` | A build the scheduler gave up on: the sandbox was lost, a step errored, or the turn returned no report.       | The factory's own |
-| `plan:planner`                                       | A plan run failed in the planner's own steps.                                                                 | The factory's own |
-| `review:post-incomplete`                             | A review posted no verdict: its sandbox went on every retry, or every report's assessment said nothing.       | The factory's own |
-| `main:red`                                           | The default branch's own required checks read red. Starts the [hold](#the-hold).                              | The repository    |
-| `env:broken`                                         | Two environment builds in a row failed with the same inputs.                                                  | The repository    |
-| `stuck:stuck`                                        | A build run sits in one stage past that stage's own time limit, so nothing will finish it.                    | The factory's own |
-| `idle:idle`                                          | One of the App's pull requests sat a day with no push, review or comment by a person, and waits on no person. | The repository    |
-| `command:unanswered`                                 | A command a queue took has had no answer from the factory, past the run's own timeouts.                       | The factory's own |
+| Report                                               | When                                                                                                                           | Files in          |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------- |
+| `build:sandbox-lost` `build:error` `build:no-report` | A build the scheduler gave up on: the sandbox was lost, a step errored, or the turn returned no report.                        | The factory's own |
+| `plan:planner`                                       | A plan run failed in the planner's own steps.                                                                                  | The factory's own |
+| `review:post-incomplete`                             | A review posted no verdict: its sandbox went on every retry, or every report's assessment said nothing. The issue names which. | The factory's own |
+| `main:red`                                           | The default branch's own required checks read red. Starts the [hold](#the-hold).                                               | The repository    |
+| `env:broken`                                         | Two environment builds in a row failed with the same inputs.                                                                   | The repository    |
+| `stuck:stuck`                                        | A build run sits in one stage past that stage's own time limit, so nothing will finish it.                                     | The factory's own |
+| `idle:idle`                                          | One of the App's pull requests sat a day with no push, review or comment by a person, and waits on no person.                  | The repository    |
+| `command:unanswered`                                 | A command a queue took has had no answer from the factory, past the run's own timeouts.                                        | The factory's own |
 
 The weekly dependency upgrade's issue is the factory's own too, and carries `factory: self-filed`. It is not a problem report: it spends none of the day's budget ([bump-deps](bump-deps.md)).
 
