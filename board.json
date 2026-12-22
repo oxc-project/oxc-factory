@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 365,
+  "direction": {
+    "title": "A review with an empty or placeholder assessment is retried, never counted as an approval",
+    "sha256": "a85054d6fcd1473dc8f5aa1a116bb743b0a04d7deff75f0fb2186406ee5a3b17",
+    "updated_at": "2026-12-22T04:42:15Z"
+  },
+  "base_sha": "791df47642fa39c6c1b425645c86ca1ad1fe8683",
+  "plan_run": "bug-365-triage-365-actions-50973620012",
+  "planned_at": "2026-12-22T04:42:23.374Z",
+  "summary": "Issue #365 reports a bug the triage agent confirmed and reproduced, built as one task without a plan.",
+  "questions": [],
+  "out_of_scope": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "A review with an empty or placeholder assessment is retried, never counted as an approval",
+      "depends_on": [],
+      "files": [
+        "**"
+      ],
+      "brief": "**What the triage agent found.** The review agent twice returned a report whose whole assessment was the single word \"placeholder\", and the factory posted it, counted it as an approval and merged #358 (61 files, deployed to main). Every code claim in the report checks out at 791df47: `reviewSchema.summary` accepts any string, `effectiveVerdict()` and `mergeDecision()` never read the assessment, and `ReviewWorkflow` retries only a lost sandbox, so a vacuous report is posted, recorded and merged on. I reproduced the decision path on the pure functions with a script, and both merges the report names are in main's git history; the guard has never existed (the schema is unchanged since the review agent was added in #16), so this is a long-standing hole rather than a regression.\n\n**Reproduction.**\n\n```\nThe GitHub side (the posted reviews, the merge three minutes later) needs the deployed Workers and the App, so it cannot be replayed here; I reproduced the report's core claim — a placeholder report is accepted, posted and merged on — on the pure functions the run uses, and corroborated the two merges from git history.\n\n1. Wrote `apps/factory/scratch-365.ts` (deleted afterwards): it parses `{ verdict: \"approve\", summary: \"placeholder\", findings: [], checks: [] }` — the #358 report as described — with `reviewSchema`, runs `effectiveVerdict()` on it, feeds that verdict to `mergeDecision()` for an eligible maintainer pull request, renders the review body with `renderReviewBody()`, and contrasts `credibleRefusal(\"placeholder\")`.\n2. `cd apps/factory && vpx scratch-365.ts` → output below.\n3. `git log --oneline -1 e3f4fb9` and `git log --oneline --all | grep \"(#334)\"` → both merged pull requests are in main's history.\n4. `vp test src/review/report.test.ts` → 58 passed; the suite documents this behavior as intended today (`mergeDecision(input())` merges an approval; `effectiveVerdict` reads only findings).\n\nThe reviews' texts on GitHub could not be fetched (the sandbox has no credentials and the unauthenticated API was rate-limited), so the exact assessments rest on the report; the code path that honors them is confirmed in the sandbox.\n```\n\n```\n1. reviewSchema accepts a 'placeholder' assessment: true\n2. effectiveVerdict() of that report: approve\n3. mergeDecision() on that approval: { merge: true }\n4. the posted review's assessment line: placeholder\n5. for contrast, credibleRefusal('placeholder') counts a refusal as: false\n\ngit history corroborates both merges the report names:\ne3f4fb9 refactor(factory): serve extra skills through Think's own skill support (#358)\n5b2c1f3 Workers test of the weekly loop, cron to merge (#334)\n\nvp test src/review/report.test.ts → 58 passed (the current suite pins exactly this behavior).\n```\n\n**Root cause.** A validation hole in the review agent's report path, confirmed at every point the issue names. Not a regression: `summary` has been a bare string since the review agent was added (`b6e617f`, PR #16) — the guard has never existed.\n\n- `apps/factory/src/review/report.ts:26-30` — `reviewSchema.summary` is a plain `z.string()`: only its `.describe()` asks for an assessment, so `\\\"\\\"`, whitespace or `placeholder` parses as a valid report.\n- `apps/factory/src/review/report.ts:127-131` — `effectiveVerdict()` lowers an approval only when it carries a blocking finding; it never reads `summary`.\n- `apps/factory/src/review/report.ts:299` — `mergeDecision()` reads the verdict and the pull request's shape, never the assessment, so a vacuous approval merges.\n- `apps/factory/src/review/workflow.ts:541-548` — the review loop takes any schema-validated report (`if (turn !== SANDBOX_LOST) { reported = turn; break; }`); only a lost sandbox reruns the turn (`REVIEW_SANDBOX_RETRIES = 1`, `workflow.ts:210`). A minimum on the schema is not an option, as the issue says: a report that misses the schema makes `step.prompt` throw (`workflow.ts:399`), which fails the whole run with nothing posted.\n- Every text about an incomplete review hardcodes the sandbox reason: `renderIncomplete()` (`report.ts:633-641`), the run result and `run-end` log (`workflow.ts:590,594`, `\\\"the review's sandbox stopped\\\"`), the filed `ReviewReport`, which has no reason field (`filing/report.ts:140-148`), and `reportPhrase()` (`filing/text.ts:78`, \\\"found its sandbox gone on every retry\\\").\n- The build agent already guards this exact class of degenerate model report: `credibleRefusal()` (`build/budget.ts:147-150`, `MIN_REASON_CHARS = 20` at `budget.ts:130`) ignores a \\\"not built\\\" report whose reason is too short — added by PR #84, \\\"Retry a build refusal made without work or a reason\\\". The review agent has no counterpart; a re-review already fails c​losed on unjudged blocking findings (`reReviewed()`, `review/planned.ts:297`), but a first report is trusted whatever its assessment says.\n\n**Files it names.** `apps/factory/src/review/report.ts`, `apps/factory/src/review/workflow.ts`, `apps/factory/src/review/report.test.ts`, `apps/factory/src/filing/report.ts`, `apps/factory/src/filing/text.ts`, `apps/factory/src/filing/report.test.ts`, `apps/factory/src/filing/text.test.ts`, `apps/factory/src/workers-test/workflows/re-review.test.ts`, `apps/factory/src/workers-test/workflows/weekly-loop.test.ts`, `docs/agents/review.md`, `docs/agents/self-filing.md`, `AGENTS.md`",
+      "done": [
+        "The bug in issue #365 no longer reproduces, with a test that shows it."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "replan": false,
+  "answers_read_through": 0,
+  "source": "bug"
+}
