@@ -11,9 +11,11 @@ import {
   carriesOnlyFeedback,
   hasQuoteAnswer,
   pendingAnswers,
+  pickLine,
   previousAnswers,
   quoteAnswers,
   quoteFeedback,
+  quotePicks,
   quoteReplies,
   sameTitle,
   recommendedAnswers,
@@ -28,7 +30,13 @@ import {
   type CarryRun,
   type TickEdit,
 } from "./answers.ts";
-import type { BoardFeedback, BoardQuestion, DirectionPin, SettledEntry } from "./board.ts";
+import type {
+  BoardFeedback,
+  BoardQuestion,
+  DirectionPin,
+  PlanPick,
+  SettledEntry,
+} from "./board.ts";
 import { writersComments } from "./direction.ts";
 
 const TIP = "a".repeat(40);
@@ -41,6 +49,17 @@ const START = recommendedAnswers(QUESTIONS, ASKED);
 const TASKS = [
   { id: "t01", title: "Add the thing", done: ["it works", "it is tested"] },
   { id: "t02", title: "Do it", done: ["it runs"] },
+];
+/** A pick the planner made for an open ask, asked half an hour after the board was planned. */
+const PICKS: PlanPick[] = [
+  {
+    id: "p1",
+    task: "t01",
+    value: "the page's route stays /contact",
+    follows: "Which route should the page use?",
+    reason: "the direction names /contact",
+    asked_at: "2026-12-04T00:30:00Z",
+  },
 ];
 
 function edit(ticks: TickEdit["ticks"], revision: string | null = TIP): TickEdit {
@@ -55,6 +74,7 @@ function resolve(input: {
   edit?: TickEdit;
   comments?: AnswerComment[];
   feedback?: BoardFeedback[];
+  picks?: PlanPick[];
 }) {
   return resolveAnswers({
     tip: TIP,
@@ -63,6 +83,7 @@ function resolve(input: {
     tasks: TASKS,
     plannedAt: ASKED,
     feedback: input.feedback ?? [],
+    ...(input.picks === undefined ? {} : { picks: input.picks }),
     edit: input.edit ?? null,
     comments: input.comments ?? [],
   });
@@ -145,6 +166,19 @@ describe("quote-replies", () => {
     expect(hasQuoteAnswer("Question q1: x")).toBe(false);
     expect(hasQuoteAnswer("> Question: x")).toBe(false);
     expect(quoteAnswers("text before\n> Question q3: x")).toEqual([{ question: "q3", text: "" }]);
+  });
+
+  it("read a pick's line as an answer to that pick, not as a question's or a task's", () => {
+    const body = `> ${pickLine("p1")} the page's route stays /contact\nKeep it.`;
+    expect(pickLine("p1")).toBe("Pick p1:");
+    expect(hasQuoteAnswer(body)).toBe(true);
+    expect(quotePicks(body)).toEqual([{ pick: "p1", text: "Keep it." }]);
+    expect(quoteAnswers(body)).toEqual([]);
+    expect(quoteFeedback(body)).toEqual([]);
+    // A pick's id runs to three digits (`PICK_ID`), and no further.
+    expect(quotePicks("> Pick p100: x\nUse it.")).toEqual([{ pick: "p100", text: "Use it." }]);
+    expect(quotePicks("> Pick p1000: x\nUse it.")).toEqual([]);
+    expect(hasQuoteAnswer("Pick p1: x")).toBe(false);
   });
 });
 
@@ -231,6 +265,90 @@ describe("resolveAnswers", () => {
       "q1 (comment 11 by carol): the question was asked again since; answer it again",
       "q1 (comment 12 by carol): no answer below the quote",
       "q2 (comment 13 by carol): the answer is over 2000 characters",
+    ]);
+  });
+
+  it("records a quote-reply of a pick's line as that pick's answer, the later one winning", () => {
+    const result = resolve({
+      picks: PICKS,
+      comments: [
+        quote(
+          12,
+          `> ${pickLine("p1")} the page's route stays /contact\nKeep /contact, then.`,
+          "2026-12-04T03:00:00Z",
+        ),
+        quote(10, `> ${pickLine("p1")} the page's route stays /contact\nUse /contact`),
+      ],
+    });
+    expect(result.changed).toBe(true);
+    expect(result.notes).toEqual([]);
+    expect(result.picks).toEqual([
+      {
+        ...PICKS[0]!,
+        answer: {
+          text: "Keep /contact, then.",
+          by: "carol",
+          at: "2026-12-04T03:00:00Z",
+          comment: 12,
+        },
+      },
+    ]);
+    // The pick's own line is no question and no task: nothing else on the board changes.
+    expect(result.answers).toEqual(START);
+    expect(result.feedback).toEqual([]);
+  });
+
+  it("ignores a pick the board does not hold, a quote before it was asked, an empty one and a long one", () => {
+    const result = resolve({
+      picks: PICKS,
+      comments: [
+        quote(10, `> ${pickLine("p2")} x\nUse it.`),
+        // After the board was planned, but before the pick was asked.
+        quote(11, `> ${pickLine("p1")} x\nToo early`, "2026-12-04T00:10:00Z"),
+        quote(12, `> ${pickLine("p1")} x\n`),
+        quote(13, `> ${pickLine("p1")} x\n${"y".repeat(2001)}`),
+      ],
+    });
+    expect(result.changed).toBe(false);
+    expect(result.picks).toEqual(PICKS);
+    expect(result.notes.map((note) => note.comment)).toEqual([10, 11, 12, 13]);
+    expect(result.notes.map((note) => note.text)).toEqual([
+      "p2 (comment 10 by carol): the board holds no such pick",
+      "p1 (comment 11 by carol): the pick was asked after that comment; answer it again",
+      "p1 (comment 12 by carol): no answer below the quote",
+      "p1 (comment 13 by carol): the answer is over 2000 characters",
+    ]);
+  });
+
+  it("reads a pick id of three digits, since a plan holds as many picks as it fits", () => {
+    const result = resolve({
+      picks: [{ ...PICKS[0]!, id: "p100" }],
+      comments: [quote(10, `> ${pickLine("p100")} x\nUse /contact`)],
+    });
+    expect(result.picks?.[0]?.answer).toEqual({
+      text: "Use /contact",
+      by: "carol",
+      at: "2026-12-04T02:00:00Z",
+      comment: 10,
+    });
+  });
+
+  it("counts a pick published before picks were stamped as asked when the board was planned", () => {
+    const unstamped: PlanPick[] = [
+      { id: "p1", task: "t01", value: "v", follows: "f", reason: "r" },
+    ];
+    const after = resolve({
+      picks: unstamped,
+      comments: [quote(10, `> ${pickLine("p1")} x\nUse /contact`)],
+    });
+    expect(after.picks?.[0]?.answer?.text).toBe("Use /contact");
+    const before = resolve({
+      picks: unstamped,
+      comments: [quote(10, `> ${pickLine("p1")} x\nToo early`, "2026-12-03T00:00:00Z")],
+    });
+    expect(before.changed).toBe(false);
+    expect(before.notes.map((note) => note.text)).toEqual([
+      "p1 (comment 10 by carol): the pick was asked after that comment; answer it again",
     ]);
   });
 
@@ -694,6 +812,38 @@ describe("previousAnswers", () => {
     expect(previousAnswers("{")).toBeNull();
     expect(previousAnswers(JSON.stringify({ questions: QUESTIONS }))).toBeNull();
   });
+
+  it("reads a board's picks whole, with the answers writers gave them", () => {
+    const picks: PlanPick[] = [
+      { ...PICKS[0]! },
+      {
+        id: "p2",
+        task: "t02",
+        value: "the page keeps its footer",
+        follows: "Does the page keep its footer?",
+        reason: "the direction asks for no footer change",
+        answer: { text: "Keep it.", by: "carol", at: "2026-12-04T02:00:00Z", comment: 9 },
+      },
+    ];
+    expect(
+      previousAnswers(
+        JSON.stringify({ questions: QUESTIONS, answers: START, answers_read_through: 9, picks }),
+      ),
+    ).toEqual({ questions: QUESTIONS, answers: START, readThrough: 9, picks });
+    // A pick published before the plan run stamped one comes back without `asked_at`.
+    const unstamped = [{ id: "p1", task: "t01", value: "v", follows: "f", reason: "r" }];
+    expect(
+      previousAnswers(
+        JSON.stringify({ questions: [], answers: [], answers_read_through: 0, picks: unstamped }),
+      )?.picks,
+    ).toEqual(unstamped);
+    // A board that holds no picks has none, as every board before the list did.
+    expect(
+      previousAnswers(
+        JSON.stringify({ questions: QUESTIONS, answers: START, answers_read_through: 9 }),
+      ),
+    ).toEqual({ questions: QUESTIONS, answers: START, readThrough: 9 });
+  });
 });
 
 describe("pendingAnswers", () => {
@@ -766,6 +916,20 @@ describe("pendingAnswers", () => {
     expect(
       pending({ quotes: [quote(9, "> Task t02: Do it\n\nSmaller.", "2026-12-03T00:00:00Z")] }),
     ).toEqual([]);
+  });
+
+  it("names a pick a quote-reply answers, which the board does not record", () => {
+    expect(
+      pending({
+        picks: PICKS,
+        quotes: [quote(9, `> ${pickLine("p1")} the page's route stays /contact\n\nUse /contact`)],
+      }),
+    ).toEqual([
+      "quote-replies not recorded yet (comments 9)",
+      "pick p1: a quote-reply answers it, which the board does not record",
+    ]);
+    // A pick the board holds no answer for is not pending while nothing answers it.
+    expect(pending({ picks: PICKS })).toEqual([]);
   });
 
   it("refuses when a quote-reply's author was left unchecked", () => {
@@ -914,6 +1078,7 @@ describe("the patch-or-replan decision", () => {
     questions?: BoardQuestion[];
     phase?: "questions";
     replan?: boolean;
+    picks?: PlanPick[];
     edit?: TickEdit;
     comments?: AnswerComment[];
   }): "patch" | "replan" {
@@ -927,6 +1092,7 @@ describe("the patch-or-replan decision", () => {
       plannedAt: ASKED,
       feedback: [],
       ...(input.phase === undefined ? {} : { phase: input.phase }),
+      ...(input.picks === undefined ? {} : { picks: input.picks }),
       edit: input.edit ?? null,
       comments: input.comments ?? [],
     });
@@ -937,6 +1103,7 @@ describe("the patch-or-replan decision", () => {
         questions,
         answers,
         feedback: [],
+        ...(input.picks === undefined ? {} : { picks: input.picks }),
       },
       resolved,
     );
@@ -979,6 +1146,17 @@ describe("the patch-or-replan decision", () => {
         ]),
       }),
     ).toBe("replan");
+  });
+
+  it("plans again for a pick's answer, even beside a detail tick that would patch alone", () => {
+    const picks: PlanPick[] = [
+      { id: "p1", task: "t01", value: "v", follows: "f", reason: "r", asked_at: ASKED },
+    ];
+    const answer = [quote(1, `> ${pickLine("p1")} v\nUse /contact`)];
+    expect(decide({ picks, comments: answer })).toBe("replan");
+    expect(decide({ picks, edit: tick, comments: answer })).toBe("replan");
+    // The same tick without the pick's answer is a patch, so the pick is what plans again.
+    expect(decide({ picks, edit: tick })).toBe("patch");
   });
 
   it("never patches a questions revision, or a board already waiting for a re-plan", () => {
@@ -1126,6 +1304,35 @@ describe("carriesOnlyFeedback", () => {
       comment: 11,
     };
     expect(carries({ previous: { answers: other } })).toBe(false);
+  });
+
+  it("does not carry past a pick a writer answered after the board was planned", () => {
+    const picks: PlanPick[] = [
+      {
+        id: "p1",
+        task: "t01",
+        value: "the page's route stays /contact",
+        follows: "Which route should the page use?",
+        reason: "the direction names /contact",
+        asked_at: PLANNED,
+      },
+    ];
+    expect(carries({ previous: { picks } })).toBe(true);
+    const answered = [
+      {
+        ...picks[0]!,
+        answer: { text: "Use /contact", by: "carol", at: "2026-12-05T01:00:00Z", comment: 11 },
+      },
+    ];
+    expect(carries({ previous: { picks: answered } })).toBe(false);
+    // An answer written before `planned_at` is one the planner read, so it blocks nothing.
+    const early = [
+      {
+        ...picks[0]!,
+        answer: { text: "Use /contact", by: "carol", at: "2026-12-04T00:00:00Z", comment: 11 },
+      },
+    ];
+    expect(carries({ previous: { picks: early } })).toBe(true);
   });
 
   it("does not carry a board with no feedback, no re-plan, or questions to ask", () => {
