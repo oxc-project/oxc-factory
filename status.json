@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 1,
+      "reviews": 2,
       "suggestion": 1,
       "unknown": 0
     },
@@ -15,7 +15,7 @@
       "tasks": 3
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 6
     }
   },
@@ -62,9 +62,9 @@
       "head": "26beca7f3bfb6e81c8d053b4440ef23a831728c1",
       "id": "t03",
       "pr": 386,
-      "reason": null,
-      "review_counted": "26beca7f3bfb6e81c8d053b4440ef23a831728c1",
-      "state": "ready"
+      "reason": "someone else committed to its branch",
+      "review_counted": "b547a27d8585ce4161ad2f92a784b182e995483a",
+      "state": "needs-person"
     },
     {
       "attempt": 0,
