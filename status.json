@@ -11,15 +11,15 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 0,
-      "tasks": 0
+      "rounds": 2,
+      "tasks": 1
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 7
     }
   },
-  "sandbox_ms": 5433298,
+  "sandbox_ms": 6764603,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -28,15 +28,15 @@
       "conflict_rounds": 1,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": "conflict",
+      "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "d8a0186838894d7f88f974bf24c8872fad71bc64",
+      "head": "ce8254c5a4c0de9293112a88aa860b42685b83a6",
       "id": "t01",
       "pr": 361,
       "reason": null,
       "review_counted": "d8a0186838894d7f88f974bf24c8872fad71bc64",
-      "state": "fixing"
+      "state": "in-review"
     },
     {
       "attempt": 0,
@@ -125,12 +125,12 @@
       "fix_cause": null,
       "fix_rounds": 2,
       "fix_rounds_given_back": 0,
-      "head": "24a3f88d701f5e136fd6c5ef8bce37addaef1c44",
+      "head": "ed534d6549b9666bf04e303fb812780a44f8d9a2",
       "id": "t06",
       "pr": 357,
-      "reason": "someone else committed to its branch",
+      "reason": null,
       "review_counted": "ed534d6549b9666bf04e303fb812780a44f8d9a2",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
       "attempt": 0,
