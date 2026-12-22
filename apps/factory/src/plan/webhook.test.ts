@@ -13,6 +13,7 @@ import {
   doneTicks,
   isImplementLabel,
   isPlanLabel,
+  liveStatus,
   parseBuildBranch,
   personBuildLine,
   personBuildLineText,
@@ -22,6 +23,7 @@ import {
   routeBuildClosed,
   routeDefaultBranchMerged,
   shownStatus,
+  statusMarker,
   statusRevisionMarker,
   triggerLabel,
   type PlanTrigger,
@@ -864,5 +866,31 @@ describe("routeDefaultBranchMerged", () => {
     expect(ignored("pull_request", mergedPull({ action: "opened" }))).toBe(true);
     expect(ignored("issues", mergedPull())).toBe(true);
     expect(ignored("issue_comment", mergedPull())).toBe(true);
+  });
+});
+
+describe("liveStatus", () => {
+  const CURRENT = "oxc-factory[bot]";
+  const FORMER = "oxc-captain[bot]";
+  const own = [CURRENT, FORMER] as const;
+  const status = (id: number, login: string, issue = 42) => ({
+    id,
+    user: { login },
+    body: `${statusMarker(issue)}\nThe board.`,
+  });
+
+  it("reads a former App's status comment while the current App has posted none", () => {
+    // What a switch does today: with the current App alone, the board shows no status comment.
+    expect(liveStatus([status(1, FORMER)], [CURRENT], 42)).toBeNull();
+    expect(liveStatus([status(1, FORMER)], own, 42)?.id).toBe(1);
+  });
+
+  it("reads the current App's once it has posted one beside the former App's", () => {
+    expect(liveStatus([status(1, FORMER), status(2, CURRENT)], own, 42)?.id).toBe(2);
+  });
+
+  it("never reads another bot's, or another issue's", () => {
+    expect(liveStatus([status(1, "renovate[bot]")], own, 42)).toBeNull();
+    expect(liveStatus([status(1, FORMER, 7)], own, 42)).toBeNull();
   });
 });

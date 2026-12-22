@@ -418,10 +418,25 @@ describe("the builds comment's links", () => {
       { id: 12, user: bot, body: body.replace("t02", "t03") },
       { id: 13, user: { login: "someone" }, body },
     ];
-    expect(buildsComment(comments, bot.login, 43)?.id).toBe(9);
-    expect([...progressComments(comments, bot.login, 43)]).toEqual([
+    expect(buildsComment(comments, [bot.login], 43)?.id).toBe(9);
+    expect([...progressComments(comments, [bot.login], 43)]).toEqual([
       ["t01", 5],
       ["t02", 9],
+    ]);
+  });
+  it("after a switch of Apps, writes only the current App's and links the current one first", () => {
+    const former = { login: "oxc-captain[bot]" };
+    const comments = [
+      { id: 9, user: former, body: body.replace("t02", "t01") + `${buildsTaskMarker("t02")}\n` },
+      { id: 20, user: bot, body },
+    ];
+    // The writer reads the current App's alone, so it never edits the former App's comment.
+    expect(buildsComment(comments.slice(0, 1), [bot.login], 43)).toBeNull();
+    expect(buildsComment(comments, [bot.login], 43)?.id).toBe(20);
+    // The status links read both: t02 is in the current App's, t01 only in the former App's.
+    expect([...progressComments(comments, [bot.login, former.login], 43)]).toEqual([
+      ["t01", 9],
+      ["t02", 20],
     ]);
   });
 });
@@ -608,7 +623,7 @@ describe("progressComments", () => {
       { id: 4, user: { login: "app[bot]" }, body: progressMarker(44, "t02") },
       { id: 5, user: { login: "app[bot]" }, body: progressMarker(43, "t02") },
     ];
-    expect([...progressComments(comments, "app[bot]", 43)]).toEqual([
+    expect([...progressComments(comments, ["app[bot]"], 43)]).toEqual([
       ["t01", 3],
       ["t02", 5],
     ]);

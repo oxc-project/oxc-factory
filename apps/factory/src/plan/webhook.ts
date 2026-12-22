@@ -3,6 +3,7 @@
  * `src/index.ts` verifies the signature, tries this route before triage's for issue events, and
  * hands the trigger to the issue's plan agent.
  */
+import { findOwn, type OwnLogins } from "../app-logins.ts";
 import { parseBuildBranch } from "../branches.ts";
 import type { CaptainProof } from "../captain/command.ts";
 import { CAPTAIN_COMMAND, isCaptainCommand } from "../captain/webhook.ts";
@@ -77,6 +78,25 @@ export function isImplementLabel(name: string): boolean {
 /** Marks the one status comment of a direction, which every run updates. */
 export function statusMarker(issue: number): string {
   return `<!-- oxc-factory:direction issue=${issue} -->`;
+}
+
+/**
+ * The issue's live status comment among `comments`: the current App's, else a former App's, which
+ * stays the live one until the current App posts its own (`upsertMarkedComment()` edits only the
+ * current App's comment, and posts a new one beside a former App's).
+ */
+export function liveStatus<C extends { user?: { login: string } | null; body?: string | null }>(
+  comments: readonly C[],
+  own: OwnLogins,
+  issue: number,
+): C | null {
+  const marker = statusMarker(issue);
+  return findOwn(
+    comments,
+    own,
+    (comment) => comment.user?.login,
+    (comment) => comment.body?.includes(marker) ?? false,
+  );
 }
 
 /** The marker of the board branch tip whose `status.json` a status comment shows. */

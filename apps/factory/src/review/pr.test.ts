@@ -157,7 +157,7 @@ async function load(
   records: Record<string, string> = {},
 ) {
   const mock = mockGithub(mocked);
-  const result = await loadPullRequest(mock.github, REPO, trigger, BOT, reader(records));
+  const result = await loadPullRequest(mock.github, REPO, trigger, [BOT], reader(records));
   if (!("pr" in result)) throw new Error(result.skip);
   return { pr: result.pr, headCommits: mock.getCommitCalls() };
 }
@@ -385,5 +385,63 @@ describe("the App's own pull requests", () => {
       pr: { ...own.pr, user: { login: "alice", type: "User" } },
     });
     expect(pr.eligibility).toEqual({ eligible: true, as: "maintainer" });
+  });
+});
+
+describe("the App's own pull requests after a switch of Apps", () => {
+  /** The App the deployment acts as after the switch, and the former App. */
+  const CURRENT = "oxc-factory[bot]";
+  const FORMER = "old-factory[bot]";
+  /** A build pull request `opener` opened, with commits by `authors`. */
+  const build = (opener: string, authors: string[]): Partial<Mocked> => ({
+    pr: {
+      user: { login: opener, type: "Bot" },
+      head: {
+        sha: HEAD,
+        ref: "factory/build-137-t05",
+        repo: { full_name: "oxc-project/oxc-factory", owner: { login: "oxc-project" } },
+      },
+    },
+    commits: authors.map((login) => ({ author: { login } })),
+  });
+  /** Loads the pull request with the deployment's own logins `own`. */
+  async function loadAs(own: readonly [string, ...string[]], mocked: Partial<Mocked>) {
+    const result = await loadPullRequest(mockGithub(mocked).github, REPO, push, own, reader());
+    if (!("pr" in result)) throw new Error(result.skip);
+    return result.pr;
+  }
+
+  it("leaves a former App's build pull request to a person when only the current App counts", async () => {
+    // What a switch does today: the former App is any other author, who cannot push.
+    const pr = await loadAs([CURRENT], build(FORMER, [FORMER]));
+    expect(pr.ownPullRequest).toBe(false);
+    expect(pr.eligibility).toEqual({
+      eligible: false,
+      reason: "its author cannot push to the repository, so a maintainer merges it",
+    });
+  });
+
+  it("takes a former App's build pull request as its planned task, fixed by either App", async () => {
+    const pr = await loadAs([CURRENT, FORMER], build(FORMER, [FORMER, CURRENT]));
+    expect(pr.ownPullRequest).toBe(true);
+    expect(pr.eligibility).toEqual({
+      eligible: true,
+      as: "planned-task",
+      issue: 137,
+      task: "t05",
+    });
+  });
+
+  it("still refuses a commit of a bot the deployment does not name", async () => {
+    const pr = await loadAs([CURRENT, FORMER], build(FORMER, [FORMER, "renovate[bot]"]));
+    expect(pr.eligibility).toEqual({
+      eligible: false,
+      reason: "someone else pushed commits to this planned task",
+    });
+  });
+
+  it("does not take another bot's pull request as the factory's", async () => {
+    const pr = await loadAs([CURRENT, FORMER], build("renovate[bot]", ["renovate[bot]"]));
+    expect(pr.ownPullRequest).toBe(false);
   });
 });

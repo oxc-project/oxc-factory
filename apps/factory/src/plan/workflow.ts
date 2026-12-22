@@ -35,10 +35,12 @@ import {
   type Octokit,
   removeLabels,
   upsertMarkedComment,
+  type AppConnection,
   type AppCredentials,
   type IssueComment,
   type RepoRef,
 } from "../github.ts";
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { describeError, log } from "../log.ts";
 import { NO_POLICY, POLICY_PATH, type RepoPolicy } from "../policy.ts";
 import { isRateLimited } from "../review/pr.ts";
@@ -246,6 +248,7 @@ import {
 import {
   IMPLEMENT_LABEL,
   PLAN_LABELS,
+  liveStatus,
   triggerLabel,
   type AdvanceReason,
   type BugTrigger,
@@ -818,23 +821,22 @@ function boardReplan(text: string): boolean | null {
   }
 }
 
-/** The status comment's URL on `issue`, or null if there is none yet. */
+/**
+ * The status comment's URL on `issue`, or null if there is none yet: the current App's, else a
+ * former App's (`findOwn()`).
+ */
 async function findStatus(
   github: Awaited<ReturnType<typeof connectApp>>["github"],
   ref: RepoRef,
   issue: number,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<string | null> {
   const comments = await github.paginate(github.rest.issues.listComments, {
     ...ref,
     issue_number: issue,
     per_page: 100,
   });
-  const marker = statusMarker(issue);
-  return (
-    comments.find((comment) => comment.user?.login === botLogin && comment.body?.includes(marker))
-      ?.html_url ?? null
-  );
+  return liveStatus(comments, own, issue)?.html_url ?? null;
 }
 
 /**
@@ -959,11 +961,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * The status comment's links: the website's board page, and, given the issue's comments, each
    * task's build progress comment and each draft task's draft comment.
    */
-  #statusLinks(comments: readonly IssueComment[] = [], botLogin = "", issue = 0): StatusLinks {
+  #statusLinks(
+    comments: readonly IssueComment[] = [],
+    own: readonly string[] = [],
+    issue = 0,
+  ): StatusLinks {
     return {
       website: websiteUrl(this.env.WEBSITE_URL),
-      progress: progressComments(comments, botLogin, issue),
-      drafts: draftComments(comments, botLogin, issue),
+      progress: progressComments(comments, own, issue),
+      drafts: draftComments(comments, own, issue),
     };
   }
 
@@ -1081,12 +1087,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const cause: FailureCause = failed;
         try {
           await step.do("mark-failed", GITHUB_RETRY, async () => {
-            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
             // The notice must not replace a status comment that shows a board that can still be
             // answered or approved. A failed read leaves the comment as it is.
             let board: "shown" | "not-shown" | "unknown" = "unknown";
             try {
-              board = await this.#boardShown(github, botLogin, trigger.issue);
+              board = await this.#boardShown(github, ownLogins, trigger.issue);
             } catch (error) {
               log("mark-failed-read", { runId, ...describeError(error) }, "warn");
             }
@@ -1120,7 +1126,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                     cause,
                   });
             if (report !== null) {
-              await this.#file({ github, botLogin }, runId, "mark-failed", [report]);
+              await this.#file({ github, botLogin, ownLogins }, runId, "mark-failed", [report]);
             }
           });
         } catch {
@@ -1140,7 +1146,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    */
   async #boardShown(
     github: Awaited<ReturnType<typeof connectApp>>["github"],
-    botLogin: string,
+    own: OwnLogins,
     issue: number,
   ): Promise<"shown" | "not-shown"> {
     const tip = await branchTip(github, this.#repo, planBranch(issue));
@@ -1150,9 +1156,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       issue_number: issue,
       per_page: 100,
     });
-    const live = comments.find(
-      (comment) => comment.user?.login === botLogin && comment.body?.includes(statusMarker(issue)),
-    );
+    const live = liveStatus(comments, own, issue);
     const shown = shownRevision(live?.body ?? "");
     if (shown === null) return "not-shown";
     const files = await treeFiles(github, this.#repo, tip);
@@ -1273,8 +1277,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<PlanResult> {
     const label = triggerLabel(trigger.kind);
     const status = await step.do("find-status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return findStatus(github, this.#repo, trigger.issue, botLogin);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      return findStatus(github, this.#repo, trigger.issue, ownLogins);
     });
     const comment = await this.#comment(
       step,
@@ -1306,7 +1310,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   async #plan(trigger: LabelTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const loaded = await step.do("load-direction", GITHUB_RETRY, async () => {
       log("plan-start", { runId, repo: this.#repository, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const loadedDirection = await loadDirection(
         github,
         this.#repo,
@@ -1319,9 +1323,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
       if ("refuse" in loadedDirection) return loadedDirection;
       const { direction, by } = loadedDirection;
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip !== null && current.problem === null && current.approved) {
-        const refused = await this.#replanRefusal(github, trigger.issue, botLogin, runId);
+        const refused = await this.#replanRefusal(github, trigger.issue, ownLogins, runId);
         if (refused !== null) return { refuse: refused };
       }
       const problem = current.tip !== null && current.problem !== null ? current.problem : null;
@@ -1769,9 +1773,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       renderCarryRefused({ runId, reason }),
     );
     await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
       // The tip the board stands at, read again: nothing here writes a revision.
-      const current = await readBoardBranch(github, this.#repo, input.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, input.issue, ownLogins);
       const sha = current.tip ?? input.boardTip;
       if (sha === null) {
         log("carry-refused-no-board", { runId, issue: input.issue }, "warn");
@@ -1959,9 +1963,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       return settled;
     });
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       // Read again: the branch may have changed since load-direction.
-      const current = await readBoardBranch(github, this.#repo, input.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, input.issue, ownLogins);
       if (current.tip !== null && current.problem !== null) {
         return { ok: false as const, refused: current.problem as string };
       }
@@ -2118,10 +2122,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   async #replanRefusal(
     github: Octokit,
     issue: number,
-    botLogin: string,
+    ownLogins: OwnLogins,
     runId: string,
   ): Promise<string | null> {
-    const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+    const read = await readApprovedBoard(github, this.#repo, issue, ownLogins);
     if (read.kind !== "approved") {
       return read.kind === "problem"
         ? `the approved board on \`${planBranch(issue)}\` cannot be read (${read.problem})`
@@ -2223,7 +2227,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const label = PLAN_LABELS.approved.name;
 
     const checked = await step.do("check-board", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const refuse = (reason: string, details: string[] = []) => {
         log("approval-refused", { runId, reason, details });
         return { kind: "refused" as const, refused: reason, details };
@@ -2234,7 +2238,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           `a plan run (\`${planning}\`) was in progress when \`${label}\` was added; add it again once the run has posted its result`,
         );
       }
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip === null) return refuse(`\`${branch}\` does not exist`);
       if (current.problem !== null) return refuse(`\`${branch}\` is not the factory's own`);
       const sha = current.tip;
@@ -2296,10 +2300,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue_number: trigger.issue,
         per_page: 100,
       });
-      const live = comments.find(
-        (comment) =>
-          comment.user?.login === botLogin && comment.body?.includes(statusMarker(trigger.issue)),
-      );
+      const live = liveStatus(comments, ownLogins, trigger.issue);
       const replies = await readQuoteReplies(
         github,
         this.#repo,
@@ -2322,7 +2323,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       // A failed run's status comment shows no revision and no boxes, so only a new plan run
       // brings them back.
-      if (live === undefined || shownRevision(live.body ?? "") === null) {
+      if (live === null || shownRevision(live.body ?? "") === null) {
         return refuse(
           `the status comment does not show the plan (did the last run fail?); add \`${PLAN_LABELS.run.name}\` to plan again, then add \`${label}\``,
           pending,
@@ -2419,7 +2420,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       | { labeled: Labeled; by: string; text: string; hadApproved: boolean };
     const loaded = await step.do("load-implement", GITHUB_RETRY, async (): Promise<Load> => {
       log("implement-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,
         issue_number: trigger.issue,
@@ -2473,7 +2474,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           refuse: `the issue's title or body was edited at or after the second \`${label}\` was added (${labeled.at}); review it, then add \`${label}\` again`,
         };
       }
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip !== null) {
         return {
           refuse: `the issue already has a plan board, \`${branch}\`; use the \`plan:\` labels for it`,
@@ -2643,7 +2644,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const loaded = await step.do("load-bug", GITHUB_RETRY, async (): Promise<Load> => {
       // Not the investigation itself: the log line stays short, and the board carries it.
       log("bug-start", { runId, repo, issue: trigger.issue, approved: trigger.bug.approved });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,
         issue_number: trigger.issue,
@@ -2653,7 +2654,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return { skip: "the issue is not an open issue" };
       }
       // The board the hand-off writes would be a second one: the issue's own board wins.
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip !== null) {
         return {
           refuse: `the issue already has a plan board, \`${branch}\`; use the \`plan:\` labels for it`,
@@ -2849,7 +2850,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       | { text: string };
     const loaded = await step.do("load-bump", GITHUB_RETRY, async (): Promise<Load> => {
       log("bump-start", { runId, repo, issue: trigger.issue, week: trigger.week });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const { data: issue } = await github.rest.issues.get({
         ...this.#repo,
         issue_number: trigger.issue,
@@ -2859,7 +2860,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return { skip: "the issue is not an open issue" };
       }
       // The week's board, or another one: only a bump board is the one this trigger writes.
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip !== null) {
         const board =
           current.problem === null && current.board !== null
@@ -3024,8 +3025,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<{ ok: true; sha: string; blob: string } | { ok: false; refused: string }> {
     const branch = planBranch(issue);
     return step.do("publish-board", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await readBoardBranch(github, this.#repo, issue, botLogin);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, issue, ownLogins);
       let sha: string;
       if (current.tip === null) {
         sha = await writeRevision(github, this.#repo, {
@@ -3079,8 +3080,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const branch = planBranch(issue);
     const sha = record.approved_sha;
     return step.do("record", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await readBoardBranch(github, this.#repo, issue, botLogin);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, issue, ownLogins);
       if (current.tip === null || current.problem !== null) {
         throw new Error(`${branch} changed while the approval was recorded`);
       }
@@ -3141,7 +3142,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     const loaded = await step.do("load-answers", GITHUB_RETRY, async () => {
       log("answer-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
       const skip = (reason: string) => {
         log("run-end", { runId, status: "skipped", reason });
         return { kind: "skip" as const, skip: reason };
@@ -3151,7 +3152,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue_number: trigger.issue,
       });
       if (issue.pull_request || issue.state !== "open") return skip("the issue is not open");
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip === null || current.problem !== null || current.board === null) {
         return skip(`\`${branch}\` holds no board of the factory's`);
       }
@@ -3164,11 +3165,23 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           comment_id: edit.comment,
         });
         if (
-          comment.user?.login !== botLogin ||
+          !isOwnLogin(ownLogins, comment.user?.login) ||
           !comment.body?.includes(statusMarker(trigger.issue)) ||
           !comment.issue_url.endsWith(`/issues/${trigger.issue}`)
         ) {
           return skip(`comment ${edit.comment} is not the plan's status comment`);
+        }
+        // A former App's status comment counts only while it is the live one: once the current
+        // App has posted its own, a tick on the old comment answers a board no longer shown there.
+        if (comment.user?.login !== botLogin) {
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            ...this.#repo,
+            issue_number: trigger.issue,
+            per_page: 100,
+          });
+          if (liveStatus(comments, ownLogins, trigger.issue)?.id !== comment.id) {
+            return skip(`comment ${edit.comment} is a former App's status comment`);
+          }
         }
       }
       const defaultBranch = (await github.rest.repos.get(this.#repo)).data.default_branch;
@@ -3183,7 +3196,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       let build: { status: BuildStatus; tip: string } | null = null;
       if (current.approved) {
         // The approved board as the scheduler reads it, so a re-render keeps its build status.
-        const read = await readApprovedBoard(github, this.#repo, trigger.issue, botLogin);
+        const read = await readApprovedBoard(github, this.#repo, trigger.issue, ownLogins);
         if (read.kind !== "approved") return skip(`the approved board at ${tip} cannot be read`);
         const record = parseApproval(read.approval);
         if (record === null) return skip(`${APPROVAL_FILE} at ${tip} is not well-formed`);
@@ -3329,7 +3342,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (loaded.rerender) {
         // Undoes ticks the board does not record.
         await step.do("status", GITHUB_RETRY, async () => {
-          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
           await upsertMarkedComment(
             github,
             this.#repo,
@@ -3344,7 +3357,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 branch,
                 approval: loaded.approval,
                 build: loaded.build,
-                links: this.#statusLinks(comments, botLogin, trigger.issue),
+                links: this.#statusLinks(comments, ownLogins, trigger.issue),
               }),
           );
         });
@@ -3368,8 +3381,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
     const boardText = `${JSON.stringify(loaded.board, null, 2)}\n`;
     const recorded = await step.do("record-answers", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip === null || current.problem !== null) {
         throw new Error(`${branch} changed while the answers were recorded`);
       }
@@ -3862,8 +3875,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // in the same commit. A board that moved since the drain, or no longer passes its checks, is
     // left alone.
     const written = await step.do(`${prefix}-write${suffix}`, GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const read = await readApprovedBoard(github, this.#repo, issue, ownLogins);
       if (read.kind !== "approved") return { kind: "moved" as const };
       const current = checkApprovedBoard(
         { board: read.board, approval: read.approval, status: read.status },
@@ -4031,7 +4044,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   ): Promise<Drained> {
     const repo = this.#repository;
     const drained = await step.do(name, GITHUB_RETRY, async (): Promise<Drained> => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
       const ownId = own?.comment;
       const skip = (reason: string): Drained => {
         log("amend-drain", { runId, issue, comment: ownId ?? null, skipped: reason });
@@ -4049,7 +4062,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         issue_number: issue,
         per_page: 100,
       });
-      const noted = notedAmends(comments, botLogin, issue);
+      const noted = notedAmends(comments, ownLogins, issue);
       const listed = comments.filter(
         (comment) =>
           !noted.has(comment.id) &&
@@ -4079,7 +4092,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return policy;
       };
       const load = async (): Promise<AmendBoard> => {
-        const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+        const read = await readApprovedBoard(github, this.#repo, issue, ownLogins);
         if (read.kind === "missing" || read.kind === "unapproved") {
           return { kind: "blocked", refusal: { kind: "no-board" } };
         }
@@ -4361,7 +4374,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // The status comment shows the new board and its amends at once; the reconcile's advance
       // renders it again with what it starts.
       await step.do(`${name}-status`, GITHUB_RETRY, async () => {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
         return upsertMarkedComment(
           github,
           this.#repo,
@@ -4376,7 +4389,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               branch: planBranch(issue),
               approval: shown.approval,
               build: { status: shown.status, tip: shown.tip },
-              links: this.#statusLinks(comments, botLogin, issue),
+              links: this.#statusLinks(comments, ownLogins, issue),
             }),
         );
       });
@@ -4397,7 +4410,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
     const loaded = await step.do("load-tasks", GITHUB_RETRY, async () => {
       log("tasks-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const skip = (reason: string) => {
         log("run-end", { runId, status: "skipped", reason });
         return { kind: "skip" as const, skip: reason };
@@ -4409,7 +4422,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (issue.pull_request || issue.state !== "open") return skip("the issue is not open");
       const tip = trigger.tip;
       if (tip === undefined) return skip("the run names no questions revision");
-      const current = await readBoardBranch(github, this.#repo, trigger.issue, botLogin);
+      const current = await readBoardBranch(github, this.#repo, trigger.issue, ownLogins);
       if (current.tip === null || current.problem !== null || current.board === null) {
         return skip(`\`${branch}\` holds no board of the factory's`);
       }
@@ -4468,7 +4481,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * of `reports`: null for one that filed nothing or failed.
    */
   async #file(
-    app: { github: Octokit; botLogin: string },
+    app: Pick<AppConnection, "github" | "botLogin" | "ownLogins">,
     runId: string,
     stepName: string,
     reports: readonly Report[],
@@ -4487,6 +4500,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           env: this.env,
           github: app.github,
           botLogin: app.botLogin,
+          ownLogins: app.ownLogins,
           report,
           config,
           caps: deploymentCaps(this.env),
@@ -4694,7 +4708,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // One step reads and writes, so a retry reads the tip it writes on again.
     const advanced: Advanced = await step.do("advance", GITHUB_RETRY, async () => {
       log("advance-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const skip = (reason: string, closedIssue = false) => {
         log("advance", { runId, issue, skipped: reason });
         return { kind: "skip" as const, reason, ...(closedIssue ? { closed: true } : {}) };
@@ -4713,7 +4727,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       if (issueData.pull_request) return skip("the issue is not open");
       closed = issueData.state !== "open";
-      const read = await readApprovedBoard(github, this.#repo, issue, botLogin);
+      const read = await readApprovedBoard(github, this.#repo, issue, ownLogins);
       // A closed issue's board leaves the registry whatever its approval: a re-plan published
       // before the close leaves the branch unapproved, and no later advance would remove it.
       if (read.kind === "missing" || read.kind === "unapproved") {
@@ -4905,7 +4919,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               await branchState(github, this.#repo, {
                 branch: taskBranch,
                 base: defaultBranch,
-                botLogin,
+                ownLogins,
               })
             ).foreign
           : [];
@@ -5186,7 +5200,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         return null;
       });
       if (connection === null) return;
-      const { github, botLogin } = connection;
+      const { github, ownLogins } = connection;
       // The board's tasks, not the status's pull requests: a re-plan that adds a task drops the
       // pull request its status named, and that one must lose the line too.
       for (const task of advanced.board.tasks) {
@@ -5199,8 +5213,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             per_page: 100,
           });
           const pull = buildPull(data, repo, branch);
-          // Only the App's own open pull request from the task's build branch.
-          if (!pull || pull.user?.login !== botLogin) continue;
+          // Only the App's own open pull request from the task's build branch, a former App's too:
+          // a pull request's body is the repository's to edit, whoever opened it.
+          if (!pull || !isOwnLogin(ownLogins, pull.user?.login)) continue;
           const closes = advanced.closing?.task === task.id && advanced.closing.pr === pull.number;
           const body = withClosingLine(pull.body ?? "", issue, closes);
           if (body === (pull.body ?? "")) continue;
@@ -5212,7 +5227,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       }
     });
     const statusUrl = await step.do("advance-status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
       return upsertMarkedComment(
         github,
         this.#repo,
@@ -5227,7 +5242,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             branch,
             approval: advanced.approval,
             build: { status: advanced.status, tip: advanced.tip },
-            links: this.#statusLinks(comments, botLogin, issue),
+            links: this.#statusLinks(comments, ownLogins, issue),
           }),
       );
     });

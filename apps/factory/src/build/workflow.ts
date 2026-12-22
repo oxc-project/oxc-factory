@@ -31,6 +31,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
 import { agentServes } from "../served.ts";
@@ -485,10 +486,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
 
     const loaded = await step.do("load-task", GITHUB_RETRY, async (): Promise<LoadedTask> => {
       log("build-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const current = await this.#loadTask(github, botLogin, trigger, runId);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const current = await this.#loadTask(github, ownLogins, trigger, runId);
       if (current.kind !== "ok" || trigger.kind !== "fix") return current;
-      return this.#loadFix(github, botLogin, trigger, current, runId);
+      return this.#loadFix(github, ownLogins, trigger, current, runId);
     });
     if (loaded.kind !== "ok") {
       await step.do("load-task-refused", async () => {
@@ -1108,7 +1109,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       if (refused) return refused;
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
       if (source === "bump") {
         const bump = await bumpChange(github, this.#repo, {
           paths: changes.map((change) => change.path),
@@ -1127,7 +1128,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       // load-task read, which the check below requires anyway.
       const current = await this.#loadTask(
         github,
-        botLogin,
+        ownLogins,
         "board" in trigger ? trigger : { ...trigger, board: approvedSha },
         runId,
       );
@@ -1150,12 +1151,15 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         state: "open",
         head: `${ref.owner}:${branch}`,
       });
-      if (fix && !open.some((pull) => pull.number === fix.pr && pull.user?.login === botLogin)) {
+      if (
+        fix &&
+        !open.some((pull) => pull.number === fix.pr && isOwnLogin(ownLogins, pull.user?.login))
+      ) {
         // Merged or closed since load-task: never open a second pull request for the round.
         log("build-refused", { runId, at: "pull-request", reason: "pr-not-open", pr: fix.pr });
         return { status: "superseded", reason: `pull request #${fix.pr} is no longer open` };
       }
-      const theirs = open.find((pull) => pull.user?.login !== botLogin);
+      const theirs = open.find((pull) => !isOwnLogin(ownLogins, pull.user?.login));
       if (theirs) {
         log("build-branch-has-other-pr", { runId, branch, url: theirs.html_url });
         return failed("someone else has a pull request open from its branch", false, {
@@ -1166,7 +1170,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       const { tip, foreign } = await branchState(github, ref, {
         branch,
         base: defaultBranch,
-        botLogin,
+        ownLogins,
         formatterBots: config.formatter_bots,
       });
       if (foreign.length > 0) {
@@ -1305,7 +1309,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           ...(verified.ok && verified.command ? { gate: verified.command } : {}),
           website: websiteUrl(this.env.WEBSITE_URL),
         }),
-        botLogin,
+        ownLogins,
         moveHead: async () => {
           const move = await forceBranch(github, { ...branchRef, from: tip, sha: commit.sha });
           moves.push(move);
@@ -1365,12 +1369,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    */
   async #loadTask(
     github: Octokit,
-    botLogin: string,
+    ownLogins: OwnLogins,
     trigger: LegacyBuildTrigger,
     runId: string,
   ): Promise<LoadedTask> {
     const repo = this.#repository;
-    const read = await readApprovedBoard(github, this.#repo, trigger.issue, botLogin);
+    const read = await readApprovedBoard(github, this.#repo, trigger.issue, ownLogins);
     if (read.kind === "missing" || read.kind === "unapproved") {
       return { kind: "refused", reason: "the issue has no approved board" };
     }
@@ -1446,7 +1450,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    */
   async #loadFix(
     github: Octokit,
-    botLogin: string,
+    ownLogins: OwnLogins,
     trigger: Extract<LegacyBuildTrigger, { kind: "fix" }>,
     loaded: Extract<LoadedTask, { kind: "ok" }>,
     runId: string,
@@ -1456,7 +1460,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     const problem = fixPullProblem(pull, trigger, {
       branch: buildBranch(trigger.issue, trigger.task),
       repo: this.#repository,
-      botLogin,
+      ownLogins,
     });
     if (problem) return problem;
     // The implementer's own report for the head this round starts from, from this agent's record,
@@ -1845,11 +1849,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
     }
 
-    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
     // The approval is checked again before the draft is posted, as before a push.
     const current = await this.#loadTask(
       github,
-      botLogin,
+      ownLogins,
       "board" in trigger ? trigger : { ...trigger, board: approvedSha },
       runId,
     );
@@ -1881,7 +1885,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       issue_number: trigger.issue,
       per_page: 100,
     });
-    const existing = draftComments(comments, botLogin, trigger.issue).get(task.id);
+    // Only the current App's draft is edited: one a former App wrote is left, and a new one posted.
+    const existing = draftComments(comments, [botLogin], trigger.issue).get(task.id);
     const { data: comment } =
       existing === undefined
         ? await github.rest.issues.createComment({ ...ref, issue_number: trigger.issue, body })
@@ -2073,7 +2078,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   ): Promise<void> {
     await step.do("close-covered", GITHUB_RETRY, async () => {
       try {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+        const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
         const { data: pull } = await github.rest.pulls.get({
           ...this.#repo,
           pull_number: trigger.pr,
@@ -2087,7 +2092,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           issue_number: trigger.pr,
           per_page: 100,
         });
-        if (coveredComment(comments, botLogin, trigger.pr) === null) {
+        if (coveredComment(comments, ownLogins, trigger.pr) === null) {
           const body = renderCovered({
             issue: trigger.issue,
             task,
@@ -2368,6 +2373,8 @@ async function upsertBuildsComment(
   if (known !== null) {
     try {
       const { data } = await github.rest.issues.getComment({ ...ref, comment_id: known });
+      // Only the current App's: an App cannot edit another App's comment, so a former App's builds
+      // comment is left as it was, and the current App writes its own.
       if (data.user?.login === botLogin && data.body?.startsWith(marker)) {
         await github.rest.issues.updateComment({ ...ref, comment_id: known, body });
         return known;
@@ -2382,13 +2389,13 @@ async function upsertBuildsComment(
       issue_number: issue,
       per_page: 100,
     });
-  const existing = buildsComment(await list(), botLogin, issue);
+  const existing = buildsComment(await list(), [botLogin], issue);
   if (existing) {
     await github.rest.issues.updateComment({ ...ref, comment_id: existing.id, body });
     return existing.id;
   }
   const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
-  const oldest = buildsComment(await list(), botLogin, issue);
+  const oldest = buildsComment(await list(), [botLogin], issue);
   if (oldest && oldest.id !== data.id) {
     await github.rest.issues.deleteComment({ ...ref, comment_id: data.id });
     await github.rest.issues.updateComment({ ...ref, comment_id: oldest.id, body });

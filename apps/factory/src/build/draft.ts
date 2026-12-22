@@ -34,20 +34,27 @@ export function draftTask(body: string, issue: number): string | null {
 }
 
 /**
- * The draft comments among `comments` on `issue`, by task id: only the App's (`botLogin`), the
- * newest for each task, as the draft step finds it, so a duplicate a retried write created is the
- * one linked and edited.
+ * The draft comments among `comments` on `issue`, by task id: only those of `logins`, the newest
+ * for each task, as the draft step finds it, so a duplicate a retried write created is the one
+ * linked and edited. A task with comments of more than one login takes the one of the login that
+ * comes first in `logins`: the draft step, which edits, passes the current App's alone, and the
+ * status links pass every own login (`OwnLogins`), the current App's first.
  */
 export function draftComments(
   comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  botLogin: string,
+  logins: readonly string[],
   issue: number,
 ): Map<string, number> {
   const found = new Map<string, number>();
-  for (const comment of comments) {
-    if (comment.user?.login !== botLogin) continue;
-    const task = draftTask(comment.body ?? "", issue);
-    if (task !== null && comment.id > (found.get(task) ?? -1)) found.set(task, comment.id);
+  // The last login first, so an earlier one's comment replaces it.
+  for (const login of [...logins].reverse()) {
+    const own = new Map<string, number>();
+    for (const comment of comments) {
+      if (comment.user?.login !== login) continue;
+      const task = draftTask(comment.body ?? "", issue);
+      if (task !== null && comment.id > (own.get(task) ?? -1)) own.set(task, comment.id);
+    }
+    for (const [task, id] of own) found.set(task, id);
   }
   return found;
 }

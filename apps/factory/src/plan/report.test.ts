@@ -1919,7 +1919,7 @@ describe("the amend notes", () => {
           { user: { login: "factory[bot]" }, body: amendMarker(43, 3) },
           { user: null, body: amendMarker(42, 4) },
         ],
-        "factory[bot]",
+        ["factory[bot]"],
         42,
       ),
     ).toEqual(new Set([1]));

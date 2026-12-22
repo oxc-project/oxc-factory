@@ -74,11 +74,11 @@ export class WeeklyWorkflow extends WorkflowEntrypoint<Env, WeeklyParams> {
     }
 
     const issue = await step.do("file-issue", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(appCredentials(this.env), parseRepo(repo));
+      const { github, ownLogins } = await connectApp(appCredentials(this.env), parseRepo(repo));
       return fileWeeklyUpgrade({
         env: this.env,
         github,
-        botLogin,
+        ownLogins,
         repo,
         week,
         website: this.env.WEBSITE_URL,

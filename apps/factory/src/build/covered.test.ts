@@ -56,18 +56,18 @@ describe("coveredComment", () => {
         { id: 4, user: { login: "app[bot]" }, body: body(71) },
         { id: 5, user: { login: "app[bot]" }, body: "a comment with no marker" },
       ],
-      "app[bot]",
+      ["app[bot]"],
       70,
     );
     expect(found).toBe(2);
   });
 
   it("finds none on a pull request the factory never closed", () => {
-    expect(coveredComment([], "app[bot]", 70)).toBeNull();
+    expect(coveredComment([], ["app[bot]"], 70)).toBeNull();
     expect(
       coveredComment(
         [{ id: 1, user: { login: "app[bot]" }, body: coveredMarker(71) }],
-        "app[bot]",
+        ["app[bot]"],
         70,
       ),
     ).toBeNull();

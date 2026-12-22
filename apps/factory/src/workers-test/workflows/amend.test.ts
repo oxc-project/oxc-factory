@@ -238,7 +238,7 @@ async function seedBoard(
       },
       message: `Approve #${ISSUE}`,
     });
-    const read = await readApprovedBoard(github, ref, ISSUE, botLogin);
+    const read = await readApprovedBoard(github, ref, ISSUE, [botLogin]);
     if (read.kind !== "approved") throw new Error(`Not an approved board: ${JSON.stringify(read)}`);
     options.patch?.(status);
     const tip = await writeStatus(github, ref, {

@@ -25,6 +25,7 @@ import {
   Octokit,
   type RepoRef,
 } from "../github.ts";
+import type { OwnLogins } from "../app-logins.ts";
 import { readRepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
 import { planBranch } from "../plan/branch.ts";
@@ -384,28 +385,32 @@ async function liveNumbers(
 
 /**
  * The App's own issue whose body holds `marker`, or null: the repository's issues, the App's own
- * by `creator`, newest first, paginated (`issues.listForRepo`, as `filing/step.ts`'s
- * `adoptedIssue()` finds the factory's own). Never a search, which lags behind a new issue, so a
- * retried `open_issue` step always finds the issue an earlier attempt opened.
+ * by `creator` (the current App's, then each former App's, `own`), newest first, paginated
+ * (`issues.listForRepo`, as `filing/step.ts`'s `adoptedIssue()` finds the factory's own). Never a
+ * search, which lags behind a new issue, so a retried `open_issue` step always finds the issue an
+ * earlier attempt opened, even one a former App opened before a switch of Apps.
  */
 async function markedIssue(
   github: Octokit,
   ref: RepoRef,
-  botLogin: string,
+  own: OwnLogins,
   marker: string,
 ): Promise<{ number: number; html_url: string } | null> {
-  const issues = await github.paginate(github.rest.issues.listForRepo, {
-    ...ref,
-    state: "all",
-    creator: botLogin,
-    sort: "created",
-    direction: "desc",
-    per_page: 100,
-  });
-  const found = issues.find(
-    (issue) => issue.user?.login === botLogin && issue.body?.includes(marker),
-  );
-  return found === undefined ? null : { number: found.number, html_url: found.html_url };
+  for (const login of own) {
+    const issues = await github.paginate(github.rest.issues.listForRepo, {
+      ...ref,
+      state: "all",
+      creator: login,
+      sort: "created",
+      direction: "desc",
+      per_page: 100,
+    });
+    const found = issues.find(
+      (issue) => issue.user?.login === login && issue.body?.includes(marker),
+    );
+    if (found !== undefined) return { number: found.number, html_url: found.html_url };
+  }
+  return null;
 }
 
 /**
@@ -1057,12 +1062,12 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     headSha: string;
   }): Promise<Written | null> {
     const { runId, index, write, headSha } = input;
-    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
     const marker = openIssueMarker(runId, index);
     const writes = await this.agent.writes(runId);
     const attempted = writes.some((one) => one.action === index && one.state === "attempted");
     if (attempted) {
-      const found = await markedIssue(github, this.#repo, botLogin, marker);
+      const found = await markedIssue(github, this.#repo, ownLogins, marker);
       if (found !== null) {
         await this.agent.appendWrite(
           runId,

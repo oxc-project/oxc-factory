@@ -696,3 +696,19 @@ describe("lastReportAt", () => {
     ).toBeNull();
   });
 });
+
+describe("fastPathAllowed after a switch of Apps", () => {
+  const CURRENT = "oxc-factory[bot]";
+  const FORMER = "oxc-captain[bot]";
+
+  it("refuses an issue a former App filed, and still allows a person's", () => {
+    // What a switch does today: with the current App alone, the former App's report is fast-pathed.
+    expect(fastPathAllowed({ user: { login: FORMER, type: "Bot" } }, CURRENT)).toBe(true);
+    expect(fastPathAllowed({ user: { login: FORMER, type: "Bot" } }, [CURRENT, FORMER])).toBe(
+      false,
+    );
+    expect(fastPathAllowed({ user: { login: "alice", type: "User" } }, [CURRENT, FORMER])).toBe(
+      true,
+    );
+  });
+});

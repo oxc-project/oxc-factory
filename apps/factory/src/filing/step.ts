@@ -24,6 +24,7 @@
  * The day's note of a comment or a reopen is recorded through `filing.filed()` once the write
  * succeeded, so a write that fails is tried again rather than counted as done.
  */
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { filingAgent } from "../agents.ts";
 import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
 import { ensureLabels, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
@@ -44,8 +45,13 @@ export interface FilingStepInput {
   env: Env;
   /** The App's client, connected in the step that calls this (`connectApp()`). */
   github: Octokit;
-  /** The App's login (`<slug>[bot]`), for telling the App's own issues and comments from people's. */
+  /** The App's login (`<slug>[bot]`): the only author whose repeat comment the helper edits. */
   botLogin: string;
+  /**
+   * Every login whose issues are the factory's own (`connectApp()`: the current App's and any
+   * former App's), for telling the App's own issues from people's.
+   */
+  ownLogins: OwnLogins;
   report: Report;
   /** The repository's config (`readRepositoryConfig()`): whether it asks for self filing, and its cap. */
   config: RepositoryConfig;
@@ -73,13 +79,13 @@ export interface FilingStepResult {
  */
 export async function fileReport(input: FilingStepInput): Promise<FilingStepResult> {
   if (!filingEnabled(input.config)) return { decision: null, issue: null };
-  const { report, github, botLogin } = input;
+  const { report, github, botLogin, ownLogins } = input;
   const now = input.now ?? Date.now();
   const key = reportKey(report);
   const filing = filingAgent(input.env, report.repo);
   const recorded = await filing.keyed(key);
   const keyed = recorded === null ? null : await readKeyed(github, recorded.repo, recorded.issue);
-  const own = await readOwnIssue(github, report, botLogin);
+  const own = await readOwnIssue(github, report, ownLogins);
   const answer = await filing.decide({
     report,
     config: input.config,
@@ -102,7 +108,7 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
   switch (decision.action) {
     case "open": {
       const ref = parseRepo(decision.repo);
-      const adopted = await adoptedIssue(github, ref, botLogin, key);
+      const adopted = await adoptedIssue(github, ref, ownLogins, key);
       if (adopted !== null) {
         // The issue already holds this report: a lost record, or a step that died after the create.
         await filing.filed({ key, repo: decision.repo, issue: adopted });
@@ -143,8 +149,11 @@ export interface WeeklyStepInput {
   env: Env;
   /** The step's own client: the `weekly` run's file-issue step connects it (`connectApp()`). */
   github: Octokit;
-  /** The App's login (`<slug>[bot]`), for telling the App's own issues from people's. */
-  botLogin: string;
+  /**
+   * Every login whose issues are the factory's own (`connectApp()`: the current App's and any
+   * former App's), for telling the App's own issues from people's.
+   */
+  ownLogins: OwnLogins;
   /** The repository the week's issue is filed in: the one the upgrade runs in. */
   repo: string;
   /** The week's date, `YYYY-MM-DD`, which the issue's title and body name. */
@@ -174,7 +183,7 @@ export async function fileWeeklyUpgrade(input: WeeklyStepInput): Promise<number>
     return recorded.issue;
   }
   const ref = parseRepo(input.repo);
-  const adopted = await adoptedIssue(input.github, ref, input.botLogin, key);
+  const adopted = await adoptedIssue(input.github, ref, input.ownLogins, key);
   if (adopted !== null) {
     await filing.filed({ key, repo: input.repo, issue: adopted });
     return adopted;
@@ -201,32 +210,36 @@ async function repositoryLabels(github: Octokit, ref: RepoRef): Promise<string[]
 }
 
 /**
- * The open issue `key` already filed: the App's own, labelled, holding the key's marker; else
- * null. Only open issues count: the key's recorded issue, when the decision replaced it, is closed
- * and must not be adopted in place of the new one.
+ * The open issue `key` already filed: the App's own (the current App's first, then each former
+ * App's, `own`), labelled, holding the key's marker; else null. Only open issues count: the key's
+ * recorded issue, when the decision replaced it, is closed and must not be adopted in place of the
+ * new one.
  */
 async function adoptedIssue(
   github: Octokit,
   ref: RepoRef,
-  botLogin: string,
+  own: OwnLogins,
   key: string,
 ): Promise<number | null> {
-  const issues = await github.paginate(github.rest.issues.listForRepo, {
-    ...ref,
-    state: "open",
-    labels: SELF_FILED_LABEL,
-    creator: botLogin,
-    per_page: 100,
-  });
-  const match = issues.find(
-    (issue) =>
-      issue.user?.login === botLogin &&
-      hasSelfFiledLabel(
-        issue.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
-      ) &&
-      hasFiledMarker(issue.body, key),
-  );
-  return match?.number ?? null;
+  for (const login of own) {
+    const issues = await github.paginate(github.rest.issues.listForRepo, {
+      ...ref,
+      state: "open",
+      labels: SELF_FILED_LABEL,
+      creator: login,
+      per_page: 100,
+    });
+    const match = issues.find(
+      (issue) =>
+        issue.user?.login === login &&
+        hasSelfFiledLabel(
+          issue.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
+        ) &&
+        hasFiledMarker(issue.body, key),
+    );
+    if (match) return match.number;
+  }
+  return null;
 }
 
 /** The key's recorded issue as GitHub has it now, or null when it is gone (404 or 410). */
@@ -288,7 +301,7 @@ function ownIssueNumber(report: Report): number | null {
 async function readOwnIssue(
   github: Octokit,
   report: Report,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<IssueFacts | null> {
   const number = ownIssueNumber(report);
   if (number === null) return null;
@@ -299,7 +312,7 @@ async function readOwnIssue(
     });
     return {
       labels: data.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
-      app: data.user?.login === botLogin,
+      app: isOwnLogin(own, data.user?.login),
     };
   } catch (error) {
     if (isGone(error)) return null;
@@ -309,7 +322,9 @@ async function readOwnIssue(
 
 /**
  * Adds `at` to the one comment a repeat of `key` goes in, creating it the first time: an edit of
- * the comment the App already marked, so a retry writes nothing twice. A repeat past
+ * the comment the App already marked, so a retry writes nothing twice. Only the current App's
+ * (`botLogin`): an App cannot edit another App's comment, so after a switch of Apps the current
+ * App starts its own beside a former App's. A repeat past
  * `MAX_REPEAT_LINES` leaves the comment as it is: only the day's note records it.
  */
 async function writeRepeat(

@@ -389,7 +389,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
               // Read live, never from the agent or the issue's text: an assigned bug's fix is its
               // assignees', as an assigned feature request is left to them (`#assignOwners()`),
               // and the fast path reads the issue's author and labels.
-              const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+              const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
               const { data: current } = await github.rest.issues.get({
                 ...this.#repo,
                 issue_number: issue.number,
@@ -411,7 +411,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
                 fastPath &&
                 fastPathAllowed(
                   { user: current.user ?? undefined, labels: current.labels },
-                  botLogin,
+                  ownLogins,
                 );
               log("bug-approval", { runId, fastPath, approved });
               return { status: "handed-off", approved };

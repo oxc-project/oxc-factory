@@ -12,6 +12,7 @@ import {
   type Octokit,
   type RepoRef,
 } from "../github.ts";
+import { isOwnLogin } from "../app-logins.ts";
 import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import { websiteUrl } from "../build/progress.ts";
@@ -416,8 +417,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     const loaded = await step.do("load-pr", GITHUB_RETRY, async () => {
       log("run-start", { runId, repo, trigger });
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      const loaded = await loadPullRequest(github, this.#repo, trigger, botLogin, (headSha) =>
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+      const loaded = await loadPullRequest(github, this.#repo, trigger, ownLogins, (headSha) =>
         this.agent.rebase(headSha),
       );
       if ("skip" in loaded) {
@@ -519,8 +520,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       .do("read-task", GITHUB_RETRY, async (): Promise<ReviewTask | null> => {
         const planned = this.#planned(pr);
         if (!planned) return null;
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        const task = await readReviewTask(github, this.#repo, planned, botLogin);
+        const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+        const task = await readReviewTask(github, this.#repo, planned, ownLogins);
         log("review-task", { runId, ...planned, found: task !== null });
         return task;
       })
@@ -572,7 +573,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       }
       if (retry >= REVIEW_TURN_RETRIES) {
         const comment = await step.do("post-incomplete", GITHUB_RETRY, async () => {
-          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
           const url = await upsertMarkedComment(
             github,
             this.#repo,
@@ -595,6 +596,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
               env: this.env,
               github,
               botLogin,
+              ownLogins,
               report: incompleteReviewReport({
                 repo,
                 pr: pr.number,
@@ -777,12 +779,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         log("run-end", { runId, status: "skipped", reason: "the run names no /fix comment" });
         return { skip: "the run names no /fix comment" };
       }
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       const { data: pr } = await github.rest.pulls.get({ ...this.#repo, pull_number: trigger.pr });
-      // The App's own pull request, from a build branch in this repository: a person's or a
-      // fork's pull request builds no planned task, and the scheduler would refuse it anyway.
+      // The App's own pull request (the current App's or a former one's), from a build branch in
+      // this repository: a person's or a fork's pull request builds no planned task, and the
+      // scheduler would refuse it anyway.
       const planned = parseBuildBranch(pr.head.ref);
-      const own = pr.user.login === botLogin;
+      const own = isOwnLogin(ownLogins, pr.user.login);
       const sameRepo = pr.head.repo?.full_name.toLowerCase() === this.#repository.toLowerCase();
       // As `#planned()`: an advance only reaches a plan agent that works on this repository.
       const plansHere = this.#plansHere;
@@ -1073,8 +1076,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     planned: Parameters<typeof readPlannedTask>[3],
     policy: Parameters<typeof readPlannedTask>[4],
   ): Promise<PlannedTask> {
-    const { botLogin } = await connectApp(this.#creds, this.#repo);
-    return readPlannedTask(github, this.#repo, this.#repository, planned, policy, botLogin);
+    const { ownLogins } = await connectApp(this.#creds, this.#repo);
+    return readPlannedTask(github, this.#repo, this.#repository, planned, policy, ownLogins);
   }
 
   /** Why the reviewed commit is no longer the pull request's head, or null. */

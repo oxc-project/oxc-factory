@@ -8,6 +8,7 @@
  * Every piece of board text reaches GitHub through `src/markdown.ts`: the task's title through
  * `neutralize()`, the ids and commits through `inlineCode()`.
  */
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { inlineCode, neutralize } from "../markdown.ts";
 
 /** The comment's marker, by which a retried write finds it again. */
@@ -16,18 +17,19 @@ export function coveredMarker(pr: number): string {
 }
 
 /**
- * The id of the App's (`botLogin`) comment with `pr`'s marker among `comments` on the pull request,
- * or null: the oldest, so a duplicate a retried write created is never written again.
+ * The id of the App's comment (any of `own`, the current App's or a former one's) with `pr`'s
+ * marker among `comments` on the pull request, or null: the oldest, so a duplicate a retried write
+ * created is never written again. Only read, to post none twice: nothing edits it.
  */
 export function coveredComment(
   comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  botLogin: string,
+  own: OwnLogins,
   pr: number,
 ): number | null {
   const marker = coveredMarker(pr);
   let found: number | null = null;
   for (const comment of comments) {
-    if (comment.user?.login !== botLogin) continue;
+    if (!isOwnLogin(own, comment.user?.login)) continue;
     if (!(comment.body ?? "").startsWith(marker)) continue;
     if (found === null || comment.id < found) found = comment.id;
   }

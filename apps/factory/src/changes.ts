@@ -13,6 +13,7 @@
  * Every entry the commit writes is one the policy saw, so lying to the listing in the sandbox
  * (rewriting its Git objects, say) can only leave a file out, which leaves it as on GitHub.
  */
+import { isOwnLogin, type OwnLogins } from "./app-logins.ts";
 import { httpStatus, type FileChange, type Octokit, type RepoRef } from "./github.ts";
 import { isLinkChange, type PathChange } from "./protected.ts";
 import type { FileMode, RawDiffEntry } from "./tools.ts";
@@ -267,15 +268,16 @@ export function baseMergeCandidates(listed: readonly ListedCommit[]): [string, s
 }
 
 /**
- * Whether `commit` is one the App or a tolerated bot made through the API: `isAppCommit()` for
- * each login. A formatter bot's commit on a build or bump-deps branch is not someone else's.
+ * Whether `commit` is one the factory's App (any of `own`, the current one or a former one) or a
+ * tolerated bot made through the API: `isAppCommit()` for each login. A formatter bot's commit on
+ * a build or bump-deps branch is not someone else's.
  */
 function isToleratedCommit(
   commit: ListedCommit,
-  botLogin: string,
+  own: OwnLogins,
   formatterBots: readonly string[],
 ): boolean {
-  return [botLogin, ...formatterBots].some((login) => isAppCommit(commit, login));
+  return [...own, ...formatterBots].some((login) => isAppCommit(commit, login));
 }
 
 /**
@@ -288,7 +290,7 @@ function isToleratedCommit(
 export function foreignCommits(
   listed: readonly ListedCommit[],
   total: number,
-  botLogin: string,
+  own: OwnLogins,
   formatterBots: readonly string[] = [],
   contentFree: ReadonlySet<string> = new Set(),
 ): string[] {
@@ -296,7 +298,7 @@ export function foreignCommits(
   const foreign = listed
     .filter(
       (commit) =>
-        !isToleratedCommit(commit, botLogin, formatterBots) &&
+        !isToleratedCommit(commit, own, formatterBots) &&
         !(isBaseMergeCandidate(commit, shas) && contentFree.has(commit.sha)),
     )
     .map((commit) => commit.sha);
@@ -396,7 +398,7 @@ export interface BranchState {
 
 /**
  * Reads `branch`: where it points, and its commits that are not on `base`, that neither the App
- * (`botLogin`) nor a tolerated bot (`formatterBots`) made, and that no merged pull request from
+ * (any of `ownLogins`) nor a tolerated bot (`formatterBots`) made, and that no merged pull request from
  * it took (`unmergedSince`). Check this before moving the branch (`moveBranch`, from `tip`).
  */
 export async function branchState(
@@ -405,7 +407,7 @@ export async function branchState(
   options: {
     branch: string;
     base: string;
-    botLogin: string;
+    ownLogins: OwnLogins;
     /** Bots whose commits the branch tolerates beside the App's, such as a formatter bot's. */
     formatterBots?: readonly string[];
   },
@@ -430,7 +432,7 @@ export async function branchState(
     foreign = foreignCommits(
       data.commits,
       data.total_commits,
-      options.botLogin,
+      options.ownLogins,
       options.formatterBots ?? [],
       contentFree,
     );
@@ -458,7 +460,7 @@ async function unmergedSince(
   options: {
     branch: string;
     base: string;
-    botLogin: string;
+    ownLogins: OwnLogins;
     formatterBots?: readonly string[];
     tip: string;
     foreign: string[];
@@ -488,7 +490,7 @@ async function unmergedSince(
       options.foreign,
       data.commits,
       data.total_commits,
-      options.botLogin,
+      options.ownLogins,
       options.formatterBots ?? [],
     );
   } catch (error) {
@@ -511,7 +513,7 @@ export function withoutMerged(
   foreign: readonly string[],
   sinceMerge: readonly ListedCommit[],
   total: number,
-  botLogin: string,
+  own: OwnLogins,
   formatterBots: readonly string[] = [],
 ): string[] {
   if (total > sinceMerge.length) return [...foreign];
@@ -520,7 +522,7 @@ export function withoutMerged(
   return sinceMerge
     .filter(
       (commit) =>
-        !isToleratedCommit(commit, botLogin, formatterBots) && (partial || listed.has(commit.sha)),
+        !isToleratedCommit(commit, own, formatterBots) && (partial || listed.has(commit.sha)),
     )
     .map((commit) => commit.sha);
 }
@@ -622,15 +624,16 @@ export interface PullRequestAuthor {
 }
 
 /**
- * Which open pull request from the factory's branch a run may update: the App's own, unless
- * anyone else has one open from that branch (`theirs`), which the run must leave alone. A pull
- * request with no author (a deleted account) counts as someone else's.
+ * Which open pull request from the factory's branch a run may update: the App's own (the current
+ * App's or a former App's, `own`), unless anyone else has one open from that branch (`theirs`),
+ * which the run must leave alone. A pull request with no author (a deleted account) counts as
+ * someone else's.
  */
 export function choosePullRequest<P extends PullRequestAuthor>(
   open: readonly P[],
-  botLogin: string,
+  own: OwnLogins,
 ): { kind: "theirs"; pull: P } | { kind: "ours"; pull: P } | { kind: "none" } {
-  const theirs = open.find((pull) => pull.user?.login !== botLogin);
+  const theirs = open.find((pull) => !isOwnLogin(own, pull.user?.login));
   if (theirs) return { kind: "theirs", pull: theirs };
   const ours = open[0];
   return ours ? { kind: "ours", pull: ours } : { kind: "none" };
@@ -678,19 +681,19 @@ export async function openOrUpdatePullRequest(
     base: string;
     title: string;
     body: string;
-    botLogin: string;
+    ownLogins: OwnLogins;
     moveHead: () => Promise<HeadMove>;
     restoreHead: (move: HeadMove) => Promise<RestoreOutcome>;
   },
 ): Promise<PullRequestOutcome> {
-  const { head, base, title, body, botLogin, moveHead, restoreHead } = options;
+  const { head, base, title, body, ownLogins, moveHead, restoreHead } = options;
   const choose = async () => {
     const { data: open } = await github.rest.pulls.list({
       ...ref,
       state: "open",
       head: `${ref.owner}:${head}`,
     });
-    return choosePullRequest(open, botLogin);
+    return choosePullRequest(open, ownLogins);
   };
   const before = await choose();
   if (before.kind === "theirs") return { status: "human-pr", url: before.pull.html_url };

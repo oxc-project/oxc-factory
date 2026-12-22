@@ -3,6 +3,7 @@
  * step connected itself. What is loaded is persisted as step output: truncated, and without
  * patches, which the post-review step reads again itself.
  */
+import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { BUMP_DEPS_BRANCH, isFeatureBranch, parseBuildBranch } from "../branches.ts";
 import { hasWriteAccess, httpStatus, type Octokit, type RepoRef } from "../github.ts";
 import { readLabeled } from "../plan/direction.ts";
@@ -60,7 +61,7 @@ export async function loadPullRequest(
   github: Octokit,
   ref: RepoRef,
   trigger: Trigger,
-  botLogin: string,
+  own: OwnLogins,
   rebaseRun: RebaseRunReader,
 ): Promise<{ skip: string } | { pr: PullRequestContext }> {
   const { data: pr } = await github.rest.pulls.get({ ...ref, pull_number: trigger.pr });
@@ -88,7 +89,7 @@ export async function loadPullRequest(
   // person's push by the trailer on the head the rebase created.
   const { data: head } = await github.rest.repos.getCommit({ ...ref, ref: pr.head.sha });
   const author = pr.user.login;
-  const ownPullRequest = author === botLogin;
+  const ownPullRequest = isOwnLogin(own, author);
   return {
     pr: {
       number: pr.number,
@@ -109,7 +110,7 @@ export async function loadPullRequest(
         {
           number: pr.number,
           author,
-          botLogin,
+          own,
           sameRepo,
           headOwner: pr.head.repo?.owner.login ?? null,
           headRef: pr.head.ref,
@@ -165,7 +166,8 @@ async function eligibility(
   pr: {
     number: number;
     author: string;
-    botLogin: string;
+    /** The factory's own logins: the current App's and any former App's. */
+    own: OwnLogins;
     sameRepo: boolean;
     headOwner: string | null;
     headRef: string;
@@ -187,7 +189,7 @@ async function eligibility(
       reason: "the factory rebased its conflicts, so a person merges it",
     };
   }
-  if (pr.author === pr.botLogin) {
+  if (isOwnLogin(pr.own, pr.author)) {
     if (pr.sameRepo && isFeatureBranch(pr.headRef)) {
       return {
         eligible: false,
@@ -195,7 +197,7 @@ async function eligibility(
       };
     }
     if (pr.sameRepo && pr.headRef === BUMP_DEPS_BRANCH) {
-      if (!(await onlyAppCommits(github, ref, pr.number, pr.botLogin))) {
+      if (!(await onlyAppCommits(github, ref, pr.number, pr.own))) {
         return {
           eligible: false,
           reason: "someone else pushed commits to this weekly upgrade's pull request",
@@ -209,7 +211,7 @@ async function eligibility(
     if (!build) {
       return { eligible: false, reason: "the factory opened it, but not as a planned task" };
     }
-    if (!(await onlyAppCommits(github, ref, pr.number, pr.botLogin))) {
+    if (!(await onlyAppCommits(github, ref, pr.number, pr.own))) {
       return { eligible: false, reason: "someone else pushed commits to this planned task" };
     }
     return { eligible: true, as: "planned-task", ...build };
@@ -225,22 +227,24 @@ async function eligibility(
 }
 
 /**
- * Whether every commit GitHub lists on pull request `number` was authored by the App: a commit
- * anyone else pushed is code the factory's agent never wrote, so it is not the factory's to merge.
- * Paginated, as a long-lived pull request can have more commits than one page.
+ * Whether every commit GitHub lists on pull request `number` was authored by the App (any of
+ * `own`: a pull request a former App opened and the current App fixed since is still the
+ * factory's): a commit anyone else pushed is code the factory's agent never wrote, so it is not
+ * the factory's to merge. Paginated, as a long-lived pull request can have more commits than one
+ * page.
  */
 async function onlyAppCommits(
   github: Octokit,
   ref: RepoRef,
   number: number,
-  botLogin: string,
+  own: OwnLogins,
 ): Promise<boolean> {
   const commits = await github.paginate(github.rest.pulls.listCommits, {
     ...ref,
     pull_number: number,
     per_page: 100,
   });
-  return commits.every((commit) => commit.author?.login === botLogin);
+  return commits.every((commit) => isOwnLogin(own, commit.author?.login));
 }
 
 /**

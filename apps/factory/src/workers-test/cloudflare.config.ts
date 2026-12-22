@@ -205,6 +205,11 @@ export default defineConfig({
        * cover the runner as well as the container.
        */
       FACTORY_SANDBOX_BACKENDS: bindings.text("container,runner"),
+      /**
+       * A former App's login, as in production: the fake GitHub's App is `oxc-factory`, so what
+       * `oxc-captain[bot]` made counts as the factory's own, and any other bot's does not.
+       */
+      FACTORY_FORMER_APP_LOGINS: bindings.text("oxc-captain[bot]"),
       // The six secrets are fake: nothing in the tests signs a webhook or reaches GitHub for real.
       AI_GATEWAY_ACCOUNT_ID: bindings.text("test-ai-gateway-account-id"),
       AI_GATEWAY_API_TOKEN: bindings.text("test-ai-gateway-api-token"),
