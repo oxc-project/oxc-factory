@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 2,
-      "tasks": 2
+      "tasks": 4
     },
     "needs_person": {
       "tasks": 0,
@@ -52,10 +52,10 @@
       "reason": null,
       "review_counted": "0a5d0c9d52a8cc23fad83d3c26b79cc23937e2f8",
       "run_key": "5314962f186dffa2ed17c7e8124142c903bd8116",
-      "state": "ready"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -67,14 +67,7 @@
       "pr": null,
       "reason": null,
       "run_key": "89d51df84226566a8c494c94a2a2f4350e621fec",
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/fit.test.ts",
-          "apps/factory/src/plan/fit.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -109,7 +102,7 @@
       "id": "t05",
       "pr": 372,
       "reason": null,
-      "state": "in-review"
+      "state": "merged"
     },
     {
       "attempt": 1,
