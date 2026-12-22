@@ -11,11 +11,11 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 0,
-      "tasks": 3
+      "rounds": 1,
+      "tasks": 4
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 10
     }
   },
@@ -34,9 +34,9 @@
       "head": "32cf09e4b37e0465045d83ce36c2e5ca86cde7a5",
       "id": "t01",
       "pr": 364,
-      "reason": "fix round 1 failed",
+      "reason": null,
       "review_counted": "32cf09e4b37e0465045d83ce36c2e5ca86cde7a5",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -54,7 +54,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -65,16 +65,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/prompt.test.ts",
-          "apps/factory/src/plan/prompt.ts",
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
@@ -202,7 +193,9 @@
       "reason": null,
       "stale": {
         "paths": [
+          ".agents/skills/plan/SKILL.md",
           "AGENTS.md",
+          "apps/factory/skills/plan/SKILL.md",
           "docs/agents/plan.md"
         ],
         "pr": null
