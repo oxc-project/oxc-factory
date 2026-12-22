@@ -153,6 +153,7 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/review/planned.test.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts"
         ],
         "pr": null
