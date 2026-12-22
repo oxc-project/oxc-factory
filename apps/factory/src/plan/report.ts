@@ -1317,21 +1317,18 @@ export function renderStatus(input: StatusInput): string {
   });
   const picksRoom = STATUS_BUDGET - utf8Bytes(withSettled) + utf8Bytes(picksFloor.join("\n"));
   const picks = pickLines(input.board, where, picksRoom, planningAgain);
-  // The writer comments' room is measured against the done item lines at their floor: they are
-  // the lines that give way, and a line of the section that took room they never had would push
-  // the comment past its budget (`doneAtFloor`). The settled and picks sections' own growth is
-  // the room the done item lines take, which `statusBody()` gives them back, so the section
-  // leaves it to them.
-  const withPicks = statusBody(
-    input,
-    { settledFloor, settled, picksFloor, picks, comments: commentsFloor },
-    true,
-  );
-  const commentsRoom =
-    STATUS_BUDGET -
-    utf8Bytes(withPicks) +
-    utf8Bytes(commentsFloor.join("\n")) -
-    sectionGrowth({ settledFloor, settled, picksFloor, picks, comments: commentsFloor });
+  // The writer comments take the room the rest leaves, done item lines included: the render with
+  // the settled and picks sections in place and the section at its floor measures it. The done
+  // item lines in the final render get no more room than they had here, so the section never
+  // pushes the comment past its budget.
+  const withPicks = statusBody(input, {
+    settledFloor,
+    settled,
+    picksFloor,
+    picks,
+    comments: commentsFloor,
+  });
+  const commentsRoom = STATUS_BUDGET - utf8Bytes(withPicks) + utf8Bytes(commentsFloor.join("\n"));
   return statusBody(input, {
     settledFloor,
     settled,
@@ -1394,12 +1391,7 @@ interface StatusInput {
  * the plan's own items come first, and the board page shows every settled answer and every
  * answered pick.
  */
-function statusBody(
-  input: StatusInput,
-  sections: StatusSections,
-  /** Render the done item lines at their floor (the id alone), to measure the room they leave. */
-  doneAtFloor = false,
-): string {
+function statusBody(input: StatusInput, sections: StatusSections): string {
   const { repo, board, sha, branch, approval } = input;
   const build = input.build ?? null;
   const links = input.links ?? null;
@@ -1553,7 +1545,7 @@ function statusBody(
       ),
     ].join("\n");
     const extra = sectionGrowth(sections);
-    const shown = doneItemLines(board, doneAtFloor ? 0 : STATUS_BUDGET - utf8Bytes(base) + extra);
+    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base) + extra);
     lines.push(
       ...collapsed(
         "How to change the plan",

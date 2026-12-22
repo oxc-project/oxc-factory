@@ -2467,3 +2467,48 @@ describe("renderStatus with writer comments", () => {
     expect(status([])).not.toContain("#### Writer comments");
   });
 });
+
+describe("renderStatus with writer comments and the other sections at once", () => {
+  it("never pushes the comment past STATUS_BUDGET when done item lines, settled questions and comments compete", () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const records: BoardComment[] = Array.from({ length: MAX_SHOWN_COMMENTS + 1 }, (_, index) => ({
+      id: 1000 + index,
+      by: "alice",
+      sha256: "0".repeat(64),
+      outcome: { kind: "declined", reason: "r".repeat(MAX_COMMENT_REASON_CHARS) },
+    }));
+    const settled = Array.from({ length: 16 }, (_, index) =>
+      settledEntry(`q${index + 1}`, { text: `Settled q${index + 1}? ${"w".repeat(300)}` }),
+    );
+    const tasks = Array.from({ length: 4 }, (_, index) => ({
+      ...board().tasks[1]!,
+      id: `t0${index + 1}`,
+      depends_on: [],
+      done: Array.from({ length: 5 }, () => "d".repeat(200)),
+    }));
+    const render = (summary: string, comments: BoardComment[]) =>
+      renderStatus({
+        repo: REPO,
+        board: board({
+          questions: [],
+          answers: [],
+          out_of_scope: [],
+          summary,
+          settled,
+          tasks,
+          ...(comments.length === 0
+            ? {}
+            : { comments, comments_read_through: comments.at(-1)!.id }),
+        }),
+        sha: SHA,
+        branch: "factory/plan-42",
+        approval: null,
+        unread: [{ id: 5000, by: "bob" }],
+      });
+    for (let size = 15_000; size < STATUS_BUDGET; size += 499) {
+      // Only where the comment without the section has room for the section's floor.
+      if (bytes(render("s".repeat(size), [])) > STATUS_BUDGET - 400) continue;
+      expect(bytes(render("s".repeat(size), records))).toBeLessThanOrEqual(STATUS_BUDGET);
+    }
+  });
+});
