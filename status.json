@@ -111,6 +111,10 @@
       "pr": null,
       "reason": null,
       "run_key": "7043e8b0f000c286e3df82e644f9bd15e31d5d5d",
+      "stale": {
+        "paths": null,
+        "pr": null
+      },
       "state": "waiting"
     },
     {
