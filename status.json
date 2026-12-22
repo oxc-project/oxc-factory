@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 3
+      "tasks": 4
     },
     "needs_person": {
       "tasks": 0,
@@ -66,7 +66,7 @@
       "pr": 345,
       "reason": null,
       "review_counted": "61bc9350c340f97b1551eb9b78704432100b5c05",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -126,14 +126,7 @@
       "pr": null,
       "reason": null,
       "stale": {
-        "paths": [
-          "AGENTS.md",
-          "README.md",
-          "apps/website/src/agents.ts",
-          "docs/agents/README.md",
-          "docs/agents/captain.md",
-          "docs/design/captain-agent.md"
-        ],
+        "paths": null,
         "pr": null
       },
       "state": "waiting"
