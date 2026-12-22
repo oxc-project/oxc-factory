@@ -549,7 +549,9 @@ function built(task: CarryTask, policy: RepoPolicy): BoardTask {
  * `build` and `merge` they recorded. A changed or added task takes both from `buildBy()` as a plan
  * run sets them, since the board is published as it is and a wrong value would make a board that
  * can never be approved. A dropped task's id leaves the carried questions' `tasks`, so
- * `validatePlan()` does not refuse a question that names a task now gone. The summary is the
+ * `validatePlan()` does not refuse a question that names a task now gone; the same drop takes the
+ * picks that name it, while the other picks land as they were, each with its `asked_at` and the
+ * answer a writer gave it, since a carry never re-decides a pick. The summary is the
  * previous board's unless the output gave one. The merged board takes the new run's `plan_run`,
  * `planned_at`, `base_sha` and direction pin, and the previous board's `answers_read_through` and
  * `questions_round` and its `settled` questions; it waits for no re-plan and starts with no
@@ -576,6 +578,10 @@ export function mergeCarry(input: CarryMergeInput): Board {
     const kept = question.tasks.filter((id) => !dropped.has(id));
     return kept.length === question.tasks.length ? question : { ...question, tasks: kept };
   });
+  // A pick names a task, so a dropped task's picks go with it, as its id leaves a question's
+  // `tasks`: no pick on the merged board names a task the board no longer holds. Every other pick
+  // lands as it was, `asked_at` and the answer a writer gave it included.
+  const picks = (previous.picks ?? []).filter((pick) => !dropped.has(pick.task));
   const record = carryRecord(
     carry,
     feedback.map((item) => item.task),
@@ -598,6 +604,7 @@ export function mergeCarry(input: CarryMergeInput): Board {
     out_of_scope: previous.out_of_scope,
     tasks,
     answers: previous.answers,
+    ...(picks.length === 0 ? {} : { picks }),
     // A settled question keeps its answer as it was: a re-plan driven by feedback never asks one
     // again.
     ...(previous.settled === undefined ? {} : { settled: previous.settled }),
