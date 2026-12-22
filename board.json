@@ -56,11 +56,12 @@
         "apps/factory/src/plan/answers.ts",
         "apps/factory/src/plan/answers.test.ts"
       ],
-      "brief": "## Problem\n\nA writer answers a pick the way they answer a question: quote-reply its line with their own value. That answer always plans the board again (q1, settled) — free text, like an Other answer. While it is unrecorded an approval must wait, and a feedback-only carry must not run: a carry keeps tasks byte for byte, so the writer's value would never reach a brief. The publish step also reads the previous board's picks, so this task carries them back.\n\nRead `apps/factory/src/plan/answers.ts` first: `questionLine()` and `taskLine()` (the quotable line helpers), `QUOTED_LINE` and `quotedItems()`, `quoteAnswers()`, `hasQuoteAnswer()`, `resolveAnswers()` (ticks, then quote-replies, and its notes), `answerEffect()`, `pendingAnswers()`, `carriesOnlyFeedback()` near the end, and `previousAnswers()` (the previous board's questions, answers, mark and settled list).\n\n## Build\n\n- `pickLine(id)`: `Pick p1:`. `QUOTED_LINE` takes `Pick (p\\d{1,2})`, `QuotedItem` a `pick` kind, and `quotedItems()` a pick line. `hasQuoteAnswer()`, `isQuoteReply()` and the whole-status guard then cover pick lines with no further change.\n- `resolveAnswers()` takes the board's `picks` and records a quote-reply's text (at most `MAX_ANSWER_CHARS`) as that pick's `answer` — `{ text, by, at, comment }`; a later answer to the same pick wins — and returns the picks in `Resolved`. Ignored, each with a note: a pick the board does not hold; a quote written before that pick's `asked_at` (not before the board's `planned_at`, since a carry sets a new `planned_at` and keeps the picks); no text below the quote; text over `MAX_ANSWER_CHARS`.\n- `answerEffect()` returns `replan` when a pick was answered: never a patch (q1). The board it reads gains `picks`.\n- `pendingAnswers()` resolves with the picks and names an unrecorded pick answer among its reasons. Its previous-board shape and `previousAnswers()` gain the previous board's `picks`, each whole with its answer — `#publish()` (t04) copies the answered ones, and `previousQuestions()` (t04) passes them to the checks (t03).\n- `carriesOnlyFeedback()` refuses a carry when a pick on the previous board has an answer written after `planned_at`. Its `previous` gains `picks`; the workflow passes the whole board, so no call site changes shape.\n\n`answers.test.ts` covers each path.",
+      "brief": "## Problem\n\nA writer answers a pick the way they answer a question: quote-reply its line with their own value. That answer always plans the board again (q1, settled) — free text, like an Other answer. While it is unrecorded an approval must wait, and a feedback-only carry must not run: a carry keeps tasks byte for byte, so the writer's value would never reach a brief. The publish step also reads the previous board's picks, so this task carries them back.\n\nRead `apps/factory/src/plan/answers.ts` first: `questionLine()` and `taskLine()` (the quotable line helpers), `QUOTED_LINE` and `quotedItems()`, `quoteAnswers()`, `hasQuoteAnswer()`, `resolveAnswers()` (ticks, then quote-replies, and its notes), `answerEffect()`, `pendingAnswers()`, `carriesOnlyFeedback()` near the end, and `previousAnswers()` (the previous board's questions, answers, mark and settled list).\n\n## Build\n\n- `pickLine(id)`: `Pick p1:`. `QUOTED_LINE` takes `Pick (p\\d{1,3})` — an id of up to three digits, matching `PICK_ID` (`/^p\\d{1,3}$/`) in `board.ts` (t01) — `QuotedItem` a `pick` kind, and `quotedItems()` a pick line. `hasQuoteAnswer()`, `isQuoteReply()` and the whole-status guard then cover pick lines with no further change.\n- `resolveAnswers()` takes the board's `picks` and records a quote-reply's text (at most `MAX_ANSWER_CHARS`) as that pick's `answer` — `{ text, by, at, comment }`; a later answer to the same pick wins — and returns the picks in `Resolved`. Ignored, each with a note: a pick the board does not hold; a quote written before that pick was asked; no text below the quote; text over `MAX_ANSWER_CHARS`. A pick is asked at its `asked_at`, not at the board's `planned_at` (a carry sets a new `planned_at` and keeps the picks), and a pick without `asked_at` — one published before t04 stamps picks, which t01's `PlanPick` leaves optional — counts as asked at the board's `planned_at`, so a quote written after that time is recorded.\n- `answerEffect()` returns `replan` when a pick was answered: never a patch (q1). The board it reads gains `picks`.\n- `pendingAnswers()` resolves with the picks and names an unrecorded pick answer among its reasons. Its previous-board shape and `previousAnswers()` gain the previous board's `picks`, each whole with its answer, its `asked_at` optional as t01's `PlanPick` has it — `#publish()` (t04) copies the answered ones, and `previousQuestions()` (t04) passes them to the checks (t03).\n- `carriesOnlyFeedback()` refuses a carry when a pick on the previous board has an answer written after `planned_at`. Its `previous` gains `picks`; the workflow passes the whole board, so no call site changes shape.\n\n`answers.test.ts` covers each path, the three-digit id and the pick without `asked_at`.",
       "done": [
         "`vp run ready` passes.",
         "`answers.test.ts` shows a `> Pick p1:` quote-reply with text records the pick's answer, a later answer wins, and a quote written before the pick's `asked_at`, one of an unknown pick, one with no text and one too long is ignored with a note.",
-        "`answerEffect()` returns `replan` for an answered pick and `carriesOnlyFeedback()` refuses a carry after one; `pendingAnswers()` names an unrecorded pick answer; `previousAnswers()` returns the previous board's picks."
+        "`answerEffect()` returns `replan` for an answered pick and `carriesOnlyFeedback()` refuses a carry after one; `pendingAnswers()` names an unrecorded pick answer; `previousAnswers()` returns the previous board's picks.",
+        "`answers.test.ts` shows a `> Pick p100:` quote-reply (three digits, matching t01's `PICK_ID`) records the answer, and a pick without `asked_at`, from a board published before t04 stamps picks, counts as asked at the board's `planned_at`: a quote after it is recorded, one before it is ignored."
       ],
       "size": "M",
       "build": "factory",
@@ -202,8 +203,6 @@
     }
   ],
   "answers": [],
-  "replan": false,
-  "answers_read_through": 7899986186,
   "settled": [
     {
       "id": "q1",
@@ -226,6 +225,8 @@
       }
     }
   ],
+  "replan": false,
+  "answers_read_through": 7899986186,
   "questions_round": 1,
   "amend": [
     {
@@ -240,9 +241,22 @@
         "adds": [],
         "drops": []
       }
+    },
+    {
+      "comment": 7936798085,
+      "by": "Dunqing",
+      "run": "amend-276-actions-50970522901",
+      "record": {
+        "named": [
+          "t02"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
     }
   ],
-  "plans_read_through": 7935649800,
+  "plans_read_through": 7936798085,
   "what_changed": {
     "previous_sha": "6b68b2f11be1f761f2f0e6b124439c0a3485384e",
     "summary": true,
