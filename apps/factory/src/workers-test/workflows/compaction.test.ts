@@ -175,6 +175,9 @@ describe("a turn that overflows its context window", () => {
     // The skill the planner loaded is a note, not its text, and the turn's other tool calls stay.
     expect(prompt).toContain("skill `lint` was loaded");
     expect(prompt).not.toContain(SECRET_SKILL);
+    // So is the repository's root guide, which came with the first command's answer.
+    expect(prompt).toContain("[repository guides omitted: AGENTS.md]");
+    expect(prompt).not.toContain("# Agents");
     expect(prompt).toContain("[Tool: run_command]");
   });
 });

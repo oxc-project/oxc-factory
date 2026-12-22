@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { SKILL_PATH as BUILD_SKILL_PATH } from "./build/prompt.ts";
+import { BUMP_SKILL_PATH, SKILL_PATH as BUILD_SKILL_PATH } from "./build/prompt.ts";
 import { SKILL_PATH as CAPTAIN_SKILL_PATH } from "./captain/prompt.ts";
 import { SKILL_PATH as PLAN_SKILL_PATH } from "./plan/prompt.ts";
 import { SKILL_PATH as REBASE_SKILL_PATH } from "./rebase/prompt.ts";
@@ -20,6 +20,7 @@ import {
   MAX_SKILL_BYTES,
   MAX_SKILLS_BYTES,
   parseSkillFrontMatter,
+  PASTED_SKILL_PATHS,
   renderSkillIndex,
   SKILL_AGENTS,
   skillHash,
@@ -155,6 +156,17 @@ describe("the folder rule", () => {
     expect(extraSkillTarget(".agents/skills/shared/lint/SKILL.md")).toEqual([...SKILL_AGENTS]);
   });
 
+  it("reaches every agent from the flat layout", () => {
+    expect(extraSkillTarget(".agents/skills/insta-snapshots/SKILL.md")).toEqual([...SKILL_AGENTS]);
+  });
+
+  it("is no extra as a flat skill in an agent's folder, in shared, or one a run pastes", () => {
+    for (const folder of [...SKILL_AGENTS, "shared", "bump-deps"]) {
+      expect(extraSkillTarget(`.agents/skills/${folder}/SKILL.md`)).toBeNull();
+    }
+    expect(PASTED_SKILL_PATHS).toEqual([BUMP_SKILL_PATH]);
+  });
+
   it("is no extra at a core path", () => {
     for (const path of CORE_SKILL_PATHS) expect(extraSkillTarget(path)).toBeNull();
   });
@@ -174,6 +186,34 @@ describe("the folder rule", () => {
 });
 
 describe("buildSkills", () => {
+  it("offers a flat skill, which loses a name clash to shared and to the agent's own", () => {
+    const flat = (name: string) => skillFile(`.agents/skills/${name}/SKILL.md`, name, "Flat.");
+    const built = build(
+      [],
+      [flat("lint"), flat("notes"), flat("test"), own("lint"), shared("notes")],
+    );
+    expect(built.index.map((entry) => entry.name)).toEqual(["lint", "notes", "test"]);
+    expect(built.skills.lint?.body).toBe("# lint\n\nDo lint.");
+    expect(built.skills.notes?.body).toBe("# notes\n\nDo notes.");
+    expect(built.skills.test?.body).toBe("Flat.");
+    expect(built.leftOut.map((skill) => [skill.path, skill.reason])).toEqual([
+      [".agents/skills/lint/SKILL.md", "name clash"],
+      [".agents/skills/notes/SKILL.md", "name clash"],
+    ]);
+  });
+
+  it("keeps the folder of a skill that has other files, and a load says where they are", () => {
+    const file = skillFile(".agents/skills/play/SKILL.md", "play");
+    const { skills } = build([], [{ ...file, hasFiles: true }, own("lint")]);
+    expect(skills.play?.folder).toBe(".agents/skills/play");
+    expect(skills.lint?.folder).toBeUndefined();
+    const { text } = loadSkillAnswer(skills, [], "play");
+    expect(text).toContain(
+      "</skill>\nThe other files this skill names are in `.agents/skills/play/`",
+    );
+    expect(loadSkillAnswer(skills, [], "lint").text).toMatch(/<\/skill>$/);
+  });
+
   it("builds the index and the bodies from the files", () => {
     const built = build([], [own("lint"), own("test")]);
     expect(built.index.map((entry) => entry.name)).toEqual(["lint", "test"]);

@@ -1,4 +1,5 @@
 import { renderCommands } from "../commands.ts";
+import { GUIDE_RULES } from "../guides.ts";
 import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 
 /**
@@ -29,6 +30,7 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **rebase** agent. You reba
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
   - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
 - ${LOAD_SKILL_RULES}
+- ${GUIDE_RULES}
 - The sandbox has no credentials. You do not comment, label, push, or open pull requests; the factory reads your rebase from the sandbox and pushes it.
 
 ## Untrusted input

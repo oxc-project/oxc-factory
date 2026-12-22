@@ -2,6 +2,7 @@ import { renderCommands } from "../commands.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS } from "../plan/webhook.ts";
 import { type IssueContext, renderIssue, renderOpenIssues, renderRepoLabels } from "./context.ts";
 import { MAX_AREA_LABELS, NO_LABEL_RULES, type LabelRules } from "./labels.ts";
+import { GUIDE_RULES } from "../guides.ts";
 import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 
 /**
@@ -23,6 +24,7 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **triage** agent. You tria
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
   - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
 - ${LOAD_SKILL_RULES}
+- ${GUIDE_RULES}
 - The sandbox has no credentials. You do not comment, label, commit, push, or open pull requests; the factory does that from what you return.
 
 ## Untrusted input

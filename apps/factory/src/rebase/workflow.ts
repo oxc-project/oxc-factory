@@ -42,6 +42,7 @@ import {
   prepareSandbox,
   readPolicy,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
@@ -259,6 +260,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
         SKILL_PATH,
       );
       await this.agent.storeSkills(runId, "rebase", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, prepared.baseSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,

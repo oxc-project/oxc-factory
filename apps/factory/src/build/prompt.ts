@@ -11,6 +11,7 @@ import {
 } from "../review/planned.ts";
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import type { Judgement, RecordedFinding, ReReview } from "../review/report.ts";
+import { GUIDE_RULES } from "../guides.ts";
 import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 import type { SiblingMark, TaskBaseDiff } from "./base-diff.ts";
 import type { TurnShortfall } from "./budget.ts";
@@ -55,6 +56,7 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **build** agent. You build
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
   - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
 - ${LOAD_SKILL_RULES}
+- ${GUIDE_RULES}
 - The sandbox has no credentials. You do not comment, label, commit, push, or open pull requests; the factory does that from what you return.
 
 ## Untrusted input

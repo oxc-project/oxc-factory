@@ -3,7 +3,7 @@
 Triage reads a repository's issues. When an issue is opened or reopened:
 
 1. It reads the issue again. It stops if the issue is closed or has the label `triage: skip`, `plan:` or `implement:`. Otherwise it adds the label `triage: in progress`.
-2. It clones the repository with its history. It reads its skills from the default branch's head through the GitHub API, never from its sandbox: the core skill, [`.agents/skills/triage/SKILL.md`](../../.agents/skills/triage/SKILL.md), and the index of the extras it may load with `load_skill`. A repository with no triage skill gets the factory's default; a triage skill that is there but unusable fails the run.
+2. It clones the repository with its history. It reads its skills from the default branch's head through the GitHub API, never from its sandbox: the core skill, [`.agents/skills/triage/SKILL.md`](../../.agents/skills/triage/SKILL.md), and the index of the extras it may load with `load_skill`. A repository with no triage skill gets the factory's default; a triage skill that is there but unusable fails the run. It reads the repository's `AGENTS.md` files at the same commit, and gives each one to the agent as it opens the files that one covers ([guides](../adding-agents.md#the-repositorys-agentsmd-files)).
 3. The agent investigates:
    - A **bug**: it tries to reproduce the bug in the sandbox and finds the root cause.
    - A **feature request**: it judges the request against the skill. It recommends to accept it, decline it or discuss it.

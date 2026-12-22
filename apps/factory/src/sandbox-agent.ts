@@ -69,6 +69,16 @@ import {
   turnEndFields,
   type TurnMetrics,
 } from "./turn-metrics.ts";
+import {
+  commandPaths,
+  type GivenGuides,
+  type Guide,
+  type GuideAnswer,
+  guidesHeld,
+  type StoredGuides,
+  takeGuides,
+  withGuides,
+} from "./guides.ts";
 import { LOAD_SKILL_TOOL, loadSkillAnswer, type SkillSet } from "./skills.ts";
 import { classifyTurnError, parseTurnFailure, type TurnFailure } from "./turn-error.ts";
 import { createCompaction } from "./compaction.ts";
@@ -280,6 +290,18 @@ const SKILLS_KEY = "skills";
  * whole `TurnSteps` record.
  */
 const TURN_SKILLS_KEY = "turnSkills";
+
+/**
+ * The storage key holding the run's guides, every `AGENTS.md` at the commit the run trusts
+ * (`StoredGuides`): written by `storeGuides()`, and read by the tools alone.
+ */
+const GUIDES_KEY = "guides";
+/**
+ * The storage key holding the guides the model has (`GivenGuides`), so none comes twice. Each turn
+ * starts it from the messages the model is given (`guidesHeld()`); it is cleared with the
+ * conversation, and when a compaction folds tool answers.
+ */
+const GIVEN_GUIDES_KEY = "givenGuides";
 
 /**
  * The skills one run may load, by set name: `plan`, `build`, `review`, `rebase`, `triage`,
@@ -630,6 +652,9 @@ export abstract class SandboxAgent extends Think<Env> {
    */
   async #summarizeConversation(prompt: string): Promise<string> {
     const { text } = await generateText({ model: this.modelFor(this.models), prompt });
+    // The folded tool answers may hold guides, so the next file one covers brings it back. One in a
+    // message the compaction keeps may then come a second time, which costs only its length.
+    this.ctx.storage.kv.delete(GIVEN_GUIDES_KEY);
     const sizes = { promptChars: prompt.length, summaryChars: text.length };
     this.ctx.waitUntil(
       this.#currentRunId().then(
@@ -793,8 +818,13 @@ export abstract class SandboxAgent extends Think<Env> {
   // Only expose the sandbox tools, not Think's built-in workspace tools.
   // Think appends its structured-output tool for step.prompt() turns itself.
   // A subclass may add to it, such as the build agent's per-turn `maxSteps`.
-  override beforeTurn(ctx?: TurnContext): TurnConfig | Promise<TurnConfig> {
+  override async beforeTurn(ctx?: TurnContext): Promise<TurnConfig> {
     this.#turn = { requestId: ctx?.requestId, metrics: startTurn(Date.now()) };
+    // What the model is given now decides which guides it has: an older answer may be cut.
+    const guides = this.ctx.storage.kv.get<StoredGuides>(GUIDES_KEY);
+    if (ctx !== undefined && guides !== undefined) {
+      this.ctx.storage.kv.put(GIVEN_GUIDES_KEY, guidesHeld(guides, ctx.messages));
+    }
     return { activeTools: ["run_command", "write_file", "fetch_url", LOAD_SKILL_TOOL.name] };
   }
 
@@ -813,8 +843,10 @@ export abstract class SandboxAgent extends Think<Env> {
             .optional()
             .describe(`Time limit, default ${COMMAND_TIMEOUT_S}`),
         }),
-        execute: ({ command, timeoutSeconds }) =>
-          this.#sandboxTool(() => this.#runCommand(command, timeoutSeconds)),
+        execute: async ({ command, timeoutSeconds }) => {
+          const result = await this.#sandboxTool(() => this.#runCommand(command, timeoutSeconds));
+          return withGuides(result, await this.guidesFor(commandPaths(command)));
+        },
       }),
       write_file: tool({
         description: "Create or replace a file inside /workspace with the given content.",
@@ -830,9 +862,12 @@ export abstract class SandboxAgent extends Think<Env> {
               source: "write_file",
             }),
           );
-          return result.exitCode === 0
-            ? `Wrote ${target}`
-            : `Failed to write ${target}: ${result.stderr}`;
+          return withGuides(
+            result.exitCode === 0
+              ? `Wrote ${target}`
+              : `Failed to write ${target}: ${result.stderr}`,
+            await this.guidesFor([target.slice(WORKSPACE.length + 1)]),
+          );
         },
       }),
       fetch_url: tool({
@@ -883,6 +918,41 @@ export abstract class SandboxAgent extends Think<Env> {
     const stored = await this.ctx.storage.get<StoredSkills>(SKILLS_KEY);
     const sets = stored !== undefined && stored.runId === runId ? stored.sets : {};
     await this.ctx.storage.put(SKILLS_KEY, { runId, sets: { ...sets, [set]: skills } });
+  }
+
+  /**
+   * Stores the guides of run `runId`: every `AGENTS.md` at commit `sha`, which the caller trusts
+   * (`storeGuidesAt()` in `src/steps.ts`). A different run's call replaces them.
+   */
+  async storeGuides(runId: string, sha: string, guides: Guide[]): Promise<void> {
+    const stored: StoredGuides = { runId, sha, guides };
+    this.ctx.storage.kv.put(GUIDES_KEY, stored);
+  }
+
+  /**
+   * The guides a tool's answer adds for the repository paths its call named: the ones that cover
+   * them and that this conversation has not got, or null when there are none. They come from the
+   * run's own store alone, never GitHub or `/workspace`. The read and the record are synchronous,
+   * so two calls of one step never both give a guide.
+   */
+  protected async guidesFor(paths: readonly string[]): Promise<GuideAnswer | null> {
+    const runId = await this.#currentRunId();
+    const stored = this.ctx.storage.kv.get<StoredGuides>(GUIDES_KEY);
+    if (runId === undefined || stored === undefined || stored.runId !== runId) return null;
+    const record = this.ctx.storage.kv.get<GivenGuides>(GIVEN_GUIDES_KEY);
+    const before = record?.runId === runId ? record : { runId, paths: [], bytes: 0 };
+    const { answer, given } = takeGuides(stored, before, paths);
+    if (answer === null) return null;
+    this.ctx.storage.kv.put(GIVEN_GUIDES_KEY, given);
+    log("guides-loaded", {
+      runId,
+      agent: this.snapshotName,
+      at: stored.sha,
+      paths: answer.guides?.map((guide) => guide.path) ?? [],
+      notLoaded: answer.not_loaded?.map((guide) => `${guide.path}: ${guide.reason}`) ?? [],
+      bytes: given.bytes - before.bytes,
+    });
+    return answer;
   }
 
   /**
@@ -2198,11 +2268,13 @@ export abstract class SandboxAgent extends Think<Env> {
   }
 
   /**
-   * Forgets the model conversation, so a new run starts without an earlier run's turns, and the
-   * failed turns' records (`turnFailure()`), which only the run that had them reads.
+   * Forgets the model conversation, so a new run starts without an earlier run's turns, the
+   * failed turns' records (`turnFailure()`), which only the run that had them reads, and which
+   * guides the conversation got (`guidesFor()`), so the next one gets them again.
    */
   async resetConversation(): Promise<void> {
     await this.clearMessages();
+    this.ctx.storage.kv.delete(GIVEN_GUIDES_KEY);
     const records = await this.ctx.storage.list({ prefix: TURN_FAILURE_PREFIX });
     if (records.size > 0) await this.ctx.storage.delete([...records.keys()]);
   }

@@ -2809,6 +2809,65 @@ describe("the plan Workflow", () => {
     });
   }, 120_000);
 
+  it("gives a guide once while the model has it, and again after a cut or a reset", async () => {
+    const agent = planAgent(`${REPO}#${ISSUE}`);
+    await runInDurableObject(agent, async (instance: PlanAgent) => {
+      const { run_command, write_file } = instance.getTools();
+      const options = { toolCallId: "call", messages: [], context: {} };
+      const list = async () =>
+        (await run_command.execute?.({ command: "ls docs" }, options)) as Record<string, unknown>;
+      /** A turn that starts with `value` as the one tool answer the model is given. */
+      const turnWith = async (value: unknown) =>
+        await instance.beforeTurn({
+          messages: [
+            {
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  toolCallId: "call",
+                  toolName: "run_command",
+                  output: { type: "json", value },
+                },
+              ],
+            },
+          ],
+        } as unknown as Parameters<PlanAgent["beforeTurn"]>[0]);
+
+      fakeSandbox().scriptPrepare({ headSha: "a".repeat(40) });
+      await instance.prepare(REPO, "plan-7-guides");
+      await instance.storeGuides("plan-7-guides", "a".repeat(40), [
+        { path: "AGENTS.md", bytes: 5, text: "Root." },
+        { path: "docs/AGENTS.md", bytes: 5, text: "Docs." },
+      ]);
+      const guides = {
+        guides: [
+          { path: "AGENTS.md", text: "Root." },
+          { path: "docs/AGENTS.md", text: "Docs." },
+        ],
+      };
+
+      // A write names its own path, and its text answer keeps a field of its own.
+      const wrote = await write_file.execute?.({ path: "docs/a.md", content: "A." }, options);
+      expect(wrote).toEqual({ result: "Wrote /workspace/docs/a.md", repository_guides: guides });
+      const again = await list();
+      expect(again).not.toHaveProperty("repository_guides");
+
+      // The next turn is given that answer whole, so nothing comes again; then it is given it cut.
+      await turnWith(wrote);
+      expect(await list()).not.toHaveProperty("repository_guides");
+      await turnWith(JSON.stringify(wrote).slice(0, 40));
+      expect((await list()).repository_guides).toEqual(guides);
+
+      await instance.resetConversation();
+      expect((await list()).repository_guides).toEqual(guides);
+      // Another run has none of this run's guides.
+      await instance.setRunId("plan-7-other");
+      await instance.resetConversation();
+      expect(await list()).not.toHaveProperty("repository_guides");
+    });
+  }, 120_000);
+
   // ---------------------------------------------------------------------------
   // A captain hand-off: the maintainer's request stands for the label, through the proof the
   // captain's own run records (docs/design/captain-agent.md §4).

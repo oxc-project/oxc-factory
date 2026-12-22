@@ -392,6 +392,35 @@ describe("a loaded skill", () => {
   });
 });
 
+describe("the repository's guides", () => {
+  it("are named in a summary, without their text, and the tool's own output stays", () => {
+    const prompt = summaryPrompt([
+      said("m0", "user", "Do the work."),
+      {
+        id: "m1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-run_command",
+            toolCallId: "call-m1",
+            state: "output-available",
+            input: { command: "ls" },
+            output: {
+              exitCode: 0,
+              stdout: "a.ts",
+              stderr: "",
+              repository_guides: { guides: [{ path: "AGENTS.md", text: "SECRET GUIDE" }] },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(prompt).toContain("a.ts");
+    expect(prompt).toContain("[repository guides omitted: AGENTS.md]");
+    expect(prompt).not.toContain("SECRET GUIDE");
+  });
+});
+
 describe("the captain's prompt", () => {
   it("is data a summary never repeats, whatever the turn read", () => {
     const prompt = said(
