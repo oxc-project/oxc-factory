@@ -3,12 +3,22 @@
  * now, and who added the label that asked for the run. Called from inside workflow steps, with an Octokit
  * the step connected itself. Nothing here trusts the webhook payload.
  */
-import { ensureLabels, hasWriteAccess, type Octokit, type RepoRef } from "../github.ts";
+import {
+  ensureLabels,
+  hasMaintainAccess,
+  hasWriteAccess,
+  type Octokit,
+  type RepoRef,
+} from "../github.ts";
 import { truncateHead } from "../tools.ts";
 import { isBot, labelNames } from "../webhook.ts";
 import { isCaptainCommand } from "../captain/webhook.ts";
+import { captainRefusalReason, readCaptainRequest, type CaptainProof } from "../captain/command.ts";
+import type { CaptainProofRecord } from "../captain/record.ts";
+import { replyMarker } from "../captain/report.ts";
 import { isPlanCommand } from "./amend-command.ts";
 import { directionText, type DirectionPin } from "./board.ts";
+import { changedAfterLabel } from "./implement.ts";
 import { PLAN_LABELS, triggerLabel, type LabelTrigger } from "./webhook.ts";
 
 export const MAX_BODY_CHARS = 20_000;
@@ -128,17 +138,41 @@ export function labelProblem(
 }
 
 /**
+ * Reads one captain run's proof record from the captain's own Durable Object, by the request's
+ * thread and the run's id (`CaptainProofRecord`): the issue the run wrote, the label it added and
+ * the label's event id. The run passes the reader that asks its deployment's captain agent; a run
+ * that passes none refuses every proof, since no record can be read.
+ */
+export type ProofReader = (proof: CaptainProof) => Promise<CaptainProofRecord | null>;
+
+/** What a label check finds: who added the label and when, and the person the run names as its
+ * approver (`by`: the labeler, or the maintainer a captain proof names), or why the run must not
+ * act on the label. */
+export type LabelCheck = { skip: string } | { refuse: string } | { labeled: Labeled; by: string };
+
+/**
  * Checks the trigger's label against GitHub now: the issue still has it, its events name the
  * webhook's sender as its last adder (`labelProblem()`), and they can push. Returns who added it and when, or
  * why the run must not act on it (`refuse`: the factory says so on the issue and removes the
- * label; `skip`: the label is gone, so there is nothing to answer).
+ * label; `skip`: the label is gone, so there is nothing to answer). A trigger that carries a
+ * captain proof is checked by `checkCaptainProof()` instead, in place of the writer's event.
  */
 export async function checkLabeler(
   github: Octokit,
   ref: RepoRef,
   trigger: LabelTrigger,
   labels: readonly string[],
-): Promise<{ skip: string } | { refuse: string } | { labeled: Labeled }> {
+  readProof: ProofReader = async () => null,
+): Promise<LabelCheck> {
+  if (trigger.captain !== undefined) {
+    return await checkCaptainProof(
+      github,
+      ref,
+      { ...trigger, captain: trigger.captain },
+      labels,
+      readProof,
+    );
+  }
   const labeled = await readLabeled(github, ref, trigger.issue, triggerLabel(trigger.kind));
   const problem = labelProblem(labels, labeled, trigger);
   if (problem) {
@@ -150,7 +184,140 @@ export async function checkLabeler(
       refuse: `${labeled!.actor}, who added ${triggerLabel(trigger.kind)}, cannot push to the repository`,
     };
   }
-  return { labeled: labeled! };
+  return { labeled: labeled!, by: labeled!.actor };
+}
+
+/**
+ * Checks a captain proof against GitHub now, in place of a writer's label event
+ * (`docs/design/captain-agent.md` §4): every piece the design names must still hold, read live,
+ * or the run refuses and removes the label as it does for any label it cannot act on.
+ *
+ * - the proof names this run's own repository;
+ * - the request comment, re-read by its id, still stands: still on its thread, still starting with
+ *   the mention, its body still hashing to the delivered one (`readCaptainRequest()`), and its
+ *   author is the trigger's `labeler` and passes `maintain` or `admin` now, not the organization
+ *   membership a read-only request may rest on;
+ * - the captain's own record for the run names this issue, this label and the label's event id,
+ *   read from the captain's Durable Object (`readProof`), never from the trigger;
+ * - the issue's events show that event, added by a bot, as the label's last adder;
+ * - the label is still on the issue.
+ *
+ * A proof never approves a board: an `approve` trigger that carries one refuses, since
+ * `plan: approved` stays a writer's own (§10 C). A plan run under a proof is otherwise the plan
+ * run it always was, and its board still waits for that label.
+ */
+export async function checkCaptainProof(
+  github: Octokit,
+  ref: RepoRef,
+  trigger: LabelTrigger & { captain: CaptainProof },
+  labels: readonly string[],
+  readProof: ProofReader,
+): Promise<LabelCheck> {
+  const label = triggerLabel(trigger.kind);
+  const { captain } = trigger;
+  const repo = `${ref.owner}/${ref.repo}`;
+  if (captain.repo.toLowerCase() !== repo.toLowerCase()) {
+    return { refuse: `the captain's proof names ${captain.repo}, not ${repo}` };
+  }
+  // Only a writer approves a board: the captain's request stands for the label it added, never
+  // for `plan: approved`.
+  if (trigger.kind === "approve") {
+    return { refuse: `the captain cannot add \`${label}\`: only a writer approves a board` };
+  }
+  if (!labels.some((name) => name.toLowerCase() === label)) {
+    return { skip: `the issue is no longer labeled ${label}` };
+  }
+  const read = await readCaptainRequest(github, ref, captain.request);
+  if ("problem" in read) {
+    return {
+      refuse: `the captain's request no longer stands: ${captainRefusalReason(read.problem)}`,
+    };
+  }
+  if (!trigger.labeler || read.author.toLowerCase() !== trigger.labeler.toLowerCase()) {
+    return {
+      refuse: `the captain's proof names ${trigger.labeler ?? "no labeler"} as the request's author, but the request is ${read.author}'s`,
+    };
+  }
+  if (!(await hasMaintainAccess(github, ref, read.author))) {
+    return {
+      refuse: `${read.author}, whose request the captain handed on, is not a maintainer of the repository`,
+    };
+  }
+  const record = await readProof(captain);
+  if (record === null) {
+    return { refuse: `the captain's run ${captain.run} recorded no proof of this request` };
+  }
+  if (record.issue !== trigger.issue) {
+    return {
+      refuse: `the captain's run recorded a write on #${record.issue}, not on #${trigger.issue}`,
+    };
+  }
+  if (record.label.toLowerCase() !== label) {
+    return {
+      refuse: `the captain's run recorded \`${record.label}\`, not \`${label}\``,
+    };
+  }
+  const labeled = await readLabeled(github, ref, trigger.issue, label);
+  if (labeled === null || labeled.eventId !== record.eventId || !labeled.bot) {
+    return {
+      refuse: `the issue's events do not show the captain's own \`${label}\` event (${record.eventId}) as the last to add it`,
+    };
+  }
+  return { labeled, by: read.author };
+}
+
+/**
+ * Whether the issue changed after the captain's label in a way that refuses its implement run, or
+ * null when nothing did (`docs/design/captain-agent.md` §4): under a proof the only change
+ * allowed after the label is the captain run's own reply, which the captain posts once its write
+ * is done and which carries the run's marker (`replyMarker()`). Any other comment, and any label
+ * or other timeline event but the recorded one, refuses the run, as a title or body edit does
+ * (`editedSinceLabel()`). The comment's author must be a bot: a person who copies the marker into
+ * their own comment does not pass for the captain's reply.
+ */
+export async function changedUnderProof(
+  github: Octokit,
+  ref: RepoRef,
+  issue: number,
+  updatedAt: string,
+  labeled: Labeled,
+  run: string,
+): Promise<string | null> {
+  // Nothing moved since the label, as `changedAfterLabel()` reads it: nothing to allow.
+  if (!changedAfterLabel(updatedAt, labeled.at)) return null;
+  const labeledAt = Date.parse(labeled.at);
+  const after = (time: string | null | undefined): boolean => {
+    if (time === null || time === undefined) return false;
+    const at = Date.parse(time);
+    // A time that does not parse may be after the label: it refuses.
+    if (Number.isNaN(at) || Number.isNaN(labeledAt)) return true;
+    return Math.floor(at / 1000) > Math.floor(labeledAt / 1000);
+  };
+  const marker = replyMarker(run);
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  for (const comment of comments as ListedComment[]) {
+    if (!after(comment.created_at) && !after(comment.updated_at)) continue;
+    if (comment.body?.includes(marker) && isBot(comment.user ?? undefined)) continue;
+    return "a comment the captain did not post";
+  }
+  const events = await github.paginate(github.rest.issues.listEvents, {
+    ...ref,
+    issue_number: issue,
+    per_page: 100,
+  });
+  for (const event of events as ListedEvent[]) {
+    if (!after(event.created_at)) continue;
+    // The App's own label addition, which the proof rests on.
+    if (event.id === labeled.eventId) continue;
+    // A comment's own event: the comments above already refused one that is not the captain's.
+    if (event.event === "commented") continue;
+    return "a label or another event the captain did not make";
+  }
+  return null;
 }
 
 /** A comment as `listComments` returns it, reduced to what `writersComments` reads. */
@@ -212,13 +379,20 @@ export async function loadDirection(
   github: Octokit,
   ref: RepoRef,
   trigger: LabelTrigger,
-): Promise<{ skip: string } | { refuse: string } | { direction: Direction; labeled: Labeled }> {
+  readProof: ProofReader = async () => null,
+): Promise<
+  { skip: string } | { refuse: string } | { direction: Direction; labeled: Labeled; by: string }
+> {
   const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: trigger.issue });
   if (issue.pull_request) return { skip: "it is a pull request" };
   if (issue.state !== "open") return { skip: "the issue is closed" };
-  const checked = await checkLabeler(github, ref, trigger, labelNames(issue.labels));
+  const checked = await checkLabeler(github, ref, trigger, labelNames(issue.labels), readProof);
   if (!("labeled" in checked)) return checked;
-  return { labeled: checked.labeled, direction: await readDirection(github, ref, issue) };
+  return {
+    labeled: checked.labeled,
+    by: checked.by,
+    direction: await readDirection(github, ref, issue),
+  };
 }
 
 /** An issue as `issues.get` returns it, reduced to what `readDirection` reads. */

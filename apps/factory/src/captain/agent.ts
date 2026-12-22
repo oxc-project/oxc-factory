@@ -30,7 +30,16 @@ import { WORKSPACE, truncateTail } from "../tools.ts";
 import { mayAskCaptain } from "./command.ts";
 import { CAPTAIN_STEP_BUDGET, MAX_NOT_TAKEN } from "./limits.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
-import { appendRecord, parseRecord, type CaptainRecordEntry } from "./record.ts";
+import {
+  appendRecord,
+  appendWrite as appendToWrites,
+  parseProofRecord,
+  parseRecord,
+  parseWrites,
+  type CaptainProofRecord,
+  type CaptainRecordEntry,
+  type CaptainWrite,
+} from "./record.ts";
 import type { CaptainReadTool } from "./tools.ts";
 import { createTurnReads, READ_TOOL_NAMES, type TurnClient } from "./turn.ts";
 import { captainRunId, type Trigger } from "./webhook.ts";
@@ -71,8 +80,22 @@ const DEEPEN_GIT_TIMEOUT_S = 900;
 const REPOSITORIES_KEY = "captainRepositories";
 /** The record of earlier requests on this thread (`record.ts`). */
 const RECORD_KEY = "captainRecord";
+/** One captain run's proof record, by the run's id: what its approving write stands on. */
+const PROOF_KEY_PREFIX = "captainProof:";
+/** One captain run's writes, by the run's id: what each write step recorded. */
+const WRITES_KEY_PREFIX = "captainWrites:";
 /** The requests the queue could not take, whose fixed note the next reply step posts. */
 const NOT_TAKEN_KEY = "captainNotTaken";
+
+/** The storage key of run `id`'s proof record. */
+function proofKey(id: string): string {
+  return `${PROOF_KEY_PREFIX}${id}`;
+}
+
+/** The storage key of the writes run `id` recorded. */
+function writesKey(id: string): string {
+  return `${WRITES_KEY_PREFIX}${id}`;
+}
 /**
  * `run-queue.ts` keeps the one trigger waiting behind the active run under this key. The captain
  * reads it to know which request its queue turned away when a newer one replaced it.
@@ -401,6 +424,42 @@ export class CaptainAgent extends QueuedSandboxAgent<Trigger> {
   /** Forgets the thread's record: a thread the factory is asked to start over. */
   async resetRecord(): Promise<void> {
     await this.ctx.storage.delete(RECORD_KEY);
+  }
+
+  /**
+   * What run `id`'s approving write stands on (`CaptainProofRecord`): the issue, the label and
+   * the label's event id. Null when the run recorded none, which refuses a proof that names it.
+   * The plan run the captain hands the write to reads it here, through this call, never from a
+   * trigger, and the run records it in the step that adds the label.
+   */
+  async proofRecord(id: string): Promise<CaptainProofRecord | null> {
+    return parseProofRecord(await this.ctx.storage.get(proofKey(id)));
+  }
+
+  /** Records what run `id`'s approving write stands on, once its label is on the issue. */
+  async recordProof(id: string, record: CaptainProofRecord): Promise<void> {
+    await this.ctx.storage.put(proofKey(id), record);
+    log("captain-proof-recorded", {
+      runId: id,
+      issue: record.issue,
+      label: record.label,
+      eventId: record.eventId,
+    });
+  }
+
+  /**
+   * The writes run `id` has recorded, oldest first: what each write step did, in its own fixed
+   * line. The reply, the thread's record entry and a failed run's note list them.
+   */
+  async writes(id: string): Promise<CaptainWrite[]> {
+    return parseWrites(await this.ctx.storage.get(writesKey(id)));
+  }
+
+  /** Appends what one write step of run `id` did; returns how many writes it has recorded. */
+  async appendWrite(id: string, write: CaptainWrite): Promise<number> {
+    const writes = appendToWrites(await this.writes(id), write);
+    await this.ctx.storage.put(writesKey(id), writes);
+    return writes.length;
   }
 
   /** The run ids whose requests the queue could not take, and whose note is still to post. */

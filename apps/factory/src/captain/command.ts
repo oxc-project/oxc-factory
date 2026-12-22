@@ -174,3 +174,81 @@ const LEADING_COMMAND = new RegExp(`^\\s*${CAPTAIN_COMMAND}`, "i");
 export function captainRequestText(body: string | null | undefined): string {
   return (body ?? "").replace(LEADING_COMMAND, "").trim();
 }
+
+/**
+ * What a captain run hands the plan agent in place of a writer's label event
+ * (`docs/design/captain-agent.md` §4): the request it stands on, the captain run that wrote the
+ * label, and the repository it wrote it on. The receiving run checks every piece live and refuses
+ * unless all of them still hold (`checkLabeler()` in `plan/direction.ts`), so nothing here stands
+ * on its own.
+ */
+export interface CaptainProof {
+  /** `owner/repo` the captain's run answered on: the receiving run's own repository, compared. */
+  repo: string;
+  /**
+   * The request the write stands for: the comment's id and where it lives, and the SHA-256 of the
+   * body the captain's own trigger delivered. The receiving run re-reads the comment by that id
+   * (`readCaptainRequest()`) and refuses one whose body changed since.
+   */
+  request: CaptainRequest;
+  /** The captain run that wrote the label, `captainRunId()`: its record names the label's event. */
+  run: string;
+}
+
+/** What one approving action of a captain run hands the plan agent: the trigger's own fields. */
+export interface CaptainHandOff {
+  /** The proof the receiving run checks in place of a writer's label event. */
+  captain: CaptainProof;
+  /**
+   * The trigger's delivery id, fixed by the captain run and the action's index
+   * (`captainDeliveryId()`): a retry of the same write starts the same run, never a second one.
+   */
+  deliveryId: string;
+  /**
+   * The maintainer's login, from the request the captain re-read live: the trigger's `labeler`.
+   * The receiving run checks that login live (`maintain` or `admin`) and against the comment's
+   * author again before it acts.
+   */
+  labeler: string;
+}
+
+/**
+ * The delivery id one action of one captain run hands on: the captain run's id and the action's
+ * index in the report, so a retried step builds the same id and the queue finds the run it already
+ * started. The index counts from zero, in the report's own order.
+ */
+export function captainDeliveryId(run: string, action: number): string {
+  if (!Number.isInteger(action) || action < 0) throw new Error(`Invalid action index ${action}`);
+  return `${run}-a${action}`;
+}
+
+/**
+ * What one approving action hands the plan agent: the proof, the delivery id and the labeler
+ * (`docs/design/captain-agent.md` §4, §10 G). `request` is the captain run's own request as its
+ * trigger carries it, its delivered body's hash included; `author` is the login
+ * `readCaptainRequest()` gave when the run re-read it, never the payload's sender; `run` is the
+ * captain run's id. Nothing here is the agent's text: the receiving run re-reads the request, its
+ * author's permission and the captain's record before it writes anything.
+ */
+export function captainProof(input: {
+  repo: string;
+  request: CaptainRequest;
+  author: string;
+  run: string;
+  action: number;
+}): CaptainHandOff {
+  return {
+    captain: {
+      repo: input.repo,
+      request: {
+        issue: input.request.issue,
+        kind: input.request.kind,
+        comment: input.request.comment,
+        bodyHash: input.request.bodyHash,
+      },
+      run: input.run,
+    },
+    deliveryId: captainDeliveryId(input.run, input.action),
+    labeler: input.author,
+  };
+}

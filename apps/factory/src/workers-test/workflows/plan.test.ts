@@ -39,6 +39,9 @@ import {
   vi,
 } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
+import type { CaptainAgent } from "../../captain/agent.ts";
+import { replyMarker } from "../../captain/report.ts";
+import { sha256Hex } from "../../captain/webhook.ts";
 import type { BuildAgent } from "../../build/agent.ts";
 import type { BuildResult } from "../../build/outcome.ts";
 import type { FailureWhy, TaskProgress } from "../../build/progress.ts";
@@ -2526,6 +2529,322 @@ describe("the plan Workflow", () => {
       await instance.storeSkills("plan-7-run-b", "plan", { docs });
       expect(await ask("lint")).toContain("The skills you can load: docs.");
     });
+  }, 120_000);
+
+  // ---------------------------------------------------------------------------
+  // A captain hand-off: the maintainer's request stands for the label, through the proof the
+  // captain's own run records (docs/design/captain-agent.md §4).
+
+  /** The captain run whose proof the implement runs below stand on. */
+  const CAPTAIN_RUN = "captain-7-run-1";
+  /** The maintainer's request, as the captain's trigger delivered it. */
+  const CAPTAIN_REQUEST = "@oxc-captain please fix this";
+  /** When the App added `implement: run` on the captain's write, and when the captain replied. */
+  const CAPTAIN_LABEL_AT = "2026-12-10T10:00:00Z";
+  const CAPTAIN_REPLY_AT = "2026-12-10T10:05:00Z";
+
+  /**
+   * Seeds an issue as a captain hand-off leaves it: the maintainer's request, the App's own
+   * `implement: run` label event, the captain run's reply after it, and the proof the run recorded
+   * in the captain's Durable Object. `options` adds what a later writer, label or edit did, and
+   * says what the captain's record holds.
+   */
+  async function seedCaptainImplement(options: {
+    deliveryId: string;
+    /** The issue the hand-off is about; one of its own per case, so no case sees another's label. */
+    issue?: number;
+    /** The label the captain's run added: `implement: run` unless the request asked for a plan. */
+    label?: "implement: run" | "plan: run";
+    /** The login the request's comment is the author's, and the trigger's labeler. */
+    author?: string;
+    /** The request's body as GitHub has it now, when it differs from the one delivered. */
+    body?: string;
+    /** Whether the captain run's own reply follows the label; true by default. */
+    reply?: boolean;
+    /** What happened after the label: a comment, a label, or a title or body edit. */
+    after?: { comment?: { body: string; user: string }; label?: string; editedAt?: string };
+    /** The event id the captain's record names, when it is not the label's own. */
+    recordEvent?: number;
+  }): Promise<PlanTrigger> {
+    const issueNumber = options.issue ?? ISSUE;
+    const label = options.label ?? "implement: run";
+    const author = options.author ?? "maintainer";
+    const github = fakeGitHub();
+    if (issueNumber !== ISSUE) {
+      github.seedIssue({
+        number: issueNumber,
+        title: "A captain direction",
+        body: "Fix this.",
+      });
+    }
+    const request = github.seedComment(issueNumber, {
+      body: CAPTAIN_REQUEST,
+      user: author,
+      createdAt: "2026-12-10T09:00:00Z",
+    });
+    if (options.body !== undefined) request.body = options.body;
+    github.labelIssue(issueNumber, label, {
+      actor: "oxc-factory[bot]",
+      at: CAPTAIN_LABEL_AT,
+    });
+    const issue = github.issue(issueNumber);
+    if (issue === undefined) throw new Error(`the fake has no issue #${issueNumber}`);
+    const eventId = issue.events.at(-1)!.id;
+    issue.updatedAt = CAPTAIN_LABEL_AT;
+    if (options.reply ?? true) {
+      github.seedComment(issueNumber, {
+        body: `${replyMarker(CAPTAIN_RUN)}\nAnswering: done.`,
+        user: "oxc-factory[bot]",
+        createdAt: CAPTAIN_REPLY_AT,
+      });
+      issue.updatedAt = CAPTAIN_REPLY_AT;
+    }
+    const after = options.after ?? {};
+    if (after.comment !== undefined) {
+      github.seedComment(issueNumber, { ...after.comment, createdAt: "2026-12-10T10:06:00Z" });
+      issue.updatedAt = "2026-12-10T10:06:00Z";
+    }
+    if (after.label !== undefined) {
+      github.labelIssue(issueNumber, after.label, { actor: "bob", at: "2026-12-10T10:07:00Z" });
+    }
+    if (after.editedAt !== undefined) {
+      issue.lastEditedAt = after.editedAt;
+      issue.updatedAt = after.editedAt;
+    }
+    const namespace = env.CAPTAIN_AGENT as DurableObjectNamespace<CaptainAgent>;
+    await runInDurableObject(namespace.getByName(`${REPO}#${issueNumber}`), async (instance) => {
+      await instance.recordProof(CAPTAIN_RUN, {
+        issue: issueNumber,
+        label,
+        eventId: options.recordEvent ?? eventId,
+      });
+    });
+    return {
+      issue: issueNumber,
+      kind: label === "plan: run" ? "plan" : "implement",
+      deliveryId: options.deliveryId,
+      labeler: author,
+      captain: {
+        repo: REPO,
+        request: {
+          issue: issueNumber,
+          kind: "issue",
+          comment: request.id,
+          bodyHash: await sha256Hex(CAPTAIN_REQUEST),
+        },
+        run: CAPTAIN_RUN,
+      },
+    };
+  }
+
+  /** Starts the run `trigger` names, with the build its reconcile would start mocked. */
+  function startHandOff(trigger: PlanTrigger): Promise<RunHandle> {
+    return startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${trigger.issue}` },
+      id: planRunId(trigger),
+      params: trigger,
+      // The build itself is the build agent's run, which this test does not drive.
+      modify: async (m) => {
+        await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+      },
+    });
+  }
+
+  /** The issue's labels, as GitHub has them now. */
+  function labelsOf(issue: number): string[] {
+    return (
+      fakeGitHub()
+        .issue(issue)
+        ?.labels.map((label) => label.name) ?? []
+    );
+  }
+
+  /** The issue's comments' text, joined: what the factory posted on it. */
+  function commentsOf(issue: number): string {
+    return (
+      fakeGitHub()
+        .issue(issue)
+        ?.comments.map((one) => one.body)
+        .join("\n") ?? ""
+    );
+  }
+
+  it("runs an implement trigger a captain proof stands for, naming the maintainer as approver", async () => {
+    const trigger = await seedCaptainImplement({ deliveryId: "captain-7-run-1-a0" });
+    const run = await startHandOff(trigger);
+
+    // load-implement reads the proof live: the request, its author's permission, the captain's
+    // record and the App's own label event.
+    const loaded = (await run.step("load-implement")) as {
+      by: string;
+      labeled: { actor: string; eventId: number };
+    };
+    expect(loaded.by).toBe("maintainer");
+    expect(loaded.labeled.actor).toBe("oxc-factory[bot]");
+    const published = (await run.step("publish-board")) as { ok: boolean; sha: string };
+    expect(published.ok).toBe(true);
+
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({
+      status: "implementing",
+      by: "maintainer",
+      sha: published.sha,
+    });
+
+    // approval.json names the maintainer the request read live, with the App's own label event.
+    const approval = JSON.parse(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE) ?? "") as {
+      approved_sha: string;
+      by: string;
+      event_id: number;
+    };
+    expect(approval).toMatchObject({
+      approved_sha: published.sha,
+      by: "maintainer",
+      event_id: loaded.labeled.eventId,
+    });
+
+    // The status comment and the implementing comment name the maintainer, and the captain as the
+    // one who added the label.
+    const bodies = commentsOf(ISSUE);
+    expect(bodies).toContain("**Approved** by `maintainer`");
+    expect(bodies).toContain("asked the captain for `implement: run`");
+    // The build's own run is the reconcile's, which this test mocked.
+    expect(await run.step("advance-dispatch")).toBe("mocked");
+    expect(fakeSandbox().starts).toHaveLength(0);
+    expect(fakeModel().requests).toHaveLength(0);
+
+    await run.dispose();
+  }, 90_000);
+
+  it("plans a board a captain proof stands for, which still waits for a writer's approval", async () => {
+    // The captain added `plan: run` at the maintainer's request: the run plans as it always does.
+    const trigger = await seedCaptainImplement({
+      issue: 220,
+      deliveryId: "captain-h0",
+      label: "plan: run",
+    });
+    const run = await startHandOff(trigger);
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "published" });
+
+    // The proof approves nothing: the board waits for a writer's own `plan: approved`.
+    expect(fakeGitHub().fileOn(planBranch(220), APPROVAL_FILE)).toBeNull();
+    expect(labelsOf(220)).toContain("plan: ready");
+    expect(labelsOf(220)).not.toContain("plan: approved");
+    // The direction is the issue as GitHub has it.
+    const board = JSON.parse(fakeGitHub().fileOn(planBranch(220), BOARD_FILE) ?? "") as {
+      issue: number;
+      source?: string;
+    };
+    expect(board.issue).toBe(220);
+    expect(board.source).toBeUndefined();
+
+    await run.dispose();
+  }, 120_000);
+
+  it("refuses an implement trigger whose captain proof is stale, edited or not a maintainer's", async () => {
+    // The captain's record names another label event: the proof does not stand for this label.
+    const stale = await seedCaptainImplement({
+      issue: 201,
+      deliveryId: "captain-a0",
+      recordEvent: 1,
+    });
+    const staleRun = await startHandOff(stale);
+    await staleRun.waitForStatus("complete");
+    expect(await staleRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("as the last to add it"),
+    });
+    // The run takes the label back, so a maintainer who sees the refusal asks again.
+    expect(labelsOf(201)).not.toContain("implement: run");
+    expect(fakeGitHub().branchTip(planBranch(201))).toBeNull();
+    await staleRun.dispose();
+
+    // The request's body changed after the captain delivered it: an edit refuses the run.
+    const edited = await seedCaptainImplement({
+      issue: 202,
+      deliveryId: "captain-b0",
+      body: `${CAPTAIN_REQUEST} and also #12`,
+    });
+    const editedRun = await startHandOff(edited);
+    await editedRun.waitForStatus("complete");
+    expect(await editedRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("edited after it was delivered"),
+    });
+    expect(labelsOf(202)).not.toContain("implement: run");
+    await editedRun.dispose();
+
+    // The request's author is a writer, not a maintainer: their request approves no build.
+    fakeGitHub().seedPermission("writer", "write");
+    const writer = await seedCaptainImplement({
+      issue: 203,
+      deliveryId: "captain-c0",
+      author: "writer",
+    });
+    const writerRun = await startHandOff(writer);
+    await writerRun.waitForStatus("complete");
+    expect(await writerRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("no longer stands"),
+    });
+    expect(labelsOf(203)).not.toContain("implement: run");
+    await writerRun.dispose();
+  }, 120_000);
+
+  it("allows only the captain run's own reply after the label, under a proof", async () => {
+    // A person's comment after the label refuses the run, as it always has.
+    const commented = await seedCaptainImplement({
+      issue: 211,
+      deliveryId: "captain-d0",
+      after: { comment: { body: "me too", user: "bob" } },
+    });
+    const commentedRun = await startHandOff(commented);
+    await commentedRun.waitForStatus("complete");
+    expect(await commentedRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("a comment the captain did not post"),
+    });
+    expect(labelsOf(211)).not.toContain("implement: run");
+    await commentedRun.dispose();
+
+    // Another label after the App's event refuses too.
+    const relabeled = await seedCaptainImplement({
+      issue: 212,
+      deliveryId: "captain-e0",
+      after: { label: "plan: stop" },
+    });
+    const relabeledRun = await startHandOff(relabeled);
+    await relabeledRun.waitForStatus("complete");
+    expect(await relabeledRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("a label or another event the captain did not make"),
+    });
+    expect(labelsOf(212)).not.toContain("implement: run");
+    await relabeledRun.dispose();
+
+    // A title or body edit after the label still refuses the run.
+    const edited = await seedCaptainImplement({
+      issue: 213,
+      deliveryId: "captain-f0",
+      after: { editedAt: "2026-12-10T10:08:00Z" },
+    });
+    const editedRun = await startHandOff(edited);
+    await editedRun.waitForStatus("complete");
+    expect(await editedRun.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("was edited at or after"),
+    });
+    expect(labelsOf(213)).not.toContain("implement: run");
+    await editedRun.dispose();
+
+    // The captain's own reply is the one change allowed after the label: the run goes on.
+    const allowed = await seedCaptainImplement({ issue: 214, deliveryId: "captain-g0" });
+    const allowedRun = await startHandOff(allowed);
+    await allowedRun.waitForStatus("complete");
+    expect(await allowedRun.output()).toMatchObject({ status: "implementing", by: "maintainer" });
+    await allowedRun.dispose();
   }, 120_000);
 });
 

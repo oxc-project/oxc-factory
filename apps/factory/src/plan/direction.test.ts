@@ -1,16 +1,26 @@
 import { describe, expect, it } from "vite-plus/test";
+import { CAPTAIN_COMMAND, sha256Hex } from "../captain/webhook.ts";
+import type { CaptainProof } from "../captain/command.ts";
+import type { CaptainProofRecord } from "../captain/record.ts";
 import type { Octokit } from "../github.ts";
 import { directionText } from "./board.ts";
 import {
   MAX_AUTHORS,
+  changedUnderProof,
   checkLabeler,
   directionHash,
   labelProblem,
   lastLabeled,
   readEditTimes,
   writersComments,
+  type Labeled,
   type ListedEvent,
 } from "./direction.ts";
+import type { LabelTrigger } from "./webhook.ts";
+
+/** The body a captain request delivered, and the hash its proof carries. */
+const PROOF_BODY = `${CAPTAIN_COMMAND} fix this`;
+const PROOF_HASH = await sha256Hex(PROOF_BODY);
 
 describe("lastLabeled", () => {
   const event = (
@@ -237,6 +247,7 @@ describe("checkLabeler", () => {
     const result = await checkLabeler(github("bob", "write"), ref, trigger, ["plan: run"]);
     expect(result).toEqual({
       labeled: { actor: "bob", bot: false, at: "2026-12-04T00:00:00Z", eventId: 1 },
+      by: "bob",
     });
   });
 });
@@ -269,5 +280,326 @@ describe("readEditTimes", () => {
     await expect(
       readEditTimes(github({ lastEditedAt: null, timelineItems: { nodes: [{}] } }), ref, 43),
     ).rejects.toThrow();
+  });
+});
+
+describe("checkLabeler with a captain proof", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const ON = "https://api.github.com/repos/oxc-project/oxc-factory/issues/42";
+  const EVENT = 4242;
+  const RUN = "captain-42-run-1";
+  const APP = "oxc-factory[bot]";
+  const RECORD: CaptainProofRecord = { issue: 42, label: "implement: run", eventId: EVENT };
+
+  const proof = (overrides: Partial<CaptainProof> = {}): CaptainProof => ({
+    repo: "oxc-project/oxc-factory",
+    request: { issue: 42, kind: "issue", comment: 900, bodyHash: PROOF_HASH },
+    run: RUN,
+    ...overrides,
+  });
+
+  const trigger = (
+    overrides: Partial<LabelTrigger> = {},
+  ): LabelTrigger & { captain: CaptainProof } => ({
+    issue: 42,
+    kind: "implement",
+    deliveryId: `${RUN}-a0`,
+    labeler: "alice",
+    captain: proof(),
+    ...overrides,
+  });
+
+  /** The label's own event: the App's addition, which the captain's record names. */
+  const labeled = (overrides: Partial<ListedEvent> = {}): ListedEvent => ({
+    id: EVENT,
+    event: "labeled",
+    created_at: "2026-12-04T00:00:00Z",
+    actor: { login: APP, type: "Bot" },
+    label: { name: "implement: run" },
+    ...overrides,
+  });
+
+  /** What the proof's checks read: the request comment, its author's role, the events. */
+  interface Fake {
+    comment?: {
+      body?: string | null;
+      issue_url?: string;
+      user?: { login: string; type?: string } | null;
+    } | null;
+    role?: string;
+    /** Whether the request's author is a public member of the repository's organization. */
+    member?: "public" | "none";
+    events?: readonly ListedEvent[];
+    comments?: readonly { id: number; body: string; user: string; createdAt: string }[];
+  }
+
+  function fakeGitHub(fake: Fake = {}) {
+    const comment =
+      fake.comment === undefined
+        ? { body: PROOF_BODY, issue_url: ON, user: { login: "alice", type: "User" } }
+        : fake.comment;
+    const events = fake.events ?? [labeled()];
+    const comments = fake.comments ?? [];
+    const calls: string[] = [];
+    const api = {
+      paginate: async (method: unknown) =>
+        method === api.rest.issues.listComments
+          ? comments.map((one) => ({
+              id: one.id,
+              body: one.body,
+              user: { login: one.user, type: one.user.endsWith("[bot]") ? "Bot" : "User" },
+              created_at: one.createdAt,
+              updated_at: one.createdAt,
+            }))
+          : events,
+      rest: {
+        issues: {
+          getComment: async () => ({ data: comment }),
+          listEvents: () => undefined,
+          listComments: () => undefined,
+        },
+        repos: {
+          getCollaboratorPermissionLevel: async ({ username }: { username: string }) => {
+            calls.push(`permission ${username}`);
+            return { data: { role_name: fake.role ?? "maintain", permission: "write" } };
+          },
+        },
+        orgs: {
+          checkMembershipForUser: async () => ({ status: 404 }),
+          checkPublicMembershipForUser: async () => ({
+            status: fake.member === "public" ? 204 : 404,
+          }),
+        },
+      },
+    };
+    return { github: api as unknown as Octokit, calls };
+  }
+
+  it("accepts a proof whose every piece holds, and names the maintainer", async () => {
+    const { github: fake, calls } = fakeGitHub();
+    const result = await checkLabeler(fake, ref, trigger(), ["implement: run"], async () => RECORD);
+    expect(result).toEqual({
+      labeled: {
+        actor: APP,
+        bot: true,
+        at: "2026-12-04T00:00:00Z",
+        eventId: EVENT,
+      },
+      by: "alice",
+    });
+    // The author is checked live: once as the request's own check reads them, and again at the
+    // stricter rule a proof needs. Nobody else is asked about.
+    expect(new Set(calls)).toEqual(new Set(["permission alice"]));
+  });
+
+  it("refuses a proof of another repository", async () => {
+    const { github: fake } = fakeGitHub();
+    const result = await checkLabeler(
+      fake,
+      ref,
+      trigger({ captain: proof({ repo: "someone/else" }) }),
+      ["implement: run"],
+      async () => RECORD,
+    );
+    expect(result).toEqual({ refuse: expect.stringContaining("someone/else") });
+  });
+
+  it("skips a proof whose label is gone, since there is nothing to answer", async () => {
+    const { github: fake } = fakeGitHub();
+    expect(await checkLabeler(fake, ref, trigger(), [], async () => RECORD)).toEqual({
+      skip: "the issue is no longer labeled implement: run",
+    });
+  });
+
+  it("refuses a request that was deleted or edited after the delivery", async () => {
+    const gone = fakeGitHub({ comment: null });
+    expect(
+      await checkLabeler(gone.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("no longer stands") });
+    // The mention stays the first word and only the rest changed: the hash refuses it.
+    const edited = fakeGitHub({ comment: { body: `${PROOF_BODY} now`, issue_url: ON } });
+    expect(
+      await checkLabeler(edited.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("edited after it was delivered") });
+  });
+
+  it("refuses a proof whose labeler is not the request's author", async () => {
+    const { github: fake } = fakeGitHub();
+    const result = await checkLabeler(
+      fake,
+      ref,
+      trigger({ labeler: "bob" }),
+      ["implement: run"],
+      async () => RECORD,
+    );
+    expect(result).toEqual({ refuse: expect.stringContaining("bob") });
+    const none = await checkLabeler(
+      fake,
+      ref,
+      trigger({ labeler: undefined }),
+      ["implement: run"],
+      async () => RECORD,
+    );
+    expect(none).toEqual({ refuse: expect.stringContaining("no labeler") });
+  });
+
+  it("refuses an author without maintain or admin, though they may ask the captain", async () => {
+    // A public member may ask the read-only captain, but their request approves no build.
+    const member = fakeGitHub({ role: "write", member: "public" });
+    expect(
+      await checkLabeler(member.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("is not a maintainer") });
+    const stranger = fakeGitHub({ role: "read" });
+    expect(
+      await checkLabeler(stranger.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("no longer stands") });
+  });
+
+  it("refuses a proof the captain's record does not name, or names another write", async () => {
+    const { github: fake } = fakeGitHub();
+    const check = (record: CaptainProofRecord | null) =>
+      checkLabeler(fake, ref, trigger(), ["implement: run"], async () => record);
+    expect(await check(null)).toEqual({ refuse: expect.stringContaining("recorded no proof") });
+    expect(await check({ ...RECORD, issue: 43 })).toEqual({
+      refuse: expect.stringContaining("on #43"),
+    });
+    expect(await check({ ...RECORD, label: "plan: run" })).toEqual({
+      refuse: expect.stringContaining("plan: run"),
+    });
+    expect(await check({ ...RECORD, eventId: 1 })).toEqual({
+      refuse: expect.stringContaining("event (1)"),
+    });
+  });
+
+  it("refuses unless the App's own event is the label's last adder", async () => {
+    // A person added the label again after the App's event: the record's event is not the last.
+    const again = fakeGitHub({
+      events: [labeled(), labeled({ id: EVENT + 1, actor: { login: "bob", type: "User" } })],
+    });
+    expect(
+      await checkLabeler(again.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("as the last to add it") });
+    // The recorded event, added by a person, is no proof of the captain's write either.
+    const person = fakeGitHub({ events: [labeled({ actor: { login: "bob", type: "User" } })] });
+    expect(
+      await checkLabeler(person.github, ref, trigger(), ["implement: run"], async () => RECORD),
+    ).toEqual({ refuse: expect.stringContaining("as the last to add it") });
+  });
+
+  it("refuses a proof on an approve trigger: only a writer approves a board", async () => {
+    const { github: fake } = fakeGitHub({
+      events: [labeled({ label: { name: "plan: approved" } })],
+    });
+    const result = await checkLabeler(
+      fake,
+      ref,
+      trigger({ kind: "approve", captain: proof() }),
+      ["plan: approved"],
+      async () => ({ ...RECORD, label: "plan: approved" }),
+    );
+    expect(result).toEqual({ refuse: expect.stringContaining("only a writer approves a board") });
+  });
+
+  it("refuses every proof a run that passes no reader can read", async () => {
+    const { github: fake } = fakeGitHub();
+    expect(await checkLabeler(fake, ref, trigger(), ["implement: run"])).toEqual({
+      refuse: expect.stringContaining("recorded no proof"),
+    });
+  });
+
+  it("accepts a plan run's proof too, which still waits for a writer's approval", async () => {
+    const { github: fake } = fakeGitHub({
+      events: [labeled({ label: { name: "plan: run" } })],
+    });
+    const result = await checkLabeler(
+      fake,
+      ref,
+      trigger({ kind: "plan", captain: proof() }),
+      ["plan: run"],
+      async () => ({ ...RECORD, label: "plan: run" }),
+    );
+    expect(result).toEqual({ by: "alice", labeled: expect.objectContaining({ eventId: EVENT }) });
+  });
+});
+
+describe("changedUnderProof", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const RUN = "captain-42-run-1";
+  const labeled: Labeled = {
+    actor: "oxc-factory[bot]",
+    bot: true,
+    at: "2026-12-04T00:00:00Z",
+    eventId: 4242,
+  };
+  const APP = "oxc-factory[bot]";
+
+  /** A GitHub that answers the issue's comments and events, and nothing else. */
+  function fakeGitHub(input: {
+    comments?: readonly { body: string; user: string; createdAt: string }[];
+    events?: readonly ListedEvent[];
+  }) {
+    const comments = (input.comments ?? []).map((one, index) => ({
+      id: 900 + index,
+      body: one.body,
+      user: { login: one.user, type: one.user.endsWith("[bot]") ? "Bot" : "User" },
+      created_at: one.createdAt,
+      updated_at: one.createdAt,
+    }));
+    const events = input.events ?? [];
+    const api = {
+      paginate: async (method: unknown) =>
+        method === api.rest.issues.listComments ? comments : events,
+      rest: { issues: { listEvents: () => undefined, listComments: () => undefined } },
+    };
+    return api as unknown as Octokit;
+  }
+
+  const after = "2026-12-04T01:00:00Z";
+  const reply = {
+    body: `<!-- oxc-factory:captain run=${RUN} -->\nAnswering: done.`,
+    user: APP,
+    createdAt: after,
+  };
+
+  it("allows nothing when the issue did not change after the label", async () => {
+    const github = fakeGitHub({
+      comments: [{ body: "earlier", user: "bob", createdAt: "2026-12-03T00:00:00Z" }],
+    });
+    expect(await changedUnderProof(github, ref, 42, labeled.at, labeled, RUN)).toBeNull();
+  });
+
+  it("allows the captain run's own reply after the label, and nothing else", async () => {
+    const clean = fakeGitHub({ comments: [reply] });
+    expect(await changedUnderProof(clean, ref, 42, after, labeled, RUN)).toBeNull();
+    // A person's comment after the label refuses the run.
+    const other = fakeGitHub({
+      comments: [reply, { body: "me too", user: "bob", createdAt: after }],
+    });
+    expect(await changedUnderProof(other, ref, 42, after, labeled, RUN)).toContain("comment");
+    // A person who copies the captain's marker into their own comment does not pass for it.
+    const copied = fakeGitHub({ comments: [{ ...reply, user: "bob" }] });
+    expect(await changedUnderProof(copied, ref, 42, after, labeled, RUN)).toContain("comment");
+  });
+
+  it("refuses another label or timeline event after the label", async () => {
+    const github = fakeGitHub({
+      comments: [reply],
+      events: [
+        {
+          id: labeled.eventId,
+          event: "labeled",
+          created_at: labeled.at,
+          actor: { login: APP, type: "Bot" },
+        },
+        {
+          id: 5000,
+          event: "labeled",
+          created_at: after,
+          actor: { login: "bob", type: "User" },
+          label: { name: "plan: stop" },
+        },
+      ],
+    });
+    expect(await changedUnderProof(github, ref, 42, after, labeled, RUN)).toContain("event");
   });
 });

@@ -1634,17 +1634,27 @@ export function renderCarryRefused(input: {
   ].join("\n");
 }
 
-/** The comment of an implement run, which wrote the board from the issue and approved it. */
+/**
+ * The comment of an implement run, which wrote the board from the issue and approved it. `via` says
+ * who asked for the label: a writer added it, or the captain did at a maintainer's request
+ * (`docs/design/captain-agent.md` §4), where "added" would name the wrong person. Either way the
+ * comment names the person the run records as the approver.
+ */
 export function renderImplementing(
   runId: string,
   repo: string,
   by: string,
   sha: string,
   statusUrl: string,
+  via: "label" | "captain" = "label",
 ) {
+  const asked =
+    via === "captain"
+      ? `${inlineCode(by)} asked the captain for \`implement: run\``
+      : `${inlineCode(by)} added \`implement: run\``;
   return [
     runMarker(runId),
-    `${inlineCode(by)} added \`implement: run\`: the factory wrote this issue as a one-task board, ${commitLink(repo, sha)}, approved by that label, and builds it. A person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
+    `${asked}: the factory wrote this issue as a one-task board, ${commitLink(repo, sha)}, approved by that label, and builds it. A person merges its pull request unless the repository's policy lists every path it changes under \`auto_merge["planned-task"]\`. See [the plan](${statusUrl}).`,
   ].join("\n");
 }
 
