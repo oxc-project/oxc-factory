@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 6,
-      "suggestion": 10,
+      "reviews": 7,
+      "suggestion": 13,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -124,7 +124,8 @@
       "id": "t07",
       "pr": 404,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "a425ccb8f12715f17428d6c6aa1a147a61ea6835",
+      "state": "ready"
     },
     {
       "attempt": 0,
@@ -161,13 +162,6 @@
       "id": "t09",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/advance.test.ts",
-          "apps/factory/src/plan/advance.ts"
-        ],
-        "pr": 399
-      },
       "state": "waiting"
     },
     {
