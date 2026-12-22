@@ -13,8 +13,16 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { buildAgent } from "../../agents.ts";
+import { buildBranch } from "../../branches.ts";
 import type { BuildAgent } from "../../build/agent.ts";
-import type { BoardTask } from "../../plan/board.ts";
+import { appCredentials, connectApp, parseRepo } from "../../github.ts";
+import type { PlanAgent } from "../../plan/agent.ts";
+import { APPROVAL_FILE, BOARD_FILE, validatePlan, type BoardTask } from "../../plan/board.ts";
+import { readApprovedBoard, writeRevision, writeStatus } from "../../plan/branch.ts";
+import { BUG_HAND_OFF } from "../../plan/implement.ts";
+import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
+import type { BuildStatus, TaskStatus } from "../../plan/status.ts";
+import { NO_POLICY } from "../../policy.ts";
 import { SELF_REVIEW_STEP_BUDGET, SELF_REVIEW_TURN_MS } from "../../build/budget.ts";
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
@@ -22,12 +30,17 @@ import { fakeGitHub } from "../fakes/github.ts";
 import { fakeModel, systemText } from "../fakes/model.ts";
 import { reset, setupFakes, startRun, teardownFakes, type RunModifier } from "../fakes/runs.ts";
 
-/** Mocks load-task's result with `loaded`, and the steps that would start plan runs. */
-async function mockOutside(m: RunModifier, loaded: unknown): Promise<void> {
-  await m.mockStepResult({ name: "load-task" }, loaded);
+/** The progress writes and the hand-back, best-effort GitHub writes that start plan runs. */
+async function mockWrites(m: RunModifier): Promise<void> {
   for (const name of ["progress-preparing", "progress-implementing", "progress-end", "hand-back"]) {
     await m.mockStepResult({ name }, "mocked");
   }
+}
+
+/** Mocks load-task's result with `loaded`, and the steps that would start plan runs. */
+async function mockOutside(m: RunModifier, loaded: unknown): Promise<void> {
+  await m.mockStepResult({ name: "load-task" }, loaded);
+  await mockWrites(m);
 }
 
 const ISSUE = 124;
@@ -114,6 +127,166 @@ function loaded(fix: unknown = null, answers: unknown[] = []) {
   };
 }
 
+/** load-task's result for a bug hand-off's board: the fast path, with no writer in between. */
+function fastPathLoaded(fix: unknown = null) {
+  return { ...loaded(fix), source: "bug", fastPath: true };
+}
+
+/**
+ * The steps a run mocks to reach the real `pull-request` step: load-task, the progress writes,
+ * which start plan runs, the review request and the hand-back. Every other step runs against the
+ * fakes.
+ */
+async function mockToPullRequest(m: RunModifier, loadedResult: unknown): Promise<void> {
+  await mockOutside(m, loadedResult);
+  for (const name of [
+    "progress-verifying",
+    "progress-fixing-gate",
+    "progress-verifying-again",
+    "progress-self-reviewing",
+    "progress-opening-pr",
+    "request-review",
+  ]) {
+    await m.mockStepResult({ name }, "mocked");
+  }
+}
+
+/** The repository the tests' fakes hold, and the issue the boards are on. */
+const REPO = "oxc-project/oxc-factory";
+/** When the seeded board was planned and approved. */
+const AT = "2026-01-01T00:00:00Z";
+
+/** The plan agent's Durable Object: a real one, whose `env` is the Worker's. */
+function planAgent(name: string): DurableObjectStub<PlanAgent> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return namespace.getByName(name);
+}
+
+/**
+ * `board.json` for the issue: t05, the one task the build's runs name. Built through
+ * `validatePlan()` with no repository policy, so `build` and `merge` are the ones
+ * `checkBoard()` checks an approval against.
+ */
+function boardText(): string {
+  const checked = validatePlan(
+    {
+      summary: "Add a note under docs/.",
+      tasks: [
+        {
+          id: TASK.id,
+          title: TASK.title,
+          depends_on: [],
+          files: TASK.files,
+          brief: TASK.brief,
+          done: TASK.done,
+          size: "S",
+        },
+      ],
+      questions: [],
+      out_of_scope: [],
+    },
+    NO_POLICY,
+  );
+  if (!checked.ok) throw new Error(checked.errors.join("; "));
+  return JSON.stringify({
+    version: 1,
+    repo: REPO,
+    issue: ISSUE,
+    direction: { title: "A direction", sha256: "b".repeat(64), updated_at: AT },
+    base_sha: "c".repeat(40),
+    plan_run: `plan-${ISSUE}-1`,
+    planned_at: AT,
+    ...checked.plan,
+    answers: [],
+    replan: false,
+    answers_read_through: 0,
+  });
+}
+
+/** `approval.json` for the board revision `approvedSha`, approved by `by`. */
+function approvalText(approvedSha: string, by = BUG_HAND_OFF): string {
+  return JSON.stringify({ approved_sha: approvedSha, by, event_id: 1, at: AT });
+}
+
+/**
+ * `status.json` for the approved revision `approvedSha`: t05 `fixing` on the round the trigger
+ * names, as the scheduler records it once it dispatches the round. `overrides` bends the task.
+ */
+function roundStatus(approvedSha: string, overrides: Partial<TaskStatus> = {}): BuildStatus {
+  return {
+    version: 1,
+    board_sha: approvedSha,
+    state: "building",
+    stopped: null,
+    sandbox_ms: 0,
+    budget_ms: BOARD_BUDGET_MS,
+    handled_resume: null,
+    tasks: [
+      {
+        id: TASK.id,
+        state: "fixing",
+        attempt: 2,
+        failures: 0,
+        fix_rounds: 1,
+        conflict_rounds: 0,
+        fix_cause: "review",
+        pr: PR,
+        head: PR_HEAD,
+        reason: null,
+        ...overrides,
+      },
+    ],
+  };
+}
+
+/**
+ * Seeds the issue's approved board on `factory/plan-124`, in the App's own commits as the planner
+ * and the approval leave it: `board.json`, then `approval.json` on top (by `by`, the bug hand-off
+ * unless a test names a person), then the status the scheduler wrote. Returns the approved
+ * revision the run's trigger names.
+ */
+async function seedApprovedBoard(
+  status: (approvedSha: string) => BuildStatus,
+  by = BUG_HAND_OFF,
+): Promise<string> {
+  return await runInDurableObject(planAgent(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github, botLogin } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    const board = boardText();
+    const approvedSha = await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: null,
+      parent: null,
+      files: { [BOARD_FILE]: board },
+      message: `Plan #${ISSUE}`,
+    });
+    await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: approvedSha,
+      parent: approvedSha,
+      files: { [BOARD_FILE]: board, [APPROVAL_FILE]: approvalText(approvedSha, by) },
+      message: `Approve #${ISSUE}`,
+    });
+    const read = await readApprovedBoard(github, ref, ISSUE, [botLogin]);
+    if (read.kind !== "approved") {
+      throw new Error(`The seeded board is not an approved one: ${JSON.stringify(read)}`);
+    }
+    await writeStatus(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      read,
+      parent: read.tip,
+      policy: NO_POLICY,
+      status: status(approvedSha),
+      message: `Advance the build of #${ISSUE}`,
+    });
+    return approvedSha;
+  });
+}
+
 /** A detail question whose answer t05's brief follows, as load-task reads it from the board. */
 const ANSWER = {
   question: {
@@ -159,6 +332,33 @@ describe("the build agent's run", () => {
     });
     github.seedBranch("main", head);
   });
+
+  /**
+   * A default branch whose `.agents/environment.json` narrows the fast path to `patterns`, as a
+   * repository that opts in writes it: a commit's files are its whole tree, so the skills stay
+   * beside it. The implementer's one change is the fake sandbox's, and its report the model's.
+   */
+  async function seedFastPathConfig(patterns: readonly string[]): Promise<void> {
+    const github = fakeGitHub();
+    const configured = await github.seedCommit({
+      message: "Configure the fast path",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/build/SKILL.md": "---\nname: build\ndescription: build\n---\nBuild.\n",
+        ".agents/skills/review/SKILL.md":
+          "---\nname: review\ndescription: review\n---\nReview the diff.\n",
+        ".agents/environment.json": JSON.stringify({
+          setup: "vp install # fast path test",
+          triage: { fast_path: true, fast_path_paths: patterns },
+        }),
+      },
+    });
+    github.seedBranch("main", configured);
+    fakeSandbox().scriptPrepare({ headSha: configured });
+    scriptChange();
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+  }
 
   it("fails an attempt whose sandbox stopped during the turn with a retry, whatever the report says", async () => {
     // No config, so prepare builds no environment, whose sandbox would log an exit of its own.
@@ -561,6 +761,339 @@ describe("the build agent's run", () => {
       await run.dispose();
     }
   }, 60_000);
+
+  it("opens no pull request when a fast-path board's change falls outside the fast path's paths", async () => {
+    await seedFastPathConfig(["apps/factory/src/**"]);
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-paths",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockToPullRequest(m, fastPathLoaded());
+      },
+    });
+    try {
+      // The change is docs/note.md, which the fast path's paths leave out: no pull request opens,
+      // and the task goes to a person.
+      expect(await run.step("pull-request")).toMatchObject({
+        status: "failed",
+        retry: false,
+        why: { kind: "fast-path-paths", paths: { shown: [CHANGED], total: 1 } },
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "failed", retry: false });
+      expect(
+        fakeGitHub().requests.filter(
+          (entry) => entry.method === "POST" && entry.url.endsWith("/pulls"),
+        ),
+      ).toEqual([]);
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  /** The status of a first build attempt of t05, as the scheduler records it before the run. */
+  function buildingStatus(sha: string): BuildStatus {
+    return roundStatus(sha, {
+      state: "building",
+      attempt: 1,
+      fix_rounds: 0,
+      fix_cause: null,
+      pr: null,
+      head: null,
+    });
+  }
+
+  it("builds a board a writer approved as it always did, whatever the fast path's paths say", async () => {
+    await seedFastPathConfig(["apps/factory/src/**"]);
+    // A person approved this board: only the bug hand-off's boards keep the fast path's rules.
+    const approvedSha = await seedApprovedBoard(buildingStatus, "maintainer");
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-writer-board",
+      params: { ...TRIGGER, board: approvedSha },
+      modify: async (m) => {
+        await mockToPullRequest(m, { ...loaded(), approvedSha });
+      },
+    });
+    try {
+      expect(await run.step("pull-request")).toMatchObject({ status: "pr-opened" });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "pr-opened" });
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  /**
+   * What load-task reads of the issue's board, run live: the mark the pull-request step's checks
+   * key on. The run is stopped as soon as it read it, so no step after it runs.
+   */
+  async function readLoadTask(board: string, id: string): Promise<unknown> {
+    fakeSandbox().scriptPrepare({ headSha: head });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id,
+      params: { ...TRIGGER, board },
+      modify: async (m) => {
+        await mockWrites(m);
+      },
+    });
+    try {
+      const read = await run.step("load-task");
+      await run.terminate();
+      return read;
+    } finally {
+      await run.dispose();
+    }
+  }
+
+  it("marks a board the bug hand-off approved as the fast path's", async () => {
+    const approvedSha = await seedApprovedBoard(buildingStatus);
+    expect(await readLoadTask(approvedSha, "build-124-t05-mark-hand-off")).toMatchObject({
+      kind: "ok",
+      fastPath: true,
+      approvedSha,
+    });
+  }, 60_000);
+
+  it("reads a board a writer approved as no fast path", async () => {
+    const approvedSha = await seedApprovedBoard(buildingStatus, "maintainer");
+    expect(await readLoadTask(approvedSha, "build-124-t05-mark-writer")).toMatchObject({
+      kind: "ok",
+      fastPath: false,
+      approvedSha,
+    });
+  }, 60_000);
+
+  it("hands a fast-path build to a person when someone assigns the issue", async () => {
+    await seedFastPathConfig(["docs/"]);
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: "A bug",
+      body: "It breaks.",
+      user: "writer",
+      assignees: ["alice"],
+    });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-assigned",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockToPullRequest(m, fastPathLoaded());
+      },
+    });
+    try {
+      expect(await run.step("pull-request")).toMatchObject({
+        status: "failed",
+        retry: false,
+        why: { kind: "assigned", assignees: { shown: ["alice"], total: 1 } },
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "failed", retry: false });
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("hands a fast-path build to a person when another pull request closes the issue", async () => {
+    await seedFastPathConfig(["docs/"]);
+    fakeGitHub().seedIssue({ number: ISSUE, title: "A bug", body: "It breaks.", user: "writer" });
+    fakeGitHub().seedPullRequest({
+      number: 300,
+      title: "Fix the bug",
+      body: "Closes #124",
+      head: "someone/fix-124",
+      headSha: "d".repeat(40),
+      user: "alice",
+    });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-closing",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockToPullRequest(m, fastPathLoaded());
+      },
+    });
+    try {
+      expect(await run.step("pull-request")).toMatchObject({
+        status: "failed",
+        retry: false,
+        why: { kind: "closing-pr", pr: 300 },
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "failed", retry: false });
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  it("ends a fast-path build whose issue closed since load-task, opening no pull request", async () => {
+    await seedFastPathConfig(["docs/"]);
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: "A bug",
+      body: "It breaks.",
+      user: "writer",
+      state: "closed",
+    });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-closed",
+      params: TRIGGER,
+      modify: async (m) => {
+        await mockToPullRequest(m, fastPathLoaded());
+      },
+    });
+    try {
+      expect(await run.step("pull-request")).toEqual({
+        status: "superseded",
+        reason: `issue #${ISSUE} is closed`,
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "superseded" });
+    } finally {
+      await run.dispose();
+    }
+  }, 60_000);
+
+  /** What the fix round fixes, as load-task reads it from the pull request and its review. */
+  const REVIEW_FIX = {
+    cause: "review",
+    pr: PR,
+    head: PR_HEAD,
+    review: { summary: "Fix the note.", findings: [] },
+  };
+
+  /** The round the scheduler dispatched for t05's pull request at `board`. */
+  function fixTrigger(board: string): BuildTrigger {
+    return {
+      issue: ISSUE,
+      task: TASK.id,
+      kind: "fix",
+      attempt: 2,
+      round: 1,
+      cause: "review",
+      pr: PR,
+      head: PR_HEAD,
+      board,
+    };
+  }
+
+  /**
+   * Seeds the round's pull request and the board that names it: the pull request from the task's
+   * build branch at a head the App made, as the build pushed it, and the status the scheduler
+   * records for the round. Returns the approved revision the trigger names.
+   */
+  async function seedFixRound(): Promise<string> {
+    const github = fakeGitHub();
+    await github.seedCommit({
+      sha: PR_HEAD,
+      message: "Add the note",
+      parents: [head],
+      authorLogin: "oxc-factory[bot]",
+      committerLogin: "web-flow",
+      files: { "AGENTS.md": "# Agents\n" },
+    });
+    github.seedBranch(buildBranch(ISSUE, TASK.id), PR_HEAD);
+    github.seedPullRequest({
+      number: PR,
+      title: "Add the note",
+      head: buildBranch(ISSUE, TASK.id),
+      headSha: PR_HEAD,
+      base: "main",
+      files: [{ filename: CHANGED, status: "added", additions: 1, deletions: 0, changes: 1 }],
+    });
+    return await seedApprovedBoard((sha) => roundStatus(sha));
+  }
+
+  it("pushes a fast-path fix round on an assigned issue, and checks the round's paths too", async () => {
+    const entries: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      entries.push(entry as Record<string, unknown>);
+    });
+    await seedFastPathConfig(["docs/"]);
+    fakeGitHub().seedIssue({
+      number: ISSUE,
+      title: "A bug",
+      body: "It breaks.",
+      user: "writer",
+      assignees: ["alice"],
+    });
+    const approvedSha = await seedFixRound();
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PR_HEAD, [PR_HEAD]: PR_HEAD },
+    });
+    scriptChange();
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-fix",
+      params: fixTrigger(approvedSha),
+      modify: async (m) => {
+        await mockToPullRequest(m, { ...fastPathLoaded(REVIEW_FIX), approvedSha });
+      },
+    });
+    try {
+      // The issue has an assignee, which stops a new pull request only: the round's is already
+      // open, so it pushes, with its paths checked against the fast path's.
+      expect(await run.step("pull-request")).toMatchObject({ status: "pr-opened", pr: PR });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "pr-opened", pr: PR });
+      expect(logged(entries, "build-fast-path-paths")).toContainEqual(
+        expect.objectContaining({
+          runId: "build-124-t05-fast-fix",
+          check: "passed",
+          paths: { shown: [CHANGED], total: 1 },
+        }),
+      );
+      // The branch moved to the round's commit.
+      expect(fakeGitHub().branchTip(buildBranch(ISSUE, TASK.id))).not.toBe(PR_HEAD);
+    } finally {
+      vi.restoreAllMocks();
+      await run.dispose();
+    }
+  }, 90_000);
+
+  it("refuses a fast-path fix round whose change falls outside the fast path's paths", async () => {
+    await seedFastPathConfig(["apps/factory/src/**"]);
+    const approvedSha = await seedFixRound();
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PR_HEAD, [PR_HEAD]: PR_HEAD },
+    });
+    scriptChange();
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-fast-fix-outside",
+      params: fixTrigger(approvedSha),
+      modify: async (m) => {
+        await mockToPullRequest(m, { ...fastPathLoaded(REVIEW_FIX), approvedSha });
+      },
+    });
+    try {
+      // The check runs on a fix round too: the round pushes nothing, and the branch stays where
+      // the pull request's head left it.
+      expect(await run.step("pull-request")).toMatchObject({
+        status: "failed",
+        retry: false,
+        why: { kind: "fast-path-paths", paths: { shown: [CHANGED], total: 1 } },
+      });
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "failed", retry: false });
+      expect(fakeGitHub().branchTip(buildBranch(ISSUE, TASK.id))).toBe(PR_HEAD);
+    } finally {
+      await run.dispose();
+    }
+  }, 90_000);
 
   it("falls back to the factory's default build skill when the repository commits none", async () => {
     const entries: Record<string, unknown>[] = [];

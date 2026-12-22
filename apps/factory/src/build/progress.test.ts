@@ -597,6 +597,16 @@ describe("failurePhrase", () => {
     ).toBe("it changed paths the factory never commits: `patches/zod.patch`");
   });
 
+  it("names each reason the fast path stops a build", () => {
+    expect(
+      failurePhrase({ kind: "fast-path-paths", paths: pathList(["docs/x.md", "src/a.ts"]) }),
+    ).toBe("it changed paths outside the fast path's area: `docs/x.md`, `src/a.ts`");
+    expect(failurePhrase({ kind: "assigned", assignees: pathList(["alice"]) })).toBe(
+      "someone assigned the issue during the build: `alice`",
+    );
+    expect(failurePhrase({ kind: "closing-pr", pr: 42 })).toBe("pull request #42 closes the issue");
+  });
+
   it("names the skill a run could not read, when it is not the build skill", () => {
     expect(failurePhrase({ kind: "skill" })).toBe("the build skill is missing or invalid");
     expect(failurePhrase({ kind: "skill", path: ".agents/skills/bump-deps/SKILL.md" })).toBe(
