@@ -13,8 +13,8 @@ import { hasQuoteAnswer, shownRevision, tickChanges, type Tick } from "./answers
 
 /**
  * A writer's `/plan add|edit|drop|confirm` on a direction's issue (`plan/amend-command.ts`),
- * re-exported here as review's route re-exports `/fix`, so `relay.test.ts` and the command
- * reference's guard collect it with the plan agent's other texts.
+ * re-exported here as review's route re-exports `/fix`, so the command reference's guard
+ * (`commands-drift.test.ts`) collects it with the plan agent's other texts.
  */
 export { PLAN_COMMAND };
 
@@ -561,6 +561,7 @@ export function personBuildLine(body: string): { issue: number; task: string } |
  *   names a task (`personBuildLine()`): a person's pull request closing out their own task.
  *   That advance's issue comes from the body, which only names the task; the run reads the pull
  *   request, its merge and the merger live, never from the payload.
+ * A bot's closing never does: the App's own merge is handed back by the review run that made it.
  * `src/index.ts` tries this before review's route, which ignores closed pull requests. Whoever
  * closed it, the run reads the pull request from GitHub, never from the payload.
  */
@@ -579,6 +580,11 @@ export function routeBuildClosed(
   }
   const pr = payload.pull_request;
   if (!pr) return { ignore: `${event} has no pull request` };
+  // The App's own closing or merging of a build pull request is handed back by the run that did
+  // it (review's `hand-back-merge`, after a direct merge or a merge queue entry review made), so
+  // its delivery would only start a second advance. A merge queue's merge is a bot's too: one a
+  // person queued by hand waits for the board's next trigger.
+  if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   const head = pr.head as { ref?: string; repo?: { full_name?: string } | null } | undefined;
   if (head?.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) {
     return { ignore: "head is not in the repository" };
@@ -627,9 +633,10 @@ export type MergedRoute = { merged: MergedPull } | { ignore: string };
 /**
  * Decides whether a closed pull request delivery is a merge into `repo`'s default branch, which
  * wakes every open approved board (`plan/merged.ts`): a `pull_request` or `pull_request_target`
- * `closed` event GitHub reports merged, whose base is that repository's default branch, as the
- * relay forwards it (a head in the same repository, a sender who is not a bot). A fork's pull
- * request and a merge queue's never arrive here: the relay forwards neither.
+ * `closed` event GitHub reports merged, whose base is that repository's default branch, from a
+ * head in the same repository, by a sender who is not a bot. A fork's pull request and a
+ * merge queue's (a bot's) wake none here; the review run that merges a pull request wakes the
+ * boards itself.
  *
  * It never takes the place of `routeBuildClosed()`: a build branch's own `pr-closed` advance
  * still starts, and both routes answer for one delivery. It reads nothing: it returns the merged

@@ -2031,7 +2031,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    * Hands the pull request to the review agent with a `build` trigger named after its head commit,
    * so a retried step finds its run instead of starting another. The review agent records its
    * verdict for the scheduler and advances the board when it ends (and again when it merges), since
-   * the relay skips the App's own events. Best effort: a `/review` from a writer reviews it too.
+   * every route drops the App's own events. Best effort: a `/review` from a writer reviews it too.
    */
   async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
     await step

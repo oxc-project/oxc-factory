@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   hasLabel,
   isBot,
+  isRelayDelivery,
   isValidDeliveryId,
   labelNames,
   verifySignature,
@@ -44,7 +45,7 @@ describe("verifySignature", () => {
 });
 
 describe("isValidDeliveryId", () => {
-  it("accepts GitHub's GUIDs and the relay's ids", () => {
+  it("accepts GitHub's GUIDs and the retired relay's ids, which the handler then ignores", () => {
     expect(isValidDeliveryId("72d3162e-cc78-11e3-81ab-4c9367dc0958")).toBe(true);
     expect(isValidDeliveryId("actions-47026461958")).toBe(true);
   });
@@ -53,6 +54,20 @@ describe("isValidDeliveryId", () => {
     expect(isValidDeliveryId("")).toBe(false);
     expect(isValidDeliveryId("a/b")).toBe(false);
     expect(isValidDeliveryId("x".repeat(65))).toBe(false);
+  });
+});
+
+describe("isRelayDelivery", () => {
+  it("names the retired relay's deliveries, and never GitHub's or the factory's own", () => {
+    expect(isRelayDelivery("actions-47026461958")).toBe(true);
+    for (const id of [
+      "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+      "manual-1734567890123",
+      "build-0123456789ab",
+      "factions-1",
+    ]) {
+      expect(isRelayDelivery(id)).toBe(false);
+    }
   });
 });
 

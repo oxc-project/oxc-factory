@@ -188,7 +188,7 @@ describe("route, for the /merge command", () => {
 });
 
 describe("the labels", () => {
-  it("spell the merge label as the relay and the repository's own label do", () => {
+  it("spell the merge label as the repository's own label does", () => {
     expect(MERGE_LABEL).toBe("merge: run");
     expect(REBASE_SKIP_LABEL).toBe("rebase: skip");
   });

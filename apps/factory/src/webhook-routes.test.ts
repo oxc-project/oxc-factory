@@ -1,22 +1,25 @@
 /**
- * Static checks on `.github/workflows/relay.yml` against the factory's routes: every event a
- * `route()` acts on must reach the factory, so a new label or command cannot be routed on while
- * the relay drops it (as the rebase route once was, reachable from nothing). Each GitHub
- * happening below is sent through every route `src/index.ts` would try; whenever one acts, at
- * least one copy of it the relay receives (its `on:` event and action) must pass the relay job's
- * `if`, evaluated as GitHub does (`actions-expression.ts`). Also checks the relay's own rules
- * from AGENTS.md: no `uses:` line, and no `${{ }}` in its commands.
+ * What reaches the factory's routes now that the App's own webhook delivers every issue, comment
+ * and pull request event, which the App cannot filter by action. The retired Actions relay's `if`
+ * used to drop most of them before they reached `POST /webhook`; the routes are now the only
+ * filter. Each GitHub happening below is sent through every route `src/index.ts` would try, and
+ * whenever one acts, the happening must be one `mayAct()` describes: a person's event of a kind
+ * some route is for. So a bot's event (the App's own included), a fork's pull request, a draft,
+ * an unrelated label, an edited comment and the rest start nothing.
  */
-import { parse } from "yaml";
 import { describe, expect, it } from "vite-plus/test";
-import { evaluate, passes } from "./actions-expression.ts";
 import { BUMP_DEPS_BRANCH, buildBranch } from "./branches.ts";
 import * as captainWebhook from "./captain/webhook.ts";
 import { CAPTAIN_COMMAND, route as routeCaptain } from "./captain/webhook.ts";
+import {
+  IMPLEMENT_LABEL,
+  PLAN_LABELS,
+  routeBuildClosed,
+  route as routePlan,
+} from "./plan/webhook.ts";
 import * as planWebhook from "./plan/webhook.ts";
-import { PLAN_LABELS, routeBuildClosed, route as routePlan } from "./plan/webhook.ts";
 import * as rebaseWebhook from "./rebase/webhook.ts";
-import { route as routeRebase } from "./rebase/webhook.ts";
+import { MERGE_LABEL, route as routeRebase } from "./rebase/webhook.ts";
 import * as reviewWebhook from "./review/webhook.ts";
 import { isPullRequestEvent, route as routeReview } from "./review/webhook.ts";
 import * as triageLabels from "./triage/labels.ts";
@@ -24,19 +27,6 @@ import { STATE_LABELS } from "./triage/labels.ts";
 import * as triageWebhook from "./triage/webhook.ts";
 import { DEFAULT_RERUN, route as routeTriage } from "./triage/webhook.ts";
 import type { WebhookPayload } from "./webhook.ts";
-import RELAY_TEXT from "../../../.github/workflows/relay.yml?raw";
-import WATCH_TEXT from "../../../.github/workflows/relay-watch.yml?raw";
-
-const RELAY = parse(RELAY_TEXT) as {
-  on: Record<string, { types?: string[] } | null>;
-  jobs: Record<string, { if?: string; steps?: { run?: string }[] }>;
-};
-// The relay has one job, whose `if` decides what is forwarded.
-const [JOB, ...OTHER_JOBS] = Object.values(RELAY.jobs);
-if (!JOB?.if || OTHER_JOBS.length > 0) {
-  throw new Error("relay.yml must have exactly one job, with an if");
-}
-const IF = JOB.if;
 
 const REPO = "oxc-project/oxc-factory";
 const ROUTE_MODULES: readonly Record<string, unknown>[] = [
@@ -71,18 +61,64 @@ function routes(event: string, payload: WebhookPayload): Record<string, boolean>
   };
 }
 
-/** Whether GitHub runs the relay for `event`.`action`: an `on:` entry and, if listed, its type. */
-function subscribed(event: string, action: string): boolean {
-  if (!Object.hasOwn(RELAY.on, event)) return false;
-  const types = RELAY.on[event]?.types;
-  return !types || types.includes(action);
-}
+/** The labels a route acts on when a person adds one to an issue. */
+const ISSUE_ROUTE_LABELS: readonly string[] = [
+  PLAN_LABELS.run.name,
+  PLAN_LABELS.approved.name,
+  PLAN_LABELS.stop.name,
+  IMPLEMENT_LABEL.name,
+];
 
-function relays(event: string, payload: WebhookPayload): boolean {
-  return (
-    subscribed(event, payload.action ?? "") &&
-    passes(IF, { github: { event_name: event, event: payload, repository: REPO } })
-  );
+/** The texts a comment on a pull request must hold for a route to act on it. */
+const PULL_COMMENT_TEXTS = ["/review", "/merge", "/fix", CAPTAIN_COMMAND];
+
+/**
+ * The events some route may act on, as the retired relay's `if` described them: a person's
+ * (never a bot's) issue opened or reopened, or labeled with a plan or implement label; a pull
+ * request from a head in the repository opened, reopened, pushed to or marked ready, not a draft;
+ * one closed that GitHub reports merged, or from a build branch; the merge label added; a
+ * person's new comment, which on a pull request holds a command or the captain's mention; an edit
+ * of the App's own comment on a `plan:` issue (a tick in its status comment); and a reply under a
+ * review thread that holds the mention. Every other event the App delivers starts nothing.
+ */
+function mayAct(event: string, payload: WebhookPayload): boolean {
+  if (payload.sender?.type === "Bot") return false;
+  const action = payload.action ?? "";
+  if (event === "issues") {
+    if (action === "labeled") return ISSUE_ROUTE_LABELS.includes(payload.label?.name ?? "");
+    return action === "opened" || action === "reopened";
+  }
+  if (event === "pull_request") {
+    const pr = payload.pull_request;
+    if (pr?.head?.repo?.full_name !== REPO) return false;
+    if (action === "labeled") return payload.label?.name === MERGE_LABEL && !pr.draft;
+    if (action === "closed") {
+      return pr.merged === true || (pr.head.ref ?? "").startsWith("factory/build-");
+    }
+    return ["opened", "reopened", "synchronize", "ready_for_review"].includes(action) && !pr.draft;
+  }
+  const body = payload.comment?.body ?? "";
+  if (event === "issue_comment") {
+    const issue = payload.issue;
+    if (action === "edited") {
+      return (
+        issue?.pull_request === undefined &&
+        (issue?.labels ?? []).some(
+          (label) => typeof label !== "string" && label.name?.startsWith("plan:"),
+        ) &&
+        payload.comment?.user?.type === "Bot"
+      );
+    }
+    if (action !== "created") return false;
+    return (
+      issue?.pull_request === undefined ||
+      PULL_COMMENT_TEXTS.some((text) => body.toLowerCase().includes(text))
+    );
+  }
+  if (event === "pull_request_review_comment") {
+    return action === "created" && body.toLowerCase().includes(CAPTAIN_COMMAND);
+  }
+  return false;
 }
 
 // --- The happenings ----------------------------------------------------------------------------
@@ -111,6 +147,8 @@ const COMMANDS = exported(/_COMMAND$/);
 const PERSON = { login: "alice", type: "User" };
 const AUTHOR = { login: "carol", type: "User" };
 const BOT = { login: "oxc-factory[bot]", type: "Bot" };
+/** A dependency bot, as Renovate's pushes and comments arrive. */
+const RENOVATE = { login: "renovate[bot]", type: "Bot" };
 /**
  * The App the factory runs as, whose login is `connectApp()`'s `botLogin`: it files the
  * factory's own issues.
@@ -135,7 +173,15 @@ interface Happening {
 }
 
 function* issueHappenings(): Generator<Happening> {
-  for (const action of ["opened", "reopened", "edited", "closed", "labeled", "unlabeled"]) {
+  for (const action of [
+    "opened",
+    "reopened",
+    "edited",
+    "closed",
+    "labeled",
+    "unlabeled",
+    "assigned",
+  ]) {
     const labels = action === "labeled" || action === "unlabeled" ? LABELS : [undefined];
     for (const label of labels) {
       for (const issueLabels of ISSUE_LABELS) {
@@ -174,18 +220,20 @@ function* pullHappenings(): Generator<Happening> {
     "closed",
     "labeled",
     "unlabeled",
+    "assigned",
+    "converted_to_draft",
   ];
   const refs = ["feature", buildBranch(1, "t01"), "factory/triage-1", BUMP_DEPS_BRANCH];
   for (const action of actions) {
     const labels = action === "labeled" || action === "unlabeled" ? LABELS : [undefined];
     for (const label of labels) {
       for (const ref of refs) {
-        for (const headRepo of [REPO, "someone/fork"]) {
+        for (const headRepo of [REPO, "someone/fork", null]) {
           for (const draft of [false, true]) {
-            for (const sender of [PERSON, BOT]) {
+            for (const sender of [PERSON, BOT, RENOVATE]) {
               yield {
-                name: `pull request ${action} ${label ?? ""} from ${headRepo}:${ref}${draft ? " (draft)" : ""} by ${sender.login}`,
-                events: ["pull_request", "pull_request_target"],
+                name: `pull request ${action} ${label ?? ""} from ${headRepo ?? "(deleted)"}:${ref}${draft ? " (draft)" : ""} by ${sender.login}`,
+                events: ["pull_request"],
                 payload: {
                   action,
                   sender,
@@ -196,7 +244,7 @@ function* pullHappenings(): Generator<Happening> {
                     draft,
                     user: AUTHOR,
                     labels: label ? [{ name: label }] : [],
-                    head: { ref, repo: { full_name: headRepo } },
+                    head: { ref, repo: headRepo === null ? null : { full_name: headRepo } },
                     base: { ref: "main", repo: { default_branch: "main" } },
                   },
                   ...(label ? { label: { name: label } } : {}),
@@ -212,15 +260,13 @@ function* pullHappenings(): Generator<Happening> {
 
 /**
  * A person's own pull request closing out their task: merged, its body naming the task
- * (`personBuildLine()`), from a branch that is not a build branch. `relay.yml` forwards a closed
- * pull request GitHub reports merged whatever its head branch, since a person's pull request comes
- * from a branch of the person's choosing.
+ * (`personBuildLine()`), from a branch that is not a build branch, which a person chooses.
  */
 function* personBuildHappenings(): Generator<Happening> {
   for (const body of ["Builds #1 t01", "Work on the task.\n\nBuilds #1 t01\n"]) {
     yield {
       name: `pull request closed merged from ${REPO}:feature, its body naming a task: ${JSON.stringify(body)}`,
-      events: ["pull_request", "pull_request_target"],
+      events: ["pull_request"],
       payload: {
         action: "closed",
         sender: PERSON,
@@ -242,9 +288,9 @@ function* personBuildHappenings(): Generator<Happening> {
 
 /**
  * What a command needs after it to act: a `/fix` asks for nothing on its own
- * (`fixRequestText()` returns null for a bare one), so its happenings carry a request, as the
- * relay forwards a comment that contains it. A `/plan` is no command without its subcommand and
- * its text (`parsePlanCommand()`), so its happenings carry an `add` with an instruction.
+ * (`fixRequestText()` returns null for a bare one), so its happenings carry a request. A `/plan`
+ * is no command without its subcommand and its text (`parsePlanCommand()`), so its happenings
+ * carry an `add` with an instruction.
  */
 const COMMAND_TEXTS: Readonly<Record<string, string>> = {
   "/fix": " rename it",
@@ -310,7 +356,7 @@ function* commentHappenings(): Generator<Happening> {
  * The App's own events: an issue it opened (one of the factory's self-filed reports), a label it
  * adds and a comment it writes. No route acts on any of them, so none starts a run: each issue
  * route refuses a bot's delivery before it reads anything else, and the fast path, the one thing
- * that reads the author, is no route (`fastPathAllowed()`). The relay's `if` skips them too.
+ * that reads the author, is no route (`fastPathAllowed()`).
  */
 function* appHappenings(): Generator<Happening> {
   const issue = (labels: readonly string[]) => ({
@@ -366,14 +412,14 @@ function* appHappenings(): Generator<Happening> {
 
 /**
  * A reply under a review thread: `pull_request_review_comment` `created`, which the captain
- * acts on when the first word is its mention and a person wrote it. The relay forwards every
- * review comment that holds the mention.
+ * acts on when the first word is its mention and a person wrote it.
  */
 function* reviewCommentHappenings(): Generator<Happening> {
   for (const body of [
     `${CAPTAIN_COMMAND} is #2 solved?`,
     CAPTAIN_COMMAND,
     `please ${CAPTAIN_COMMAND} look`,
+    "LGTM",
   ]) {
     for (const author of [PERSON, AUTHOR, BOT]) {
       for (const sender of [PERSON, BOT]) {
@@ -401,53 +447,22 @@ const HAPPENINGS = [
   ...appHappenings(),
   ...reviewCommentHappenings(),
 ];
-
-/**
- * Events a route acts on that the relay drops on purpose, each for a reason AGENTS.md records.
- * Each must match something, so a stale one fails the test.
- */
-const EXCEPTIONS: {
-  why: string;
-  matches: (payload: WebhookPayload, agents: string[]) => boolean;
-}[] = [
-  {
-    why: "a fork's run gets no secrets, so the relay skips pull requests from forks; a writer's /review still reviews one",
-    matches: (payload, agents) =>
-      agents.every((agent) => agent === "review") &&
-      payload.pull_request?.head?.repo?.full_name !== undefined &&
-      payload.pull_request.head.repo.full_name !== REPO,
-  },
-  {
-    why: "the relay skips the App's own events; a review that merges a build pull request hands the board back itself",
-    matches: (payload, agents) =>
-      agents.every((agent) => agent === "plan (build closed)") &&
-      payload.action === "closed" &&
-      payload.sender?.type === "Bot" &&
-      payload.pull_request?.head?.ref?.startsWith("factory/build-") === true,
-  },
-];
-
-describe("relay.yml", () => {
-  it("forwards every event a route acts on", () => {
-    const dropped: string[] = [];
+describe("the routes, with every event delivered", () => {
+  it("act on no event of a kind no route is for", () => {
     const acted = new Set<string>();
-    const used = new Set<string>();
+    const unexpected: string[] = [];
     for (const happening of HAPPENINGS) {
-      const agents = new Set<string>();
-      const acting = happening.events.filter((event) => {
-        const answers = routes(event, happening.payload);
-        for (const [agent, acts] of Object.entries(answers)) if (acts) agents.add(agent);
-        return Object.values(answers).some(Boolean);
-      });
-      for (const agent of agents) acted.add(agent);
-      if (acting.length === 0) continue;
-      if (acting.some((event) => relays(event, happening.payload))) continue;
-      const exception = EXCEPTIONS.find((e) => e.matches(happening.payload, [...agents]));
-      if (exception) used.add(exception.why);
-      else dropped.push(`${happening.name} (routed as ${acting.join(", ")})`);
+      for (const event of happening.events) {
+        const agents = Object.entries(routes(event, happening.payload))
+          .filter(([, acts]) => acts)
+          .map(([agent]) => agent);
+        for (const agent of agents) acted.add(agent);
+        if (agents.length > 0 && !mayAct(event, happening.payload)) {
+          unexpected.push(`${happening.name} (routed as ${agents.join(", ")})`);
+        }
+      }
     }
-    expect(dropped).toEqual([]);
-    expect([...used].sort()).toEqual(EXCEPTIONS.map((e) => e.why).sort());
+    expect(unexpected).toEqual([]);
     // Every route acted on something, so the check above is not vacuous.
     expect([...acted].sort()).toEqual(
       [
@@ -462,8 +477,11 @@ describe("relay.yml", () => {
     );
   });
 
-  it("starts nothing for an issue the App opened, nor its own labels and comments", () => {
-    const happenings = [...appHappenings()];
+  it("start nothing for the App's own issues, labels and comments, nor another bot's", () => {
+    const happenings = [
+      ...appHappenings(),
+      ...HAPPENINGS.filter((happening) => happening.payload.sender?.type === "Bot"),
+    ];
     expect(happenings.length).toBeGreaterThan(0);
     const acting = happenings.flatMap((happening) =>
       happening.events.flatMap((event) =>
@@ -475,7 +493,51 @@ describe("relay.yml", () => {
     expect(acting).toEqual([]);
   });
 
-  it("finds every label and command the route modules export", () => {
+  it("start nothing for a fork's pull request events, nor a draft's, nor an unrelated label", () => {
+    const pulls = [...pullHappenings()];
+    const quiet = pulls.filter(({ payload }) => {
+      const pr = payload.pull_request!;
+      const fork = pr.head?.repo?.full_name !== REPO;
+      const draft = pr.draft === true && payload.action !== "closed";
+      const label = payload.action === "labeled" && payload.label?.name !== MERGE_LABEL;
+      return fork || draft || label;
+    });
+    expect(quiet.length).toBeGreaterThan(0);
+    const acting = quiet.flatMap((happening) =>
+      Object.entries(routes("pull_request", happening.payload))
+        .filter(([, acts]) => acts)
+        .map(([agent]) => `${agent} acts on ${happening.name}`),
+    );
+    expect(acting).toEqual([]);
+  });
+
+  it("start nothing for an issue labeled with a label no route is for", () => {
+    const labeled = [...issueHappenings()].filter(
+      ({ payload }) =>
+        payload.action === "labeled" && !ISSUE_ROUTE_LABELS.includes(payload.label?.name ?? ""),
+    );
+    expect(labeled.length).toBeGreaterThan(0);
+    const acting = labeled.flatMap((happening) =>
+      Object.entries(routes("issues", happening.payload))
+        .filter(([, acts]) => acts)
+        .map(([agent]) => `${agent} acts on ${happening.name}`),
+    );
+    expect(acting).toEqual([]);
+  });
+
+  it("still act on a person's merged pull request that names its task, from any branch", () => {
+    const person = HAPPENINGS.find(
+      (h) =>
+        h.name.startsWith("pull request closed merged from") &&
+        h.payload.pull_request?.body === "Builds #1 t01",
+    );
+    expect(person).toBeDefined();
+    expect(routes("pull_request", person!.payload)).toMatchObject({
+      "plan (build closed)": true,
+    });
+  });
+
+  it("find every label and command the route modules export", () => {
     expect(LABELS).toEqual(
       expect.arrayContaining([
         "plan: run",
@@ -491,68 +553,5 @@ describe("relay.yml", () => {
     expect(COMMANDS).toEqual(
       expect.arrayContaining(["/review", "/triage", "/fix", CAPTAIN_COMMAND]),
     );
-  });
-
-  it("forwards a person's merged pull request that names its task from any branch", () => {
-    const person = HAPPENINGS.find(
-      (h) =>
-        h.name.startsWith("pull request closed merged from") &&
-        h.payload.pull_request?.body === "Builds #1 t01",
-    );
-    expect(person).toBeDefined();
-    expect(routes("pull_request", person!.payload)).toMatchObject({
-      "plan (build closed)": true,
-    });
-    expect(relays("pull_request", person!.payload)).toBe(true);
-  });
-
-  it("skips what no route acts on, such as a bot's events and a fork's pull request", () => {
-    const issue = HAPPENINGS.find((h) => h.name.startsWith("issues.opened  on [] by oxc-factory"));
-    expect(issue && relays("issues", issue.payload)).toBe(false);
-    const fork = HAPPENINGS.find((h) => h.name.includes("someone/fork:feature by alice"));
-    expect(fork && relays("pull_request", fork.payload)).toBe(false);
-  });
-
-  it("has no uses: line and puts no expression into a command, nor does the relay watch", () => {
-    for (const text of [RELAY_TEXT, WATCH_TEXT]) {
-      expect(text).not.toMatch(/^\s*(-\s*)?uses:/m);
-      const workflow = parse(text) as typeof RELAY;
-      for (const job of Object.values(workflow.jobs)) {
-        for (const step of job.steps ?? []) expect(step.run ?? "").not.toContain("${{");
-      }
-    }
-  });
-});
-
-describe("evaluate", () => {
-  const context = {
-    github: {
-      event_name: "issues",
-      event: { label: { name: "Plan: Run" }, issue: { labels: [{ name: "a" }, { name: "b" }] } },
-    },
-  };
-
-  it("compares strings without case, and reads a missing property as null", () => {
-    expect(evaluate("github.event.label.name == 'plan: run'", context)).toBe(true);
-    expect(evaluate("github.event.nothing.here == null", context)).toBe(true);
-    expect(evaluate("!github.event.issue.pull_request", context)).toBe(true);
-  });
-
-  it("filters with .* and has GitHub's functions", () => {
-    expect(evaluate("join(github.event.issue.labels.*.name, ',')", context)).toBe("a,b");
-    expect(evaluate("contains(github.event.issue.labels.*.name, 'B')", context)).toBe(true);
-    expect(evaluate("startsWith('factory/build-1', 'Factory/')", context)).toBe(true);
-    expect(evaluate("contains('/Review', '/review')", context)).toBe(true);
-  });
-
-  it("returns an operand from && and ||, and escapes quotes", () => {
-    expect(evaluate("'' || 'x'", context)).toBe("x");
-    expect(evaluate("'a' && 0", context)).toBe(0);
-    expect(evaluate("'it''s'", context)).toBe("it's");
-  });
-
-  it("refuses what it does not understand", () => {
-    expect(() => evaluate("format('{0}', 1)", context)).toThrow();
-    expect(() => evaluate("github.event_name === 'x'", context)).toThrow();
   });
 });

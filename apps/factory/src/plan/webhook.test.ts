@@ -771,6 +771,27 @@ describe("routeBuildClosed", () => {
     expect(ignored(closed("person/t04", { merged: true }))).toBe(true);
   });
 
+  it("ignores the App's own closing or merging of a build pull request, which review hands back", () => {
+    // The review run that merged it hands the board back itself (`hand-back-merge`), so the App's
+    // delivery would only start a second advance. A merge queue's merge is a bot's too.
+    for (const sender of [
+      { login: "oxc-captain[bot]", type: "Bot" },
+      { login: "github-merge-queue[bot]", type: "Bot" },
+    ]) {
+      for (const merged of [true, false]) {
+        const payload = { ...closed("factory/build-42-t01", { merged }), sender };
+        expect(routeBuildClosed("pull_request", payload, REPO, DELIVERY)).toEqual({
+          ignore: `sender ${sender.login} is a bot`,
+        });
+      }
+      const person = {
+        ...closed("person/t04", { merged: true, body: "Builds #176 t04" }),
+        sender,
+      };
+      expect(routeBuildClosed("pull_request", person, REPO, DELIVERY)).toHaveProperty("ignore");
+    }
+  });
+
   it("ignores other pull requests, forks, other events and other repositories", () => {
     const ignored = (event: string, payload: WebhookPayload) =>
       "ignore" in routeBuildClosed(event, payload, REPO, DELIVERY);

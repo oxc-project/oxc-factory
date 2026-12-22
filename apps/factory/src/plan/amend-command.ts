@@ -19,8 +19,8 @@ import type { TaskState } from "./status.ts";
 /**
  * The command a writer comments on a direction's issue to change one task of its approved board:
  * the first word of the comment's first line, case-insensitive, followed by one of
- * `PLAN_SUBCOMMANDS`. `plan/webhook.ts` re-exports it, so `relay.test.ts` and the command
- * reference (`src/commands.ts`) collect it with the plan agent's other texts.
+ * `PLAN_SUBCOMMANDS`. `plan/webhook.ts` re-exports it, so the command reference
+ * (`src/commands.ts`) and its guard collect it with the plan agent's other texts.
  */
 export const PLAN_COMMAND = "/plan";
 
@@ -61,7 +61,7 @@ const COMMAND_LINE = /^\/plan[ \t]+(add|edit|drop|confirm)(?:[ \t]+(t\d{2}))?(?=
 
 /**
  * The `/plan` command a comment holds, or null. The comment's first line, trimmed of leading
- * whitespace (blank lines included, as the relay's match and `/fix` allow), must be exactly one of
+ * whitespace (blank lines included, as `/fix` allows), must be exactly one of
  * the four shapes:
  * - `/plan add <text>` and `/plan edit tNN <text>` need text on that line after the command; the
  *   instruction is that text with every line after it, trimmed;

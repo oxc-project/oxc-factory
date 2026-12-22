@@ -1,8 +1,10 @@
 /**
  * The webhook entry, `POST /webhook` (`src/index.ts`), in workerd: a delivery signed the way the
- * relay signs one reaches the plan agent or the rebase queue and starts that run, and a delivery
- * the Worker refuses or the routes ignore starts nothing. What the routes decide is unit-tested
- * next to them (each route's own `webhook.test.ts`); what these tests add is the wiring: the real
+ * App's webhook signs one reaches the plan agent or the rebase queue and starts that run, and a
+ * delivery the Worker refuses or the routes ignore starts nothing, and reads nothing when every
+ * route ignores it whatever the config says. What the routes decide is unit-tested next to them
+ * (each route's own `webhook.test.ts`, and `webhook-routes.test.ts` across them); what these
+ * tests add is the wiring: the real
  * entrypoint, the real Durable Objects and Workflows, and the fake GitHub the routing and its
  * runs read.
  *
@@ -26,8 +28,9 @@ import {
 import { planCommandSha256 } from "../../plan/amend-command.ts";
 import { type PlanTrigger, planRunId } from "../../plan/webhook.ts";
 import { rebaseRunId, type Trigger as RebaseTrigger } from "../../rebase/webhook.ts";
+import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
 import { triageRunId, type Trigger as TriageTrigger } from "../../triage/webhook.ts";
-import type { WebhookPayload } from "../../webhook.ts";
+import { RELAY_RETIRED, type WebhookPayload } from "../../webhook.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, teardownFakes, trackAll, trackRun } from "../fakes/runs.ts";
 import { type Delivery, post, postUnsigned } from "./delivery.ts";
@@ -44,6 +47,7 @@ const MERGE_DELIVERY = "22222222-2222-4222-8222-222222222222";
 const IGNORED_DELIVERY = "33333333-3333-4333-8333-333333333333";
 const TRIAGE_DELIVERY = "44444444-4444-4444-8444-444444444444";
 const AMEND_DELIVERY = "55555555-5555-4555-8555-555555555555";
+const REVIEW_DELIVERY = "66666666-6666-4666-8666-666666666666";
 const MAINTAINER = { login: "maintainer", type: "User" };
 /** The Workflows a webhook delivery can start; nothing else runs work of its own. */
 const WORKFLOWS = ["PLAN_WORKFLOW", "REVIEW_WORKFLOW", "REBASE_WORKFLOW", "TRIAGE_WORKFLOW"];
@@ -80,6 +84,41 @@ function mergeLabeled(): WebhookPayload {
       head: { ref: "feature", repo: { full_name: REPO } },
       base: { ref: "main", repo: { default_branch: "main" } },
     },
+  };
+}
+
+/** A person's `pull_request` delivery for pull request `PR`, before a test bends it. */
+function pullRequest(action: string): WebhookPayload {
+  return {
+    action,
+    sender: MAINTAINER,
+    repository: { full_name: REPO },
+    pull_request: {
+      number: PR,
+      state: "open",
+      draft: false,
+      user: MAINTAINER,
+      labels: [],
+      head: { ref: "feature", repo: { full_name: REPO } },
+      base: { ref: "main", repo: { default_branch: "main" } },
+    },
+  };
+}
+
+/** A person's `issue_comment.created` on pull request `PR`. */
+function pullComment(body: string): WebhookPayload {
+  return {
+    action: "created",
+    sender: MAINTAINER,
+    repository: { full_name: REPO },
+    issue: {
+      number: PR,
+      state: "open",
+      user: MAINTAINER,
+      labels: [],
+      pull_request: { url: `https://api.github.com/repos/${REPO}/pulls/${PR}` },
+    },
+    comment: { id: 11, body, user: MAINTAINER },
   };
 }
 
@@ -594,6 +633,167 @@ describe("POST /webhook in the Workers runtime", () => {
       expect(await response.json(), why).toEqual({ disposition: "ignored", reason });
     }
     expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("ignores a delivery from a private repository of its own owner and reads nothing", async () => {
+    introspectors = await trackEveryWorkflow();
+    const labeled = planLabeled();
+    const payload: WebhookPayload = {
+      ...labeled,
+      repository: { ...labeled.repository, private: true },
+    };
+
+    const response = await post({ event: "issues", deliveryId: IGNORED_DELIVERY, payload });
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({
+      disposition: "ignored",
+      reason: "the factory serves only public repositories",
+    });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+    expect(fakeGitHub().requests).toEqual([]);
+  });
+});
+
+describe("POST /webhook with every event the App delivers", () => {
+  it("ignores a copy the retired Actions relay sends, reads nothing and says so once", async () => {
+    const logs: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    introspectors = await trackEveryWorkflow();
+
+    // The App's delivery of the same event carries GitHub's GUID; the relay's, `actions-<run id>`.
+    const response = await post({
+      event: "issues",
+      deliveryId: "actions-47026461958",
+      payload: planLabeled(),
+    });
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ disposition: "ignored", reason: RELAY_RETIRED });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+    expect(fakeGitHub().requests).toEqual([]);
+    expect(logs.filter((entry) => entry.event === "webhook-relay-ignored")).toEqual([
+      expect.objectContaining({ githubEvent: "issues", deliveryId: "actions-47026461958" }),
+    ]);
+  });
+
+  it("starts nothing and reads nothing for a pull request event or comment every route ignores", async () => {
+    // What the relay's `if` used to drop now reaches the Worker: the routes' own checks come
+    // before any read of the repository's config, so none of these costs a GitHub request.
+    const renovate = { login: "renovate[bot]", type: "Bot" };
+    const fork = pullRequest("opened");
+    fork.pull_request!.head = { ref: "main", repo: { full_name: "eve/oxc-factory" } };
+    const draft = pullRequest("opened");
+    draft.pull_request!.draft = true;
+    const appClosed = pullRequest("closed");
+    appClosed.sender = { login: "oxc-captain[bot]", type: "Bot" };
+    appClosed.pull_request!.state = "closed";
+    appClosed.pull_request!.merged = true;
+    appClosed.pull_request!.head = { ref: "factory/build-7-t01", repo: { full_name: REPO } };
+    const ignored: { why: string; event: string; payload: WebhookPayload; reason: string }[] = [
+      {
+        why: "a fork's pull request opened",
+        event: "pull_request",
+        payload: fork,
+        reason:
+          "head is not in the repository: a fork's pull request is reviewed on a writer's /review",
+      },
+      {
+        why: "a fork's pull request pushed to",
+        event: "pull_request",
+        payload: { ...fork, action: "synchronize" },
+        reason:
+          "head is not in the repository: a fork's pull request is reviewed on a writer's /review",
+      },
+      {
+        why: "Renovate pushing to its pull request",
+        event: "pull_request",
+        payload: { ...pullRequest("synchronize"), sender: renovate },
+        reason: "sender renovate[bot] is a bot",
+      },
+      {
+        why: "a draft opened",
+        event: "pull_request",
+        payload: draft,
+        reason: "pull request is a draft",
+      },
+      {
+        why: "a label no route is for",
+        event: "pull_request",
+        payload: { ...pullRequest("labeled"), label: { name: "bug" } },
+        reason: "pull_request.labeled",
+      },
+      {
+        why: "an edit of the title",
+        event: "pull_request",
+        payload: pullRequest("edited"),
+        reason: "pull_request.edited",
+      },
+      {
+        why: "the App merging its own build pull request, which its review run hands back",
+        event: "pull_request",
+        payload: appClosed,
+        reason: "sender oxc-captain[bot] is a bot",
+      },
+      {
+        why: "a person's comment on a pull request that is no command",
+        event: "issue_comment",
+        payload: pullComment("Looks good to me."),
+        reason: "comment is not /review or /fix",
+      },
+      {
+        why: "a reply under a review thread",
+        event: "pull_request_review_comment",
+        payload: {
+          action: "created",
+          sender: MAINTAINER,
+          repository: { full_name: REPO },
+          pull_request: { number: PR, state: "open", labels: [] },
+          comment: { id: 12, body: "Nit: rename it.", user: MAINTAINER },
+        },
+        reason: "pull_request_review_comment has no issue",
+      },
+    ];
+    introspectors = await trackEveryWorkflow();
+
+    for (const { why, event, payload, reason } of ignored) {
+      const response = await post({ event, deliveryId: IGNORED_DELIVERY, payload });
+      expect(response.status, why).toBe(202);
+      expect(await response.json(), why).toEqual({ disposition: "ignored", reason });
+    }
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+    expect(fakeGitHub().requests).toEqual([]);
+  });
+
+  it("reviews a pull request on a writer's /review", async () => {
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed the repository", files: { "README.md": "" } }),
+    );
+    const trigger: ReviewTrigger = {
+      pr: PR,
+      kind: "command",
+      deliveryId: REVIEW_DELIVERY,
+      commenter: "maintainer",
+    };
+    const run = await trackRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(trigger));
+
+    // A comment's payload names no head, so a fork's pull request is reviewed as any other: the
+    // queue checks the commenter's write access live, and the run reads the pull request.
+    const response = await post({
+      event: "issue_comment",
+      deliveryId: REVIEW_DELIVERY,
+      payload: pullComment("/review"),
+    });
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ disposition: "started", id: reviewRunId(trigger) });
+
+    await run.terminate();
+    await run.dispose();
   });
 });
 

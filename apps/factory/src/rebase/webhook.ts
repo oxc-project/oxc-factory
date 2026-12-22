@@ -46,8 +46,8 @@ export const MERGE_LABEL = "merge: run";
 
 /**
  * The merge command, as the whole comment: the merge label's equivalent for a writer who
- * comments rather than labels. A comment runs the relay from the default branch on any pull
- * request, conflicted ones included, as the label's `pull_request_target` trigger does.
+ * comments rather than labels. It works on any pull request, conflicted ones included, as the
+ * label does.
  */
 export const MERGE_COMMAND = "/merge";
 

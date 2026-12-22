@@ -160,10 +160,13 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 2. `scripts/logs.ts`: add the Workflow name to `WORKFLOWS`, and its run id prefixes to `RUN_ID_PREFIXES`, so `logs.ts` finds its runs.
 3. `apps/website/src/agents.ts`: add an entry to `AGENTS` (`id`, `name`, `description`, `workflow`, and `schedule` for a cron agent). The pages under `/agents/$agent` need nothing else.
 
-### 5. The relay, if events start it
+### 5. The webhook, if events start it
 
-1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in AGENTS.md first: no checkout, no event text in commands, no `uses:` line.
-2. `src/relay.test.ts`: import the new `webhook.ts`, add it to `ROUTE_MODULES`, and add its route to `routes()`. It collects exported `*_LABEL`, `*_LABELS` and `*_COMMAND` values by itself, but only from modules it imports.
+The GitHub App's own webhook delivers every action of its subscribed events (Issues, Issue comment, Pull request, Pull request review comment), and nothing filters them before the routes. Read the Webhook rules in AGENTS.md first.
+
+1. The route drops everything it does not act on, a bot's event first (the App's own included). Keep its checks pure, so `src/index.ts` can run them before any GitHub read.
+2. A new event type: subscribe the App to it (step 4 of the README's Deploy), and name it in the Deploy step and the Webhook rules.
+3. `src/webhook-routes.test.ts`: import the new `webhook.ts`, add it to `ROUTE_MODULES`, add its route to `routes()`, and describe what it acts on in `mayAct()`. It collects exported `*_LABEL`, `*_LABELS` and `*_COMMAND` values by itself, but only from modules it imports.
 
 ### 6. The Workers-runtime test config
 

@@ -327,8 +327,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     }
 
     const { pr, posted } = reviewed;
-    // The scheduler reads the verdict recorded in post-review; the relay skips the App's events,
-    // so nothing else tells it a review ended.
+    // The scheduler reads the verdict recorded in post-review; every route drops the App's own
+    // events, so nothing else tells it a review ended.
     await this.#handBack(step, "hand-back-review", pr, runId);
     let merge: Extract<ReviewResult, { status: "reviewed" }>["merge"];
     if (posted.decision.merge) {
@@ -356,7 +356,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     } else {
       merge = { status: "not-eligible", reason: posted.decision.reason };
     }
-    // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
+    // Every route drops a merge by the App (`routeBuildClosed()` drops a bot's closing), so this
+    // run hands the board back itself.
     if (merge.status === "merged") {
       await this.#handBack(step, "hand-back-merge", pr, runId);
       await this.#wakeBoards(step, pr, runId);
@@ -884,7 +885,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   }
 
   /**
-   * Wakes every open approved board after a merge the relay never forwards: the fan-out
+   * Wakes every open approved board after a merge the webhook's routes drop: the fan-out
    * `src/index.ts` runs for a delivery (`fanOutMerged()`), for a pull request merged into the plan
    * repository's default branch, named after this run so a replay starts no second advance. Best
    * effort, as `#handBack()` is: a failed wake never fails the run, and the boards' next advance
@@ -1423,7 +1424,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
    * GitHub has merged it. Each queue check stops as a merge check does (`stopReason()`), and
    * checks the policy again for the App's pull requests; on a stop, a refusal, a timeout or a
    * failure, it takes the pull request out of the queue. The queue's merge is attributed to the
-   * App, whose events the relay skips, so nothing else tells the plan agent.
+   * App, whose events every route drops, so nothing else tells the plan agent.
    */
   async #awaitQueue(
     pr: PullRequestContext,

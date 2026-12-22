@@ -132,8 +132,8 @@ export class RebaseQueueAgent extends DurableObject<Env> {
    * changes nothing, however often it is labeled again; a queue at its cap refuses the entry;
    * an idle queue starts the entry's run at once, and a busy one appends behind its head.
    *
-   * Throws when the live check fails, so a GitHub outage fails the delivery (which the relay
-   * shows) instead of silently dropping a maintainer's label.
+   * Throws when the live check fails, so a GitHub outage fails the delivery (which the App's
+   * deliveries show) instead of silently dropping a maintainer's label.
    */
   async add(trigger: Trigger): Promise<QueueAnswer> {
     const id = rebaseRunId(trigger);

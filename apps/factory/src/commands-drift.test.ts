@@ -84,7 +84,7 @@ const REFERENCE: Reference = {
   hard: [...COMMANDS, ...LABELS, PLAN_BOX_TEXT],
 };
 
-/** The route modules `relay.test.ts` collects its labels and commands from. */
+/** The route modules, whose exported labels and commands rule 2 collects. */
 const ROUTE_MODULES: readonly Record<string, unknown>[] = [
   captainWebhook,
   planWebhook,
@@ -94,7 +94,7 @@ const ROUTE_MODULES: readonly Record<string, unknown>[] = [
   triageWebhook,
 ];
 
-/** Every label and command the route modules export, as `relay.test.ts` collects them. */
+/** Every label and command the route modules export. */
 const EXPORTED = [
   ...exportedNames(ROUTE_MODULES, /_LABELS?$/),
   ...exportedNames(ROUTE_MODULES, /_COMMAND$/),
@@ -165,9 +165,9 @@ function skillText(source: string): string {
 // --- Rule 2: a constant the reference leaves out ------------------------------------------------
 
 /**
- * Rule 2's names, collected as `relay.test.ts`'s `exported()` collects them: for each module, the
- * keys matching `suffix` (`_LABEL`, `_LABELS` and `_COMMAND`), read as a plain string or as an
- * object's `name`. A non-string export such as `MAX_CLASSIFICATION_LABELS` is skipped.
+ * Rule 2's names: for each module, the keys matching `suffix` (`_LABEL`, `_LABELS` and
+ * `_COMMAND`), read as a plain string or as an object's `name`. A non-string export such as
+ * `MAX_CLASSIFICATION_LABELS` is skipped.
  * `fix-command.ts` is no route module, so `FIX_COMMAND` is reached through the re-export in
  * `review/webhook.ts`.
  */

@@ -84,7 +84,7 @@ export function isCaptainCommand(body: string | undefined): boolean {
  *
  * `bodyHash` is the SHA-256 of the delivered comment's body (`sha256Hex()`), which `src/index.ts`
  * computes before it routes, so the trigger carries the hash and never the text. A caller that
- * only asks whether a delivery acts, as `relay.test.ts` does, leaves it out: the trigger then
+ * only asks whether a delivery acts, as a route test does, leaves it out: the trigger then
  * carries no hash, which no body's hash ever equals, so the run refuses that request as edited.
  */
 export function route(

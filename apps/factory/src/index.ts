@@ -46,12 +46,19 @@ import {
 import { cronJobs } from "./sweep/cron.ts";
 import { startSweep } from "./sweep/start.ts";
 import {
+  DEFAULT_RERUN,
   readsRerunRules,
   route as routeTriage,
   type RerunRules,
   type Trigger,
 } from "./triage/webhook.ts";
-import { isValidDeliveryId, verifySignature, type WebhookPayload } from "./webhook.ts";
+import {
+  isRelayDelivery,
+  isValidDeliveryId,
+  RELAY_RETIRED,
+  verifySignature,
+  type WebhookPayload,
+} from "./webhook.ts";
 
 export { BuildAgent } from "./build/agent.ts";
 export { BuildWorkflow } from "./build/workflow.ts";
@@ -141,6 +148,12 @@ async function requestedRun(request: Request): Promise<{ issue: number; repo: un
   return { issue, repo: body?.repo };
 }
 
+/**
+ * The widest re-run rules a repository can set: any person's comment re-runs triage. A comment
+ * triage's route ignores under these, it ignores under every repository's rules.
+ */
+const WIDEST_RERUN: RerunRules = { ...DEFAULT_RERUN, author_reply: true, any_comment: true };
+
 /** The answer to a delivery or request whose repository the factory cannot read the config of now. */
 function configUnavailable(): Response {
   return new Response("Could not read the repository's config; deliver it again", {
@@ -214,8 +227,8 @@ async function runTriage(request: Request, env: Env): Promise<Response> {
 
 /**
  * Thrown when a delivery's repository config cannot be read now: the handler answers 503, so the
- * relay's job fails where a person sees it. Nothing retries it on its own: a person re-runs the
- * job, or redelivers an App delivery. It never reads as served or as not served.
+ * delivery fails where a person sees it, in the App's recent deliveries. Nothing retries it on
+ * its own: a person redelivers it. It never reads as served or as not served.
  */
 class ConfigUnavailable extends Error {
   constructor(cause: unknown) {
@@ -257,7 +270,7 @@ async function reviewScopeRules(
 /**
  * Wakes every open approved board after a pull request merged into the repository's default
  * branch, whatever the delivery's primary route decided (`routeDefaultBranchMerged()`): most
- * merges wake no board otherwise, since the relay forwards no merge the App made. Only where the
+ * merges wake no board otherwise, since every route drops a merge the App made. Only where the
  * factory serves the repository with the plan agent on (`planOn()`, whose failed read throws
  * `ConfigUnavailable`). Best effort past that: the fan-out's errors are logged, and the delivery's
  * response keeps the primary route's result and its 202.
@@ -295,21 +308,22 @@ async function wakeBoards(
 }
 
 /**
- * `POST /webhook`: GitHub events, from the relay workflow. Verifies the signature, routes the
- * delivery to the rebase queue (the merge label a writer adds to a pull request, or a writer's
- * `/merge` comment on one), to plan (`plan: run`, `plan: approved` and `plan: stop` added to an
- * issue, answers and close-outs in a plan's status comment, and a build branch's pull request
- * closing), to triage (other issue events) or to review (other pull request events, a writer's
- * `/review` and `/fix` comments included; review hands a `/fix` to the issue's plan agent, which
- * decides whether a fix round starts), and hands the trigger to the queue, issue's or pull
- * request's agent, which starts or queues the run.
+ * `POST /webhook`: GitHub events, from the App's webhook. Verifies the signature, ignores a copy
+ * the retired Actions relay sent (`isRelayDelivery()`), routes the delivery to the rebase queue
+ * (the merge label a writer adds to a pull request, or a writer's `/merge` comment on one), to plan
+ * (`plan: run`, `plan: approved` and `plan: stop` added to an issue, answers and close-outs in a
+ * plan's status comment, and a build branch's pull request closing), to triage (other issue events)
+ * or to review (other pull request events, a writer's `/review` and `/fix` comments included;
+ * review hands a `/fix` to the issue's plan agent, which decides whether a fix round starts), and
+ * hands the trigger to the queue, issue's or pull request's agent, which starts or queues the run.
  *
  * Only a repository the factory serves starts anything (`src/served.ts`): one of another owner is
  * answered at once, and one with no valid `.agents/environment.json` once its config is read. The
  * repository's own config then decides which agents are on and what the review handles: a
  * delivery for a switched-off agent, or one a `factory` review scope leaves alone, starts nothing.
- * A config the handler cannot read now answers 503, so the delivery fails where a person sees it
- * and can re-run or redeliver it; nothing retries it on its own.
+ * An event every route ignores whatever the config says reads no config. A config the handler
+ * cannot read now answers 503, so the delivery fails where a person sees it and can redeliver
+ * it; nothing retries it on its own.
  * Never runs work inline.
  */
 async function webhook(request: Request, env: Env): Promise<Response> {
@@ -331,6 +345,12 @@ async function webhook(request: Request, env: Env): Promise<Response> {
     return new Response("Missing X-GitHub-Event or X-GitHub-Delivery", { status: 400 });
   }
   if (event === "ping") return new Response("pong");
+  // A copy from the retired Actions relay starts nothing beside the App's delivery of the same
+  // event (`isRelayDelivery()`).
+  if (isRelayDelivery(deliveryId)) {
+    log("webhook-relay-ignored", { githubEvent: event, deliveryId });
+    return Response.json({ disposition: "ignored", reason: RELAY_RETIRED }, { status: 202 });
+  }
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     return new Response("Set the webhook content type to application/json", { status: 415 });
   }
@@ -494,11 +514,26 @@ async function routeDelivery(
         : prEvent
           ? "review"
           : "triage";
+  // The pure checks come first, so an event the route ignores whatever the repository's config
+  // says (a label change, an edit, a bot's push, a fork's pull request) costs no GitHub read. A
+  // review scope only narrows what review takes, and triage's widest re-run rules take any
+  // person's comment, so what either route ignores under those rules it ignores under every
+  // config, for the same reason.
+  const unconditional =
+    agent === "review"
+      ? routeReview(event, payload, repository, deliveryId)
+      : agent === "triage" && readsRerunRules(event, payload)
+        ? routeTriage(event, payload, repository, deliveryId, WIDEST_RERUN)
+        : null;
+  const ignored = unconditional !== null && "ignore" in unconditional ? unconditional : null;
   // The review's scope and triage's re-run rules are the repository's to ask for, so the route
   // reads them before it decides: a repository the factory does not serve has none.
   let reviewRules: ScopeRules = { scope: DEFAULT_SCOPE };
   let rerun: RerunRules | undefined;
-  if (agent === "review" || (agent === "triage" && readsRerunRules(event, payload))) {
+  if (
+    ignored === null &&
+    (agent === "review" || (agent === "triage" && readsRerunRules(event, payload)))
+  ) {
     const config = await served();
     if (!config.served) {
       const answer = notServed(agent, config.reason);
@@ -519,13 +554,14 @@ async function routeDelivery(
     }
   }
   const routed =
-    agent === "rebase"
+    ignored ??
+    (agent === "rebase"
       ? rebase!
       : agent === "plan"
         ? plan!
         : agent === "review"
           ? routeReview(event, payload, repository, deliveryId, reviewRules)
-          : routeTriage(event, payload, repository, deliveryId, rerun);
+          : routeTriage(event, payload, repository, deliveryId, rerun));
   if ("ignore" in routed) {
     log("webhook-ignored", {
       event,
@@ -570,16 +606,16 @@ async function routeDelivery(
 
 export default {
   /**
-   * - `POST /webhook`: issue and pull request events from the Factory relay (signed with
-   *   FACTORY_WEBHOOK_SECRET).
+   * - `POST /webhook`: issue, comment and pull request events from the App's webhook (signed
+   *   with FACTORY_WEBHOOK_SECRET).
    * - `POST /run`, `POST /triage`: manual runs, with
    *   `Authorization: Bearer <FACTORY_RUN_TOKEN>`. `/run` starts the weekly dependency upgrade
    *   now, as the cron does, in each repository the factory serves with it on: it files the
    *   week's issue and starts its board. `/triage` takes `{"issue": N, "repo": "owner/repo"}`,
    *   a repository the factory serves; left out, `repo` is the factory's own (`FACTORY_REPO`).
-   * - `GET /sandbox`: the relay's WebSocket upgrade, carrying the run's GitHub OIDC token in
-   *   `x-factory-oidc`. The route verifies it and forwards the upgrade to the repository's
-   *   coordinator, which claims the run (`src/runner/route.ts`).
+   * - `GET /sandbox`: the runner sandbox relay's WebSocket upgrade, carrying the run's GitHub
+   *   OIDC token in `x-factory-oidc`. The route verifies it and forwards the upgrade to the
+   *   repository's coordinator, which claims the run (`src/runner/route.ts`).
    *
    * Nothing else is served.
    */
