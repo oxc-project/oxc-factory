@@ -686,28 +686,23 @@ describe("the picks in the status comment", () => {
     expect(error).toMatch(/the pick p\d+ is [\d,]+ bytes/);
   });
 
-  it("counts every answered pick the plan carries, so too many are refused", () => {
+  it("counts the answered picks a re-plan carries at their floor, so a direction that gathered many plans again", () => {
     const roomy = checkPlan(plan(["brief"]), NO_POLICY);
     if (!roomy.ok) throw new Error(roomy.errors.join("; "));
     const bare = worstStatusBytes(roomy.plan);
-    const one = worstStatusBytes({ ...roomy.plan, picks: [answeredPick("p1")] });
-    // An answered pick's whole line counts: its fields at their caps, its answer cut to
-    // `SHOWN_TEXT_CHARS` and its comment link.
-    expect(one - bare).toBeGreaterThan(
-      MAX_PICK_VALUE_CHARS + MAX_PICK_FOLLOWS_CHARS + MAX_PICK_REASON_CHARS + SHOWN_TEXT_CHARS,
-    );
-    // Every pick counts as an answered one at its longest, whatever its own answer says: an open
-    // pick and one answered in a few words give the same bound.
-    const shortAnswer = {
-      ...answeredPick("p1"),
-      answer: { text: "ok", by: "u", at: "2026-12-05T00:00:00Z", comment: 1 },
-    };
-    expect(worstStatusBytes({ ...roomy.plan, picks: [pickOutput("p1")] })).toBe(one);
-    expect(worstStatusBytes({ ...roomy.plan, picks: [shortAnswer] })).toBe(one);
-    // No count cap, but the budget bounds the number: forty answered picks do not fit.
     const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
-    expect(worstStatusBytes({ ...roomy.plan, picks: many })).toBeGreaterThan(STATUS_BUDGET);
-    // A re-plan that would carry them is refused, naming the picks among the parts.
+    const lots = Array.from({ length: 160 }, (_, index) => answeredPick(`p${index + 1}`));
+    // The answered picks render in the room the rest of the comment leaves, as the settled answers
+    // do: they count at the section's floor, its heading and one count line, never each one whole,
+    // so four times as many cost about one more line and the bound stays inside the budget.
+    const carried = worstStatusBytes({ ...roomy.plan, picks: many });
+    const lotsCarried = worstStatusBytes({ ...roomy.plan, picks: lots });
+    expect(carried).toBeGreaterThan(bare);
+    expect(carried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried - carried).toBeLessThan(SHOWN_TEXT_CHARS * 4);
+    // A re-plan that carries them is planned again, never refused: the answered picks are not the
+    // planner's own, so no fix round could cut them.
     const checked = checkPlan(
       plan(["brief"]),
       NO_POLICY,
@@ -716,16 +711,47 @@ describe("the picks in the status comment", () => {
       undefined,
       undefined,
       {
-        previous: { questions: [], answers: [], picks: many },
+        previous: { questions: [], answers: [], picks: lots },
         comments: [],
       },
     );
-    expect(checked.ok).toBe(false);
-    const errors = checked.ok ? [] : checked.errors;
-    expect(errors[0]).toContain("the picks");
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks: lots },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    // The newest answered picks show, and one line counts the rest and links the board page.
+    expect([...body.matchAll(/^- Pick p\d+: /gmu)].length).toBeGreaterThan(0);
+    expect(body).toMatch(/\d+ more answered picks, with their answers, are on the \[board page\]/u);
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
   });
 
-  it("shows every answered pick a checked plan carries, within the budget", () => {
+  it("counts an open pick's line and the section's note, so a real render never outgrows the bound", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const picks = [pickOutput("p1")];
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    expect(body).toContain("#### Picks");
+    expect(body).toContain("Values the planner picked");
+    // The note an open pick adds counts in the bound too, so it covers the longest real render.
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(
+      worstStatusBytes({ ...checked.plan, picks }),
+    );
+  });
+
+  it("shows every answered pick a checked plan carries that the room holds", () => {
     const few = Array.from({ length: 4 }, (_, index) => answeredPick(`p${index + 1}`));
     const checked = checkPlan(
       plan(["brief"]),
@@ -750,9 +776,9 @@ describe("the picks in the status comment", () => {
       links: worstLinks(checked.plan),
     });
     expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
-    // Every pick shows its answer, and no line counts the rest.
+    // Four answered picks fit whole, and no line counts the rest.
     expect([...body.matchAll(/^- Pick p\d+: /gmu)]).toHaveLength(few.length);
-    expect(body).not.toContain("answered picks are on");
+    expect(body).not.toContain("with their answers, are on");
   });
 
   it("refuses a pick that reuses an id of the previous board's picks, naming the next free one", () => {
@@ -775,7 +801,7 @@ describe("the picks in the status comment", () => {
     expect(errors[0]).toContain("take the next free id as p3");
   });
 
-  it("counts every answered pick a questions revision carries, so too many are refused", () => {
+  it("counts the answered picks a questions revision carries at their floor, so many of them fit", () => {
     // A round at the planner's caps.
     const atCaps = {
       summary: "s".repeat(2_000),
@@ -792,21 +818,24 @@ describe("the picks in the status comment", () => {
     if (!checked.ok || checked.revision === null) {
       throw new Error(checked.ok ? "no revision" : checked.errors.join("; "));
     }
-    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
-    // Every answered pick counts whole, its answer cut to `SHOWN_TEXT_CHARS`, so forty of them
-    // push the bound past the budget.
     const bare = worstQuestionsBytes(checked.revision);
-    const lots = worstQuestionsBytes(checked.revision, [], many);
-    expect(lots - bare).toBeGreaterThan(many.length * SHOWN_TEXT_CHARS);
-    expect(lots).toBeGreaterThan(STATUS_BUDGET);
-    // A questions round that would carry them is refused, naming the picks.
-    const refused = checkQuestions(atCaps, null, null, {
-      previous: { questions: [], answers: [], picks: many },
+    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
+    const lots = Array.from({ length: 160 }, (_, index) => answeredPick(`p${index + 1}`));
+    // The answered picks the revision carries render in the room the rest of the comment leaves,
+    // so they count at the section's floor: four times as many cost about one more line, and a
+    // revision that carries many still fits.
+    const carried = worstQuestionsBytes(checked.revision, [], many);
+    const lotsCarried = worstQuestionsBytes(checked.revision, [], lots);
+    expect(carried).toBeGreaterThan(bare);
+    expect(carried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried - carried).toBeLessThan(SHOWN_TEXT_CHARS * 4);
+    // A questions round that carries them is checked, never refused.
+    const carriedOn = checkQuestions(atCaps, null, null, {
+      previous: { questions: [], answers: [], picks: lots },
       comments: [],
     });
-    expect(refused.ok).toBe(false);
-    const errors = refused.ok ? [] : refused.errors;
-    expect(errors[0]).toContain("the settled answers and the picks");
+    expect(carriedOn.ok).toBe(true);
   });
 });
 

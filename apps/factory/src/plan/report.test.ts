@@ -774,6 +774,15 @@ describe("a refused re-plan", () => {
     expect(body).toContain("```\nBroader.\n```");
     expect(body).not.toContain("See [the refusal comment]");
   });
+
+  it("replaces the picks' planning-again line too", () => {
+    const answered = pick("p1", { answer: pickAnswer("Use it", "2026-12-05T00:00:00Z") });
+    const body = render({ picks: [answered] }, { reason: "Broader." });
+    expect(body).toContain("#### Picks");
+    expect(body).toContain("answered by `bob` at 2026-12-05T00:00:00Z");
+    expect(body).not.toContain("the factory is planning again");
+    expect(body).not.toContain("A pick's answer was recorded after these tasks were planned");
+  });
 });
 
 describe("a questions revision", () => {
@@ -2059,7 +2068,7 @@ describe("renderStatus with picks", () => {
     expect(body).toContain("Neither: call it three");
   });
 
-  it("shows every answered pick, newest first, and leaves none out", () => {
+  it("shows the newest answered picks the room holds, then counts the rest on the board page", () => {
     const many = Array.from({ length: 16 }, (_, index) =>
       pick(`p${index + 1}`, {
         answer: pickAnswer(
@@ -2069,20 +2078,42 @@ describe("renderStatus with picks", () => {
         ),
       }),
     );
-    const body = renderStatus({
-      repo: REPO,
-      board: board({ questions: [], answers: [], picks: many }),
-      sha: SHA,
-      branch,
-      approval: null,
-      links,
-    });
-    // Every pick the board holds shows its answer: a plan's picks have no count cap, and the bound
-    // refuses a plan whose picks would not fit the comment (`worstStatusBytes()` in `fit.ts`).
-    const ids = [...body.matchAll(/^- Pick (p\d+): /gmu)].map((match) => match[1]);
-    expect(ids).toEqual(many.map((item) => item.id).reverse());
-    expect(body).toContain(`Answer ${many.length}`);
+    const newest = many.map((item) => item.id).reverse();
+    const render = (summary: string) =>
+      renderStatus({
+        repo: REPO,
+        board: board({ questions: [], answers: [], summary, picks: many }),
+        sha: SHA,
+        branch,
+        approval: null,
+        links,
+      });
+    const ids = (text: string) =>
+      [...text.matchAll(/^- Pick (p\d+): /gmu)].map((match) => match[1]);
+    // A summary 800 bytes longer than the room every line would need, so some lines are cut.
+    const whole = bytes(render("s"));
+    const body = render("s".repeat(STATUS_BUDGET - whole + 1 + 800));
     expect(bytes(body)).toBeLessThanOrEqual(STATUS_BUDGET);
+    const shown = ids(body);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThan(many.length);
+    // Newest first: the answer a writer gave last shows first, and none older is shown before it.
+    expect(shown).toEqual(newest.slice(0, shown.length));
+    // One line counts the rest, and links where every answered pick is.
+    expect(body).toContain(
+      `${many.length - shown.length} more answered picks, with their answers, are on the [board page](https://factory.test/plans/42).`,
+    );
+    // With no room at all, the section keeps its heading and that one line.
+    const full = render("s".repeat(STATUS_BUDGET));
+    expect(ids(full)).toHaveLength(0);
+    expect(full).toContain("#### Picks");
+    expect(full).toContain(
+      `The ${many.length} answered picks, with their answers, are on the [board page](https://factory.test/plans/42).`,
+    );
+    // A board with room shows every answered pick, and no such line.
+    const roomy = render("Short.");
+    expect(ids(roomy)).toEqual(newest);
+    expect(roomy).not.toContain("with their answers, are on");
   });
 
   it("shows no picks section on a board that picked none", () => {

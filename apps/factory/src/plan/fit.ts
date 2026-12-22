@@ -58,7 +58,6 @@ import {
   MAX_AMEND_IDS,
   MAX_SHOWN_AMENDS,
   MAX_STATUS_BYTES,
-  SHOWN_TEXT_CHARS,
   renderStatus,
   STATUS_BUDGET,
   type StatusLinks,
@@ -91,10 +90,6 @@ const BIG = 999_999_999;
 const WORST_TEXT = "x".repeat(MAX_ANSWER_CHARS);
 /** A comment id longer than GitHub's, which are 10 digits now. */
 const COMMENT_ID = 999_999_999_999;
-/** The longest comment link an answered pick's line carries, in UTF-8 bytes. */
-const PICK_LINK_BYTES = utf8Bytes(
-  ` ([comment](https://github.com/${REPO}/issues/${BIG}#issuecomment-${COMMENT_ID}))`,
-);
 /** The longest reason `status.json` holds (`parseStatus()`). */
 const MAX_REASON_CHARS = 500;
 
@@ -158,17 +153,23 @@ function worstAmends(): AmendEntry[] {
 }
 
 /**
- * A pick at its longest, as the status comment counts it: every pick is counted as an answered
- * one, since a pick a writer answers shows its answer too (`pickLines()` in `report.ts`), with
- * `value`, `follows` and `reason` each at their cap, the writer's answer at `WORST_TEXT` (shown
- * cut to `SHOWN_TEXT_CHARS`) and the longest comment link.
+ * A pick at its longest, as the status comment counts it. A pick the plan leaves open keeps no
+ * answer, so the render shows the section's note and its line whole, with `value`, `follows` and
+ * `reason` each at their cap (`pickLines()` in `report.ts`). A pick a writer answered — one the
+ * previous board carries on — renders in the room the rest of the comment leaves, so only the
+ * section's floor counts it; it takes the longest answer (`WORST_TEXT`, shown cut to
+ * `SHOWN_TEXT_CHARS`) and the longest comment link, in case the room shows it.
  */
 function worstPick(pick: PlanPick): PlanPick {
-  return {
+  const capped = {
     ...pick,
     value: "v".repeat(MAX_PICK_VALUE_CHARS),
     follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
     reason: "r".repeat(MAX_PICK_REASON_CHARS),
+  };
+  if (pick.answer === undefined) return capped;
+  return {
+    ...capped,
     answer: { text: WORST_TEXT, by: LOGIN, at: LATER, comment: COMMENT_ID },
   };
 }
@@ -202,8 +203,9 @@ function worstBoard(
     // holds and links the rest, so only the section's floor counts against the budget
     // (`settledLines()`); a board that carries none (`fits()` in `implement.ts`) shows none.
     ...(plan.settled === undefined ? {} : { settled: [...plan.settled] }),
-    // The picks the board carries: every one is shown whole, counted as an answered pick at its
-    // longest (`pickLines()`); a board that carries none shows none.
+    // The picks the board carries: the plan's own show whole at their caps, and the answered ones
+    // a re-plan keeps render in the room left and count at the section's floor (`pickLines()`);
+    // a board that carries none shows none.
     ...(plan.picks === undefined ? {} : { picks: plan.picks.map(worstPick) }),
     replan: false,
     answers_read_through: 0,
@@ -297,11 +299,12 @@ export function worstConfirmTask(id: string): TaskStatus {
  * shows the longest amends section (`worstAmends()`): `/plan` commands change an approved board
  * after every check here, so the section is bounded by its own caps, not by the plan.
  *
- * Every render shows the picks the board carries too (`plan.picks`), every one whole and counted
- * as an answered pick at its longest: `value`, `follows` and `reason` at their caps, the writer's
- * answer at `WORST_TEXT` (shown cut to `SHOWN_TEXT_CHARS`) and the longest comment link
- * (`worstPick()`, `pickLines()` in `report.ts`). There is no count cap on picks: the budget is the
- * only bound.
+ * Every render shows the picks the board carries too (`plan.picks`): the plan's own open picks
+ * whole, each line at its caps (`value`, `follows` and `reason`), and the answered picks a re-plan
+ * carries at the picks section's floor — its heading and one count line, never every answered pick
+ * whole — because they render in the room the rest of the comment leaves (`pickLines()` in
+ * `report.ts`, `worstPick()`). There is no count cap on picks: the budget is the only bound, and it
+ * bounds the open ones.
  */
 export function worstStatusBytes(
   plan: ValidPlan & {
@@ -425,8 +428,8 @@ function questionsBoard(
     tasks: [],
     answers,
     ...(settled.length === 0 ? {} : { settled: [...settled] }),
-    // The answered picks the carry-settled step copies onto the revision: each is shown whole and
-    // counted at its longest (`pickLines()`).
+    // The answered picks the carry-settled step copies onto the revision: they render in the room
+    // the rest of the comment leaves and count at the section's floor (`pickLines()`).
     ...(picks.length === 0 ? {} : { picks: picks.map(worstPick) }),
     replan: false,
     answers_read_through: 0,
@@ -439,8 +442,8 @@ function questionsBoard(
  * answer (an Other answer of `MAX_ANSWER_CHARS`, shown cut to `SHOWN_TEXT_CHARS`, with the link
  * to its comment), the settled list the revision carries (`settled`, as many entries as the room
  * left holds, the rest linked: `settledLines()`), the answered picks the carry-settled step copies
- * onto it (`picks`, each whole and counted at its longest: a revision holds no open pick), and the
- * longest metadata and links (`worstLinks()`). At the planner's
+ * onto it (`picks`, which render in the room left and count at the section's floor: a revision
+ * holds no open pick), and the longest metadata and links (`worstLinks()`). At the planner's
  * caps (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it
  * is the most a questions round can show, so `checkQuestions()` refuses a round whose comment
  * would not fit.
@@ -505,13 +508,15 @@ function planParts(plan: ValidPlan): Part[] {
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
-    // A pick's line is shown whole, as an answered pick: its value, ask and reason, the writer's
-    // answer cut to `SHOWN_TEXT_CHARS`, and the comment link (`pickLines()` in `report.ts`).
-    ...(plan.picks ?? []).map((pick) => ({
-      name: `the pick ${pick.id} is`,
-      bytes:
-        utf8Bytes(pick.value + pick.follows + pick.reason) + SHOWN_TEXT_CHARS + PICK_LINK_BYTES,
-    })),
+    // An open pick's line is shown whole: its value, the ask it follows from and its reason
+    // (`pickLines()` in `report.ts`). An answered pick the plan carries renders at the section's
+    // floor, so it is no part to cut.
+    ...(plan.picks ?? [])
+      .filter((pick) => pick.answer === undefined)
+      .map((pick) => ({
+        name: `the pick ${pick.id} is`,
+        bytes: utf8Bytes(pick.value + pick.follows + pick.reason),
+      })),
   ];
 }
 
@@ -784,8 +789,9 @@ export function checkPlan(
   if (!checked.ok) return checked;
   const history = previous === undefined ? null : questionHistory(previous, checked.plan.questions);
   const read = comments === undefined ? null : { history: comments, ...readCommentOutcomes(input) };
-  // The picks the published board carries: the plan's own, and the answered ones the previous board
-  // keeps. The bound counts every one as an answered pick at its longest (`worstStatusBytes()`).
+  // The picks the published board carries: the plan's own, shown whole, and the answered ones the
+  // previous board keeps, which render in the room left and count at their section's floor
+  // (`worstStatusBytes()`).
   const picks = [...(checked.plan.picks ?? []), ...answeredPicks(previous?.previous.picks)];
   const errors = [
     ...(carry === undefined ? [] : carryBoardErrors({ ...carry, plan: checked.plan })),
