@@ -224,12 +224,12 @@ export default defineConfig({
        * from other repositories are ignored. `POST /triage` may name one of them, and may leave
        * it out only while the list names one repository.
        */
-      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory"),
+      TRIAGE_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       /**
        * The repositories whose pull requests review reviews and merges, as a list separated by
        * commas; deliveries from other repositories are ignored.
        */
-      REVIEW_REPO: bindings.text("oxc-project/oxc-factory"),
+      REVIEW_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       /**
        * The repositories whose pull requests the rebase queue rebases onto their default branch
        * and hands to review, as a list separated by commas; webhooks from other repositories are
@@ -249,7 +249,7 @@ export default defineConfig({
        * by commas; deliveries from other repositories are ignored. The cron and `POST /run` start
        * the weekly dependency upgrade in each one (`WeeklyWorkflow`).
        */
-      PLAN_REPO: bindings.text("oxc-project/oxc-factory"),
+      PLAN_REPO: bindings.text("oxc-project/oxc-factory,oxc-project/oxc"),
       /**
        * The website's URL, for links from the plan's status comment and the build's progress
        * comments to its board and run pages; empty for none. A plain `https` URL of at most 200

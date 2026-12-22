@@ -206,10 +206,11 @@ describe("planRepo", () => {
     expect(planRepo("oxc-project", "oxc-factory")).toBe(REPO);
     expect(planRepo("Oxc-Project", "OXC-Factory")).toBe(REPO);
     expect(defaultPlanRepo()).toEqual({ owner: "oxc-project", name: "oxc-factory" });
+    expect(planRepo("Oxc-Project", "OXC")).toBe("oxc-project/oxc");
   });
 
   test("a repository the factory does not plan names no page", () => {
-    expect(planRepo("oxc-project", "oxc")).toBeNull();
+    expect(planRepo("oxc-project", "oxlint")).toBeNull();
     expect(planRepo("someone", "else")).toBeNull();
     expect(planRepo("", "")).toBeNull();
     // A name that carries a second slash names no repository either.

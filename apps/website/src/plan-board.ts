@@ -14,7 +14,7 @@
  * these and no others. Keep the list equal to that binding: a repository joins it here when it
  * joins the factory's.
  */
-export const PLAN_REPOS: readonly string[] = ["oxc-project/oxc-factory"];
+export const PLAN_REPOS: readonly string[] = ["oxc-project/oxc-factory", "oxc-project/oxc"];
 
 /** Whether two `owner/repository` full names name the same repository: GitHub ignores their case. */
 export function sameRepository(a: string, b: string): boolean {
