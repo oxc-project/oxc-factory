@@ -81,6 +81,22 @@ export type FailureWhy =
   /** `vp run ready` failed in verify and again after the fix-gate turn. */
   | { kind: "gate"; exitCode: number | null }
   | { kind: "other-pr" }
+  /**
+   * A fast-path board's change went outside `triage.fast_path_paths`, the paths a bug hand-off's
+   * board may touch (`withinPattern()` in `src/policy.ts`): the run opens no pull request, and the
+   * task waits for a person.
+   */
+  | { kind: "fast-path-paths"; paths: PathList }
+  /**
+   * Someone assigned the fast-path issue while its build ran: the fix is that person's, so the run
+   * opens no pull request. The logins, as GitHub read them live, never agent text.
+   */
+  | { kind: "assigned"; assignees: PathList }
+  /**
+   * Another open pull request closes the fast-path issue, so the work is already under way: the
+   * run opens none of its own. `pr` is that pull request's number.
+   */
+  | { kind: "closing-pr"; pr: number }
   | { kind: "other-commits" }
   | { kind: "incomplete-files" }
   | { kind: "already-on-default" }
@@ -620,6 +636,12 @@ export function failurePhrase(why: FailureWhy): string {
         : `\`vp run ready\` failed with exit code ${why.exitCode}, and again after one round fixing it`;
     case "other-pr":
       return "someone else has a pull request open from its branch";
+    case "fast-path-paths":
+      return `it changed paths outside the fast path's area: ${paths(why.paths)}`;
+    case "assigned":
+      return `someone assigned the issue during the build: ${paths(why.assignees)}`;
+    case "closing-pr":
+      return `pull request #${why.pr} closes the issue`;
     case "other-commits":
       return "someone else committed to its branch";
     case "incomplete-files":

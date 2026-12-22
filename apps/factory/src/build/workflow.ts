@@ -38,6 +38,8 @@ import { agentServes } from "../served.ts";
 import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
 import { readApprovedBoard } from "../plan/branch.ts";
+import { openClosingPull } from "../pulls.ts";
+import { BUG_HAND_OFF } from "../plan/implement.ts";
 import { rejectedStep, trackSteps } from "../plan/track-steps.ts";
 import { STATUS_CAPS, closingPull } from "../plan/schedule.ts";
 import type { PlanTrigger } from "../plan/webhook.ts";
@@ -54,7 +56,7 @@ import {
   triageForbidden,
   type PathChange,
 } from "../protected.ts";
-import type { RepoPolicy } from "../policy.ts";
+import { withinPattern, type RepoPolicy } from "../policy.ts";
 import {
   checkBuildManifestChange,
   decodeManifest,
@@ -213,6 +215,14 @@ type LoadedTask =
        * mark the paths a sibling task already changed. Optional, so a task loads without it.
        */
       siblingPrs?: number[];
+      /**
+       * Whether the board is a fast-path one: the bug hand-off approved it
+       * (`approval.by === BUG_HAND_OFF`), with no writer in between. The pull-request step then
+       * keeps the change to `triage.fast_path_paths` and looks once more at the issue before it
+       * opens a new pull request. A board a writer approved builds as it always did. Optional, so
+       * a task loads from a result recorded before the mark was kept.
+       */
+      fastPath?: boolean;
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
       /**
@@ -499,7 +509,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         ? { status: "superseded", reason: loaded.reason }
         : failed(loaded.reason, false, { kind: "board" });
     }
-    const { task, summary, answers, source, approvedSha, fix, closes } = loaded;
+    const { task, summary, answers, source, fastPath, approvedSha, fix, closes } = loaded;
     // Which boards' one task has every path as its area, so no planner narrowed it: an
     // `implement: run` board's, whose prompt says so, or a bug hand-off's, whose task is the bug.
     // A bump board's task is checked against its own floor instead (`refusedChange()`), but its
@@ -1110,6 +1120,69 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       if (files.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
 
       const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+      // The fast path's own rules, read live here, before the approval is read again: a board the
+      // bug hand-off approved builds only what lies in `triage.fast_path_paths`, and only while
+      // nobody else is on the issue. A board a writer approved builds as it always did.
+      if (fastPath === true) {
+        const patterns = config.triage.fast_path_paths;
+        if (patterns !== null) {
+          const changed = files.map((file) => file.path);
+          const outside = changed.filter(
+            (path) => !patterns.some((pattern) => withinPattern(path, pattern)),
+          );
+          log("build-fast-path-paths", {
+            runId,
+            check: outside.length === 0 ? "passed" : "failed",
+            paths: pathList(outside.length === 0 ? changed : outside),
+          });
+          if (outside.length > 0) {
+            return failed("it changed paths outside the fast path's area", false, {
+              kind: "fast-path-paths",
+              paths: pathList(outside),
+            });
+          }
+        }
+        // A fix round's pull request is already open, so an assignee added during its review does
+        // not fail the round: only a run that would open a new pull request looks again.
+        if (fix === null) {
+          const { data: issue } = await github.rest.issues.get({
+            ...this.#repo,
+            issue_number: trigger.issue,
+          });
+          if (issue.state !== "open") {
+            log(
+              "build-refused",
+              { runId, at: "pull-request", reason: "issue-closed", issue: trigger.issue },
+              "warn",
+            );
+            return { status: "superseded", reason: `issue #${trigger.issue} is closed` };
+          }
+          const assignees = (issue.assignees ?? []).map((user) => user.login);
+          if (assignees.length > 0) {
+            log(
+              "build-refused",
+              { runId, at: "pull-request", reason: "assigned", assignees },
+              "warn",
+            );
+            return failed("someone assigned the issue during the build", false, {
+              kind: "assigned",
+              assignees: pathList(assignees),
+            });
+          }
+          const closing = await openClosingPull(github, this.#repo, trigger.issue);
+          if (closing !== null) {
+            log(
+              "build-refused",
+              { runId, at: "pull-request", reason: "closing-pr", pr: closing.number },
+              "warn",
+            );
+            return failed(`pull request #${closing.number} closes the issue`, false, {
+              kind: "closing-pr",
+              pr: closing.number,
+            });
+          }
+        }
+      }
       if (source === "bump") {
         const bump = await bumpChange(github, this.#repo, {
           paths: changes.map((change) => change.path),
@@ -1425,6 +1498,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       summary: checked.board.summary,
       answers: answersForTask(checked.board, task.id),
       source: checked.board.source ?? null,
+      // The bug hand-off approved it, so the pull-request step holds it to the fast path's rules.
+      fastPath: checked.approval.by === BUG_HAND_OFF,
       approvedSha: read.approvedSha,
       tasks: checked.board.tasks.map((one) => one.id),
       baseSha: checked.board.base_sha,
