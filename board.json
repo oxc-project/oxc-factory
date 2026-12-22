@@ -155,9 +155,9 @@
     }
   ],
   "answers": [],
-  "settled": [],
   "replan": false,
   "answers_read_through": 0,
+  "settled": [],
   "amend": [
     {
       "comment": 7946629028,
@@ -173,7 +173,7 @@
       }
     }
   ],
-  "plans_read_through": 7946629028,
+  "plans_read_through": 7946795810,
   "what_changed": {
     "previous_sha": "47f91e7cf396ee5bd55413b8763a4a1caa918bac",
     "summary": true,
