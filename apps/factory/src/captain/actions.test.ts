@@ -13,6 +13,7 @@ import {
   captainActionTier,
   captainActionsProblem,
   captainActionsSchema,
+  captainLabel,
   captainVerbAction,
   isCaptainApprovingAction,
   renderCaptainActionCaps,
@@ -220,6 +221,13 @@ describe("the verb gate", () => {
     ]) {
       expect(captainVerbAction(request)).toBeNull();
     }
+  });
+});
+
+describe("captainLabel", () => {
+  it("names the label each approving action adds, as the plan agent spells it", () => {
+    expect(captainLabel("implement_run")).toBe("implement: run");
+    expect(captainLabel("plan_run")).toBe("plan: run");
   });
 });
 

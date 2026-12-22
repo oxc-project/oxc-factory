@@ -12,7 +12,8 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { App } from "octokit";
-import { triageAgent } from "../agents.ts";
+import { agentEnabled, planAgent, triageAgent } from "../agents.ts";
+import { branchTip } from "../changes.ts";
 import {
   appCredentials,
   connectApp,
@@ -24,7 +25,18 @@ import {
   Octokit,
   type RepoRef,
 } from "../github.ts";
+import { readRepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
+import { planBranch } from "../plan/branch.ts";
+import { readEditTimes } from "../plan/direction.ts";
+import { editedSinceLabel } from "../plan/implement.ts";
+import {
+  IMPLEMENT_LABEL,
+  PLAN_LABELS,
+  isImplementLabel,
+  isPlanLabel,
+  type PlanTrigger,
+} from "../plan/webhook.ts";
 import type { PrepareOptions, Prepared } from "../sandbox-agent.ts";
 import {
   CLEANUP_STEP,
@@ -38,6 +50,12 @@ import {
 } from "../steps.ts";
 import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
+  captainLabel,
+  captainVerbAction,
+  type CaptainAction,
+  type CaptainApprovingAction,
+} from "./actions.ts";
+import {
   CAPTAIN_CONFIG_PATH,
   allowlistRepo,
   appInstalled,
@@ -45,11 +63,15 @@ import {
   repositoryPublic,
 } from "./config.ts";
 import {
+  appLabelEvent,
   captainDeliveryId,
+  captainProof,
   captainRefusalReason,
   captainRequestText,
   readCaptainRequest,
   type CaptainRefusal,
+  type CaptainRequest as CaptainProofRequest,
+  type ListedLabelEvent,
 } from "./command.ts";
 import { readLinked, readThread } from "./context.ts";
 import {
@@ -71,7 +93,9 @@ import {
 import { attemptWrite, recordEntryOf, writtenWrite, writtenWrites } from "./record.ts";
 import {
   answerReportSchema,
+  captainLabelRefusalNote,
   findingsOf,
+  handOffMarker,
   needsOf,
   crossReferenceMarker,
   failureMarker,
@@ -80,6 +104,8 @@ import {
   renderAnswer,
   renderCrossReference,
   renderFailedRun,
+  renderHandOffDropped,
+  renderLabelStopped,
   renderNotTaken,
   renderOpenIssue,
   replyMarker,
@@ -87,17 +113,26 @@ import {
   requestLink,
   safeWrites,
   type AnswerReport,
+  type CaptainLabelRefusal,
   type CaptainNeeds,
   type CaptainSafeAction,
   type ReportProblem,
 } from "./report.ts";
 import { selectClassificationLabels } from "../triage/labels.ts";
+import { labelNames } from "../webhook.ts";
 import { TRIAGE_COMMAND, type Trigger as TriageTrigger } from "../triage/webhook.ts";
 import type { Trigger } from "./webhook.ts";
 
 /** What one captain run did. */
 export type CaptainResult =
   | { status: "refused"; reason: string }
+  | {
+      status: "stopped";
+      comment: number;
+      /** The run's one reply: fixed words, because the label it added was taken off. */
+      reply: string;
+      reason: string;
+    }
   | {
       status: "answered";
       comment: number;
@@ -108,6 +143,39 @@ export type CaptainResult =
       writes: number;
     }
   | { status: "no-report"; reason: string };
+
+/** What one answer run leaves for the run itself: its result, and the hand-on it owes. */
+interface Answer {
+  result: CaptainResult;
+  /** The approving write to hand the plan agent after cleanup, or null when there is none. */
+  handOn: HandOn | null;
+}
+
+/**
+ * The approving write the run owes the plan agent, once its label is on the issue
+ * (`docs/design/captain-agent.md` §4): the label it added, the issue, and the maintainer whose
+ * request stands as the approval.
+ */
+interface HandOn {
+  /** The action's index in the report, which fixes the trigger's delivery id. */
+  index: number;
+  action: CaptainApprovingAction;
+  issue: number;
+  /** The label the run added, as GitHub spells it. */
+  label: string;
+  /** The request's author, read live in the label step: the plan trigger's `labeler`. */
+  author: string;
+}
+
+/** What `check-label-<n>` decided: the label to add, or why the run adds none. */
+type LabelDecision =
+  | { ok: true; issue: number; label: string; author: string }
+  | { ok: false; refusal: CaptainLabelRefusal; issue: number };
+
+/** What the label step did: the App's own event the proof rests on, or the stop a removed label makes. */
+type Labelled =
+  | { outcome: "added"; issue: number; label: string; eventId: number }
+  | { outcome: "stopped"; issue: number; label: string };
 
 /** The request as the run read it: the comment live, its author, and what it asks. */
 interface LoadedRequest {
@@ -143,6 +211,8 @@ interface CheckedActions {
   maintainer: boolean;
   /** The safe writes to do, in the report's order, with each action's index in the report. */
   writes: { index: number; action: CaptainSafeAction }[];
+  /** The one approving action the report may hold, which the label step then checks live. */
+  approving: { index: number; action: CaptainApprovingAction; issue: number } | null;
 }
 
 /** Whether a report can be posted, or what the turn must return instead. */
@@ -167,6 +237,38 @@ const SHORTFALLS: Readonly<Record<TurnShortfall, string>> = {
   invalid: "the arguments your last response sent to the report tool did not match the schema",
   "out-of-time": `your last turn ran out of its ${CAPTAIN_STEP_MS} before it returned a report`,
 };
+
+/** The write entry the label step records before it calls `addLabels`, so a retry adds no second label. */
+const LABEL_REQUEST = "label requested";
+
+/** How often the label step reads the issue's events for the App's own `labeled` event. */
+const LABEL_EVENT_READS = 6;
+/** How long it waits between those reads: GitHub's events can lag the App's write. */
+const LABEL_EVENT_WAIT_MS = 1_000;
+
+/**
+ * The one approving action `actions` holds, with its index in the report, or null: the caps allow
+ * at most one `implement_run` or `plan_run` (`captain/actions.ts`), and the label step reads the
+ * request's verb again before it adds any label.
+ */
+function approvingOf(actions: readonly CaptainAction[]): CheckedActions["approving"] {
+  for (const [index, action] of actions.entries()) {
+    if (action.action === "implement_run" || action.action === "plan_run") {
+      return { index, action: action.action, issue: action.issue };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether the `plan:` label `name` says a board is building or a plan run is going on: the two
+ * states a `plan_run` may not start over (`plan: building`, and `plan: planning`, which a plan run
+ * holds while it works).
+ */
+function busyPlanLabel(name: string): boolean {
+  const one = name.trim().toLowerCase();
+  return one === PLAN_LABELS.building.name || one === PLAN_LABELS.planning.name;
+}
 
 /** The continuation prompt after a report the factory cannot use. */
 function unusablePrompt(check: Check): string {
@@ -334,9 +436,9 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     const trigger = event.payload;
     const runId = event.instanceId;
     this.#repository = await this.agent.repository();
-    let result: CaptainResult;
+    let answer: Answer;
     try {
-      result = await this.#answer(trigger, runId, step);
+      answer = await this.#answer(trigger, runId, step);
     } catch (error) {
       // Code outside steps reruns on every replay, and the steps below replay the run. A run that
       // wrote something before it failed says so in fixed words, listing the writes its own record
@@ -381,12 +483,30 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         await this.agent.destroySandbox();
       });
     }
+    // The hand-on, last: after the reply, so the one change a proof allows after the label is
+    // already up, and after cleanup, so the plan run it starts never meets this run's sandbox.
+    if (answer.handOn !== null) {
+      const handOn = answer.handOn;
+      await step.do(`hand-on-${handOn.index}`, GITHUB_RETRY, () =>
+        this.#handOn({
+          runId,
+          ...handOn,
+          request: {
+            issue: trigger.issue,
+            kind: trigger.kind,
+            comment: trigger.comment,
+            bodyHash: trigger.bodyHash,
+          },
+        }),
+      );
+    }
     // After cleanup, so the next queued run on this thread never meets this run's sandbox.
+    const result = answer.result;
     await step.reportComplete(result);
     return result;
   }
 
-  async #answer(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<CaptainResult> {
+  async #answer(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Answer> {
     const repo = this.#repository;
 
     // The comment, read live by its id: never the payload's text. A request that does not stand,
@@ -425,7 +545,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       await step.do("record-refusal", async () => {
         log("run-end", { runId, status: "refused", reason });
       });
-      return { status: "refused", reason };
+      return { result: { status: "refused", reason }, handOn: null };
     }
     const loadedRequest = loaded.request;
 
@@ -657,7 +777,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         await step.do("record-no-report", async () => {
           log("run-end", { runId, status: "no-report", reason, check }, "warn");
         });
-        return { status: "no-report", reason };
+        return { result: { status: "no-report", reason }, handOn: null };
       }
       reportRounds += 1;
       await step.do(`continue-${round}`, async () => {
@@ -669,9 +789,10 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     if (report === null) throw new Error("the answer loop ended without a report");
 
     // The writes the report proposes, checked live before any of them runs: the request's author
-    // must be a maintainer now, and each write is one of the three safe ones. A member's request
-    // keeps its answer and gets no write (`docs/design/captain-agent.md` §10 q1, and the board's
-    // feedback on this task). The approving actions write nothing here: their label step is t06's.
+    // must be a maintainer now, each safe write is one of the three, and the one approving action a
+    // report may hold is kept for the label step, which reads the request's own verb again. A
+    // member's request keeps its answer and gets no write (`docs/design/captain-agent.md` §10 q1,
+    // §10 G).
     const checked = await step.do(
       "check-actions",
       GITHUB_RETRY,
@@ -691,11 +812,12 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
             { runId, comment: trigger.comment, why: read.problem },
             "warn",
           );
-          return { maintainer: false, writes: [] };
+          return { maintainer: false, writes: [], approving: null };
         }
         const maintainer = await hasMaintainAccess(github, this.#repo, read.author);
         const proposed = report.actions ?? [];
         const writes = maintainer ? safeWrites(proposed) : [];
+        const approving = maintainer ? approvingOf(proposed) : null;
         log("captain-actions", {
           runId,
           comment: request.comment,
@@ -703,23 +825,28 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           maintainer,
           proposed: proposed.length,
           writes: writes.map((write) => write.action.action),
+          approving: approving?.action,
         });
-        return { maintainer, writes };
+        return { maintainer, writes, approving };
       },
     );
 
     // Each safe write in a step of its own, before the reply, standing on `check-actions`' live
     // check: the reply and the thread's record list what the factory wrote, and a retried step
     // finds its own earlier write by the run's marker, so it writes nothing twice. The approving
-    // actions' label step goes after these and before the reply (t06): a run's own comment on the
-    // target issue lands before its label.
+    // action's label step goes after these and before the reply: a run's own comment on the target
+    // issue lands before its label, which the receiving run's proof allows only after the label.
+    const opened: number[] = [];
     for (const { index, action } of checked.writes) {
       switch (action.action) {
-        case "open_issue":
-          await step.do(`write-open-issue-${index}`, GITHUB_RETRY, () =>
+        case "open_issue": {
+          const written = await step.do(`write-open-issue-${index}`, GITHUB_RETRY, () =>
             this.#openIssue({ runId, index, write: action, headSha: config.headSha }),
           );
+          // The issue this run opened: an approving action may name it as its target.
+          if (written !== null) opened.push(written.number);
           break;
+        }
         case "triage":
           await step.do(`write-triage-${index}`, GITHUB_RETRY, () =>
             this.#triage({ runId, index, write: action, author: request.author }),
@@ -740,6 +867,90 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       }
     }
 
+    // The approving action: the label a maintainer would add, checked live in a step of its own and
+    // added in the next, both before the reply. A request whose first word is no listed verb, or an
+    // issue the captain may not approve, gets no label, and the reply says so in a fixed line.
+    let handOn: HandOn | null = null;
+    let refusal: string | null = null;
+    if (checked.approving !== null) {
+      const approving = checked.approving;
+      const label = captainLabel(approving.action);
+      const decision = await step.do(`check-label-${approving.index}`, GITHUB_RETRY, () =>
+        this.#checkLabel({
+          runId,
+          index: approving.index,
+          action: approving.action,
+          issue: approving.issue,
+          opened,
+          trigger,
+        }),
+      );
+      if (!decision.ok) {
+        refusal = captainLabelRefusalNote(decision.refusal, { label, issue: decision.issue });
+      } else {
+        const labelled = await step.do(`label-${approving.index}`, GITHUB_RETRY, () =>
+          this.#label({
+            runId,
+            index: approving.index,
+            action: approving.action,
+            issue: decision.issue,
+            label: decision.label,
+          }),
+        );
+        if (labelled.outcome === "stopped") {
+          // A label a person took off is not added again, and nothing is handed on: the run's one
+          // reply says so in fixed words, and no answer is posted over it.
+          const url = await step.do("reply-stopped", GITHUB_RETRY, async () => {
+            const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+            const posted = await upsertMarkedComment(
+              github,
+              this.#repo,
+              trigger.issue,
+              botLogin,
+              replyMarker(runId),
+              renderLabelStopped({ runId, label: labelled.label, issue: labelled.issue }),
+            );
+            log(
+              "captain-label-stopped",
+              {
+                runId,
+                index: approving.index,
+                issue: labelled.issue,
+                label: labelled.label,
+                url: posted,
+              },
+              "warn",
+            );
+            return posted;
+          });
+          await step.do("record-stopped", async () => {
+            log("run-end", {
+              runId,
+              status: "stopped",
+              comment: request.comment,
+              reason: "the label was removed",
+            });
+          });
+          return {
+            result: {
+              status: "stopped",
+              comment: request.comment,
+              reply: url,
+              reason: "the label was removed",
+            },
+            handOn: null,
+          };
+        }
+        handOn = {
+          index: approving.index,
+          action: approving.action,
+          issue: labelled.issue,
+          label: labelled.label,
+          author: decision.author,
+        };
+      }
+    }
+
     // The run's one reply, under its marker, so a retried step updates it. It lists every write
     // the run's steps recorded, so a maintainer sees what the factory did. The fixed notes for the
     // requests the queue could not take go out with it: the webhook never posts anything itself.
@@ -756,6 +967,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         request: request.text,
         answer: report.answer,
         writes,
+        notes: refusal === null ? [] : [refusal],
       });
       const url =
         trigger.kind === "review"
@@ -819,12 +1031,15 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     });
 
     return {
-      status: "answered",
-      comment: request.comment,
-      reply: reply.url,
-      findings: findings.length,
-      notes: reply.notes,
-      writes: reply.writes,
+      result: {
+        status: "answered",
+        comment: request.comment,
+        reply: reply.url,
+        findings: findings.length,
+        notes: reply.notes,
+        writes: reply.writes,
+      },
+      handOn,
     };
   }
 
@@ -1007,6 +1222,265 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     );
     log("captain-write", { runId, index, name: "cross_reference", number: write.number });
     return { number: write.number, url };
+  }
+
+  /**
+   * The checks an approving action stands on, read live (`docs/design/captain-agent.md` §4, §10 G,
+   * §10 q1): the request as GitHub has it now, its author a maintainer now, the request's own verb
+   * as its first word, the target issue — the one the request is on, or one this run opened — an
+   * open issue with no board and no `plan:` or `implement:` label, its title and body unedited
+   * since the request, and a plan agent that serves this repository. A failure adds no label, and
+   * the reply carries the fixed phrase for it.
+   */
+  async #checkLabel(input: {
+    runId: string;
+    index: number;
+    action: CaptainApprovingAction;
+    issue: number;
+    opened: readonly number[];
+    trigger: Trigger;
+  }): Promise<LabelDecision> {
+    const { runId, index, action, issue, opened, trigger } = input;
+    const label = captainLabel(action);
+    const { github } = await connectApp(this.#creds, this.#repo);
+    const refuse = (refusal: CaptainLabelRefusal, why: string): LabelDecision => {
+      log("captain-label-refused", { runId, index, action, issue, label, why }, "warn");
+      return { ok: false, refusal, issue };
+    };
+    // The request, read live again: an edit refuses the label, as it refuses every write.
+    const read = await readCaptainRequest(github, this.#repo, {
+      issue: trigger.issue,
+      kind: trigger.kind,
+      comment: trigger.comment,
+      bodyHash: trigger.bodyHash,
+    });
+    if ("problem" in read) return refuse("request-changed", read.problem);
+    const author = read.author;
+    if (!(await hasMaintainAccess(github, this.#repo, author))) {
+      return refuse("no-maintain", "not a maintainer now");
+    }
+    // The verb gate: only a request whose first word, with an optional "please", is a listed verb
+    // asks for a build or a plan. The report's action never decides it, and an issue's body that
+    // asks for a label is data, never a request.
+    if (captainVerbAction(captainRequestText(read.comment.body)) !== action) {
+      return refuse("no-verb", "the request's first word asks for no build and no plan");
+    }
+    // The target rule: the issue the request is on, or one this run opened. Any other issue is
+    // refused, so a report never approves work the request did not ask about.
+    if (issue !== trigger.issue && !opened.includes(issue)) {
+      return refuse("other-issue", "not the request's issue and not one the run opened");
+    }
+    // The repository must leave the plan agent on before any label (`agents` in
+    // `.agents/environment.json`, read live from its default branch, as the webhook's own switch
+    // does).
+    if (!agentEnabled(await readRepositoryConfig(github, this.#repository, runId), "plan")) {
+      return refuse("agent-off", "the repository turns the plan agent off");
+    }
+    const { data: current } = await github.rest.issues
+      .get({ ...this.#repo, issue_number: issue })
+      .catch((error: unknown) => {
+        if (httpStatus(error) === 404) return { data: null };
+        throw error;
+      });
+    if (current === null) return refuse("not-open", "not there");
+    if (current.pull_request !== undefined || current.state !== "open") {
+      return refuse("not-open", "not an open issue");
+    }
+    const names = labelNames(current.labels);
+    if (action === "implement_run") {
+      // A one-task build from the issue as it stands: no board, and no plan or implement label.
+      const labelled = names.filter((name) => isPlanLabel(name) || isImplementLabel(name));
+      if (labelled.length > 0) return refuse("labeled", labelled.join(", "));
+      if ((await branchTip(github, this.#repo, planBranch(issue))) !== null) {
+        return refuse("board", planBranch(issue));
+      }
+      // The title and body, unedited since the request: the board is the issue the maintainer read.
+      const at = read.comment.created_at ?? null;
+      if (at === null) return refuse("edited", "the request carries no time");
+      const edits = await readEditTimes(github, this.#repo, issue);
+      if (editedSinceLabel([edits.body, edits.title], at)) {
+        return refuse("edited", "edited after the request");
+      }
+    } else if (names.some(busyPlanLabel)) {
+      // A plan may be replanned, but not while its board builds or a plan run is going on.
+      return refuse("building", names.filter(busyPlanLabel).join(", "));
+    }
+    return { ok: true, issue, label, author };
+  }
+
+  /**
+   * The label an approving action adds, and the App's own event it stands on: the request is
+   * recorded in the run's writes before the call, as every write step records its attempt, so a
+   * retried step never adds the label twice. A retry reads the issue's events for the App's event
+   * instead, and the step stores that event's id in the run's proof record, which the plan run the
+   * captain hands on reads back (`checkCaptainProof()`). A label a person took off after the App's
+   * event is not added again: the step stops the run's hand-on, and the run answers in fixed words.
+   */
+  async #label(input: {
+    runId: string;
+    index: number;
+    action: CaptainApprovingAction;
+    issue: number;
+    label: string;
+  }): Promise<Labelled> {
+    const { runId, index, action, issue, label } = input;
+    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    const writes = await this.agent.writes(runId);
+    const requested = writes.some(
+      (write) =>
+        write.name === LABEL_REQUEST && write.action === index && write.state === "attempted",
+    );
+    if (!requested) {
+      // Recorded before the call: a step that dies after it leaves the request behind, and its
+      // retry reads the events instead of adding the label a second time.
+      await this.agent.appendWrite(runId, attemptWrite(LABEL_REQUEST, index));
+      await github.rest.issues.addLabels({ ...this.#repo, issue_number: issue, labels: [label] });
+      log("captain-label-added", { runId, index, action, issue, label });
+    }
+    const found = await this.#appLabelEvent({ runId, index, issue, label, github, botLogin });
+    if (found === null) {
+      // The attempt recorded the request but no event of the App's shows: the step fails as any
+      // other write that cannot be read back does, and the run's failure note lists what its
+      // record holds. It never adds the label again.
+      throw new Error(`The App's own \`${label}\` event on #${issue} never showed`);
+    }
+    if (found.removed) {
+      log("captain-label-removed", { runId, index, issue, label, eventId: found.eventId }, "warn");
+      return { outcome: "stopped", issue, label };
+    }
+    await this.agent.recordProof(runId, { issue, label, eventId: found.eventId });
+    await this.agent.appendWrite(
+      runId,
+      writtenWrite("label", index, `added \`${label}\` to #${issue}`),
+    );
+    log("captain-label", { runId, index, action, issue, label, eventId: found.eventId });
+    return { outcome: "added", issue, label, eventId: found.eventId };
+  }
+
+  /**
+   * The App's own `labeled` event for `label` on the issue, read from the issue's events until it
+   * shows: `addLabels` returns no event, and GitHub's events can lag the App's write. Null when the
+   * bounded reads never showed it, which fails the step rather than adding a second label.
+   */
+  async #appLabelEvent(input: {
+    runId: string;
+    index: number;
+    issue: number;
+    label: string;
+    github: Octokit;
+    botLogin: string;
+  }): Promise<{ eventId: number; removed: boolean } | null> {
+    const { runId, index, issue, label, github, botLogin } = input;
+    for (let attempt = 1; attempt <= LABEL_EVENT_READS; attempt++) {
+      const events = await github.paginate(github.rest.issues.listEvents, {
+        ...this.#repo,
+        issue_number: issue,
+        per_page: 100,
+      });
+      const found = appLabelEvent(events as ListedLabelEvent[], label, botLogin);
+      if (found !== null) return found;
+      if (attempt < LABEL_EVENT_READS) {
+        log("captain-label-wait", { runId, index, issue, label, attempt });
+        await new Promise((resolve) => setTimeout(resolve, LABEL_EVENT_WAIT_MS));
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The hand-on, last: the plan agent's trigger, with the proof the label step recorded
+   * (`captainProof()`), the maintainer as its `labeler`, and the delivery id the run and the
+   * action's index fix, so a retried step starts the same run and never a second one. A queue that
+   * dropped it, or an enqueue that failed, takes the label off again and posts one fixed note: the
+   * issue is not left labeled with no run.
+   */
+  async #handOn(input: {
+    /** The captain run that wrote the label. */
+    runId: string;
+    /** The action's index in the report, which fixes the trigger's delivery id. */
+    index: number;
+    action: CaptainApprovingAction;
+    issue: number;
+    label: string;
+    /** The request's author, read live in the label step: the trigger's `labeler`. */
+    author: string;
+    /** The request the proof stands on, as the run's trigger carries it. */
+    request: CaptainProofRequest;
+  }): Promise<string> {
+    const { runId, index, action, issue, label, author, request } = input;
+    const handOff = captainProof({
+      repo: this.#repository,
+      request,
+      author,
+      run: runId,
+      action: index,
+    });
+    const trigger: PlanTrigger = {
+      issue,
+      kind: action === "implement_run" ? "implement" : "plan",
+      deliveryId: handOff.deliveryId,
+      labeler: handOff.labeler,
+      captain: handOff.captain,
+    };
+    let result: { disposition: string; id: string } | null = null;
+    try {
+      result = await (await planAgent(this.env, this.#repository, issue)).enqueue(trigger);
+    } catch (error) {
+      log(
+        "captain-hand-on-failed",
+        { runId, index, issue, label, ...describeError(error) },
+        "warn",
+      );
+    }
+    if (result !== null && result.disposition !== "dropped") {
+      log("captain-hand-on", { runId, index, issue, label, kind: trigger.kind, ...result });
+      return result.disposition;
+    }
+    log(
+      "captain-hand-on-dropped",
+      { runId, index, issue, label, disposition: result?.disposition },
+      "warn",
+    );
+    await this.#withdrawLabel({ runId, index, issue, label });
+    return "withdrawn";
+  }
+
+  /**
+   * Takes back the label a hand-on never started the run for: the label off, and one fixed note
+   * under its own marker, so a retried step posts no second one. Best effort: the reply is already
+   * up, so a failure here is logged and never ends an answered run with an error.
+   */
+  async #withdrawLabel(input: {
+    runId: string;
+    index: number;
+    issue: number;
+    label: string;
+  }): Promise<void> {
+    const { runId, index, issue, label } = input;
+    try {
+      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      await github.rest.issues
+        .removeLabel({ ...this.#repo, issue_number: issue, name: label })
+        .catch((error: unknown) => {
+          // Already off, which is the state this step wants.
+          if (httpStatus(error) !== 404) throw error;
+        });
+      const url = await upsertMarkedComment(
+        github,
+        this.#repo,
+        issue,
+        botLogin,
+        handOffMarker(runId, index),
+        renderHandOffDropped({ runId, action: index, label, issue }),
+      );
+      log("captain-hand-on-withdrawn", { runId, index, issue, label, url }, "warn");
+    } catch (error) {
+      log(
+        "captain-hand-on-withdraw-failed",
+        { runId, index, issue, label, ...describeError(error) },
+        "error",
+      );
+    }
   }
 
   /**

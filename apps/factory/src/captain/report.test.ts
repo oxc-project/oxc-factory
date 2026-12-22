@@ -5,16 +5,20 @@ import {
   MAX_ISSUE_TITLE_CHARS,
   MAX_REQUEST_LINE,
   answerReportSchema,
+  captainLabelRefusalNote,
   crossReferenceMarker,
   failureMarker,
   findingsOf,
   firstLine,
+  handOffMarker,
   needsOf,
   openIssueMarker,
   openIssueTitle,
   renderAnswer,
   renderCrossReference,
   renderFailedRun,
+  renderHandOffDropped,
+  renderLabelStopped,
   renderNotTaken,
   renderOpenIssue,
   replyMarker,
@@ -359,5 +363,107 @@ describe("renderNotTaken", () => {
     expect(note).toContain("could not take this request");
     expect(note).toContain("another captain run was already waiting");
     expect(note).not.toContain("@");
+  });
+});
+
+describe("renderAnswer with a fixed note", () => {
+  const input = {
+    runId: RUN,
+    repo: REPO,
+    headSha: HEAD,
+    comment: 900,
+    subject: { kind: "issue" as const, number: 7 },
+    request: "please fix it",
+    answer: "I looked at it.",
+  };
+
+  it("puts the note below the writes and above the footer", () => {
+    const reply = renderAnswer({
+      ...input,
+      writes: [{ name: "label", result: "added `implement: run` to #7" }],
+      notes: ["I did not add `plan: run`: the request asks for no plan."],
+    });
+    expect(reply.indexOf("The factory wrote:")).toBeLessThan(
+      reply.indexOf("I did not add `plan: run`"),
+    );
+    expect(reply.indexOf("I did not add `plan: run`")).toBeLessThan(
+      reply.indexOf("at " + HEAD.slice(0, 7)),
+    );
+  });
+
+  it("adds no blank line for a note when there is none", () => {
+    expect(renderAnswer({ ...input, notes: [] })).toBe(renderAnswer(input));
+  });
+});
+
+describe("captainLabelRefusalNote", () => {
+  const REFUSALS = [
+    "no-verb",
+    "other-issue",
+    "not-open",
+    "labeled",
+    "board",
+    "building",
+    "edited",
+    "agent-off",
+    "request-changed",
+    "no-maintain",
+  ] as const;
+
+  it("names the label a maintainer would add, and the issue, in fixed words", () => {
+    for (const refusal of REFUSALS) {
+      const note = captainLabelRefusalNote(refusal, { label: "implement: run", issue: 13 });
+      expect(note).toContain("`implement: run`");
+      // It says what did not happen, and never that the factory did it.
+      expect(note.startsWith("I did not add")).toBe(true);
+      // Fixed text: no mention, and no closing keyword.
+      expect(note).not.toContain("@");
+    }
+  });
+
+  it("names the issue the action named, for every refusal but the request's own", () => {
+    for (const refusal of REFUSALS) {
+      if (refusal === "no-verb" || refusal === "request-changed" || refusal === "no-maintain") {
+        continue;
+      }
+      expect(captainLabelRefusalNote(refusal, { label: "plan: run", issue: 13 })).toContain("#13");
+    }
+  });
+
+  it("says the verb is what asks for the label, and that an edit refuses it", () => {
+    expect(captainLabelRefusalNote("no-verb", { label: "implement: run", issue: 13 })).toContain(
+      "the request's first word asks for no build and no plan",
+    );
+    expect(captainLabelRefusalNote("edited", { label: "implement: run", issue: 13 })).toContain(
+      "edited after the request",
+    );
+  });
+});
+
+describe("renderLabelStopped", () => {
+  it("is the run's one reply, under its marker, saying the label came off and nothing ran", () => {
+    const reply = renderLabelStopped({ runId: RUN, label: "implement: run", issue: 13 });
+    expect(reply.split("\n")[0]).toBe(replyMarker(RUN));
+    expect(reply).toContain("`implement: run`");
+    expect(reply).toContain("#13");
+    expect(reply).toContain("I did not add it again");
+    expect(reply).not.toContain("@");
+  });
+});
+
+describe("renderHandOffDropped", () => {
+  it("is a follow-up of its own, saying the label came off and no run started", () => {
+    const note = renderHandOffDropped({
+      runId: RUN,
+      action: 1,
+      label: "plan: run",
+      issue: 13,
+    });
+    expect(note.split("\n")[0]).toBe(handOffMarker(RUN, 1));
+    expect(note).toContain("`plan: run`");
+    expect(note).toContain("#13");
+    expect(note).toContain("I took the label off again");
+    // Never the reply's marker: the reply is already up, and a follow-up never replaces it.
+    expect(note).not.toContain(replyMarker(RUN));
   });
 });

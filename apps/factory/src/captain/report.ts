@@ -208,6 +208,11 @@ export interface ReplyInput {
   answer: string;
   /** What the run's write steps wrote, which the reply lists: never the turn's text. */
   writes?: readonly RecordedAction[];
+  /**
+   * Fixed lines the factory adds below the writes, such as why the label a request asked for was
+   * not added: fixed text in this file, never the turn's.
+   */
+  notes?: readonly string[];
 }
 
 /**
@@ -221,6 +226,7 @@ export function renderAnswer(input: ReplyInput): string {
   const quote = inlineCode(firstLine(input.request) || "(empty)", { comment: true });
   const writes = input.writes ?? [];
   const listed = writes.length === 0 ? [] : ["", "The factory wrote:", ...writeLines(writes)];
+  const notes = input.notes ?? [];
   return [
     replyMarker(input.runId),
     `Answering [${quote}](${link}):`,
@@ -230,6 +236,7 @@ export function renderAnswer(input: ReplyInput): string {
       startsLine: true,
     }),
     ...listed,
+    ...(notes.length === 0 ? [] : ["", ...notes]),
     "",
     `<sub>oxc-factory captain agent (a language model; it can be wrong) at ${input.headSha.slice(0, 7)} · run \`${input.runId}\`</sub>`,
   ].join("\n");
@@ -374,5 +381,95 @@ export function renderNotTaken(runId: string): string {
   return [
     replyMarker(runId),
     "The factory could not take this request: another captain run was already waiting. Mention the captain again once that run ends.",
+  ].join("\n");
+}
+
+/**
+ * Why the captain did not add the label an approving action asked for (`docs/design/captain-agent.md`
+ * §4, §10 G): one fixed phrase each, so a reply never carries the model's words for it. The label
+ * stays a maintainer's own unless a request whose first word is a listed verb, on an issue the
+ * captain may approve, asks for it.
+ */
+export type CaptainLabelRefusal =
+  | "no-verb"
+  | "other-issue"
+  | "not-open"
+  | "labeled"
+  | "board"
+  | "building"
+  | "edited"
+  | "agent-off"
+  | "request-changed"
+  | "no-maintain";
+
+/** What a refusal's phrase names: the label the action would have added, and the issue it named. */
+export interface LabelRefusalInput {
+  /** The label the approving action would have added, as GitHub spells it. */
+  label: string;
+  /** The issue the approving action named. */
+  issue: number;
+}
+
+/** One fixed phrase per refusal, each naming the label a maintainer would add. */
+const LABEL_REFUSALS: Readonly<Record<CaptainLabelRefusal, (input: LabelRefusalInput) => string>> =
+  {
+    "no-verb": ({ label }) =>
+      `I did not add \`${label}\`: the request's first word asks for no build and no plan. A maintainer adds \`${label}\` to an issue to start one.`,
+    "other-issue": ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: the captain approves the issue the request is on, or one it opened in the same request. A maintainer adds \`${label}\` to #${issue} if it should run.`,
+    "not-open": ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: it is not an open issue. A maintainer adds \`${label}\` to an open one to start it.`,
+    labeled: ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: it already carries a \`plan:\` or \`implement:\` label. A maintainer adds \`${label}\` there if it should run anyway.`,
+    board: ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: it already has a plan board, so a one-task build from the issue as it stands is not what it needs. A maintainer adds \`${label}\` there if it should run anyway.`,
+    building: ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: its board is building, or a plan run is going on. A maintainer adds \`${label}\` there once that ends.`,
+    edited: ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: its title or body was edited after the request, so it is not the issue the request read. Ask again once it settles.`,
+    "agent-off": ({ label, issue }) =>
+      `I did not add \`${label}\` to #${issue}: the repository turns the factory's plan agent off, so a label would start no run. A maintainer can turn it on in \`.agents/environment.json\`.`,
+    "request-changed": ({ label }) =>
+      `I did not add \`${label}\`: the request no longer stands as it was delivered. Mention the captain again.`,
+    "no-maintain": ({ label }) =>
+      `I did not add \`${label}\`: the request's author is not a maintainer of the repository now.`,
+  };
+
+/** The fixed line a reply carries when the captain did not add the label: why, in fixed words. */
+export function captainLabelRefusalNote(
+  refusal: CaptainLabelRefusal,
+  input: LabelRefusalInput,
+): string {
+  return LABEL_REFUSALS[refusal](input);
+}
+
+/**
+ * The run's one reply when a label it added was taken off before the run it asks for could
+ * start: the captain adds no label a person removed, and hands nothing on. Fixed text, under the
+ * reply's marker, because the label step runs before the reply and the answer never posted.
+ */
+export function renderLabelStopped(input: LabelRefusalInput & { runId: string }): string {
+  return [
+    replyMarker(input.runId),
+    `I added \`${input.label}\` to #${input.issue}, but it was taken off before the run it asks for could start. I did not add it again, and nothing was handed on. A maintainer adds \`${input.label}\` themselves to start it.`,
+  ].join("\n");
+}
+
+/** Identifies the follow-up a run posts when its hand-on never started the run it asked for. */
+export function handOffMarker(runId: string, action: number): string {
+  return `<!-- oxc-factory:captain-hand-off run=${runId} action=${action} -->`;
+}
+
+/**
+ * The follow-up a run posts when the plan agent's queue did not take its hand-on: the label came
+ * off again, so the issue is not left labeled with no run. It carries its own marker, so a
+ * retried step edits it instead of posting a second one: the reply is already up.
+ */
+export function renderHandOffDropped(
+  input: LabelRefusalInput & { runId: string; action: number },
+): string {
+  return [
+    handOffMarker(input.runId, input.action),
+    `I added \`${input.label}\` to #${input.issue}, but the factory could not start the run it asks for. I took the label off again, so the issue is not left labeled with no run. A maintainer adds \`${input.label}\` themselves to try again.`,
   ].join("\n");
 }

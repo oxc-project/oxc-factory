@@ -44,6 +44,7 @@ import {
 } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
 import type { CaptainAgent } from "../../captain/agent.ts";
+import { captainDeliveryId, captainProof } from "../../captain/command.ts";
 import { replyMarker } from "../../captain/report.ts";
 import { sha256Hex } from "../../captain/webhook.ts";
 import type { BuildAgent } from "../../build/agent.ts";
@@ -2937,21 +2938,26 @@ describe("the plan Workflow", () => {
         eventId: options.recordEvent ?? eventId,
       });
     });
+    // The trigger the captain's own hand-on builds (`captainProof()`), so what these runs accept
+    // is the shape the captain actually hands on, delivery id and labeler included.
+    const handOff = captainProof({
+      repo: REPO,
+      request: {
+        issue: issueNumber,
+        kind: "issue",
+        comment: request.id,
+        bodyHash: await sha256Hex(CAPTAIN_REQUEST),
+      },
+      author,
+      run: CAPTAIN_RUN,
+      action: 0,
+    });
     return {
       issue: issueNumber,
       kind: label === "plan: run" ? "plan" : "implement",
       deliveryId: options.deliveryId,
-      labeler: author,
-      captain: {
-        repo: REPO,
-        request: {
-          issue: issueNumber,
-          kind: "issue",
-          comment: request.id,
-          bodyHash: await sha256Hex(CAPTAIN_REQUEST),
-        },
-        run: CAPTAIN_RUN,
-      },
+      labeler: handOff.labeler,
+      captain: handOff.captain,
     };
   }
 
@@ -2989,7 +2995,9 @@ describe("the plan Workflow", () => {
   }
 
   it("runs an implement trigger a captain proof stands for, naming the maintainer as approver", async () => {
-    const trigger = await seedCaptainImplement({ deliveryId: "captain-7-run-1-a0" });
+    const trigger = await seedCaptainImplement({ deliveryId: captainDeliveryId(CAPTAIN_RUN, 0) });
+    // The delivery id is the captain's own, so a retried captain step starts this run, not a second.
+    expect(trigger.deliveryId).toBe(captainDeliveryId(CAPTAIN_RUN, 0));
     const run = await startHandOff(trigger);
 
     // load-implement reads the proof live: the request, its author's permission, the captain's
