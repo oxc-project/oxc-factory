@@ -28,15 +28,16 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 0,
+      "fix_cause": "writer",
+      "fix_comment": 7937228998,
+      "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "32cf09e4b37e0465045d83ce36c2e5ca86cde7a5",
       "id": "t01",
       "pr": 364,
       "reason": null,
       "review_counted": "32cf09e4b37e0465045d83ce36c2e5ca86cde7a5",
-      "state": "ready"
+      "state": "fixing"
     },
     {
       "attempt": 1,
