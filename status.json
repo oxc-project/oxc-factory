@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 2
+      "tasks": 3
     },
     "needs_person": {
       "tasks": 0,
@@ -50,7 +50,7 @@
       "pr": 360,
       "reason": null,
       "review_counted": "e1a15796f8505df302d581dab22458dfe17cb03c",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 0,
@@ -66,6 +66,7 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/prompt.test.ts",
           "apps/factory/src/plan/prompt.ts",
           "apps/factory/src/plan/workflow.ts",
           "apps/factory/src/workers-test/workflows/plan.test.ts"
