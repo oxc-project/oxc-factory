@@ -695,7 +695,12 @@ describe("readRepositoryConfig", () => {
     );
     expect(Object.values(UNSERVED_CONFIG.agents).every((on) => !on)).toBe(true);
     // Every other key keeps its default.
-    expect({ ...UNSERVED_CONFIG, agents: DEFAULT_CONFIG.agents }).toEqual(DEFAULT_CONFIG);
+    expect(UNSERVED_CONFIG.triage.shadow).toBe(true);
+    expect({
+      ...UNSERVED_CONFIG,
+      agents: DEFAULT_CONFIG.agents,
+      triage: DEFAULT_CONFIG.triage,
+    }).toEqual(DEFAULT_CONFIG);
   });
 
   it("says why a repository is not served, and throws on a failed read", async () => {
@@ -719,6 +724,21 @@ describe("readRepositoryConfig", () => {
     await expect(readRepositoryConfig(failing.github, "o/r", "run")).rejects.toThrow(
       "Server Error",
     );
+  });
+
+  it("reads an empty repository, which has no default branch yet, as one with no file", async () => {
+    for (const status of [404, 409]) {
+      const empty = github("missing");
+      empty.github.rest.repos.getBranch = (async () => {
+        throw Object.assign(new Error("Branch not found"), { status });
+      }) as unknown as typeof empty.github.rest.repos.getBranch;
+      expect(await readConfig(empty.github, "o/r", "run")).toEqual({ status: "missing" });
+    }
+    const blocked = github("missing");
+    blocked.github.rest.repos.getBranch = (async () => {
+      throw Object.assign(new Error("Server Error"), { status: 502 });
+    }) as unknown as typeof blocked.github.rest.repos.getBranch;
+    await expect(readConfig(blocked.github, "o/r", "run")).rejects.toThrow("Server Error");
   });
 
   it("reads the environment's cache key files' blob SHAs for prepare", async () => {
