@@ -10,15 +10,19 @@ import {
   type CaptainRequest,
   type ListedComment,
 } from "./command.ts";
-import { CAPTAIN_COMMAND } from "./webhook.ts";
+import { CAPTAIN_COMMAND, sha256Hex } from "./webhook.ts";
 
 const REF = { owner: "oxc-project", repo: "oxc-factory" };
 const ON_ISSUE = "https://api.github.com/repos/oxc-project/oxc-factory/issues/7";
 const ON_PULL = "https://api.github.com/repos/oxc-project/oxc-factory/pulls/15";
 
+/** The body the delivery brought, and the hash its trigger carries. */
+const BODY = `${CAPTAIN_COMMAND} is #7 solved?`;
+const BODY_HASH = await sha256Hex(BODY);
+
 function comment(overrides: Partial<ListedComment> = {}): ListedComment {
   return {
-    body: `${CAPTAIN_COMMAND} is #7 solved?`,
+    body: BODY,
     issue_url: ON_ISSUE,
     user: { login: "alice", type: "User" },
     ...overrides,
@@ -26,7 +30,7 @@ function comment(overrides: Partial<ListedComment> = {}): ListedComment {
 }
 
 function request(overrides: Partial<CaptainRequest> = {}): CaptainRequest {
-  return { issue: 7, kind: "issue", comment: 900, ...overrides };
+  return { issue: 7, kind: "issue", comment: 900, bodyHash: BODY_HASH, ...overrides };
 }
 
 /** The author's place in the repository's organization, as `github()`'s membership checks see it. */
@@ -114,32 +118,63 @@ function github(
 }
 
 describe("captainCommentProblem", () => {
-  it("accepts a person's mention on the issue it names", () => {
-    expect(captainCommentProblem(comment(), request())).toBeNull();
+  it("accepts a person's mention on the issue it names", async () => {
+    expect(await captainCommentProblem(comment(), request())).toBeNull();
+    const upper = ` ${CAPTAIN_COMMAND.toUpperCase()} hi`;
     expect(
-      captainCommentProblem(comment({ body: ` ${CAPTAIN_COMMAND.toUpperCase()} hi` }), request()),
+      await captainCommentProblem(
+        comment({ body: upper }),
+        request({ bodyHash: await sha256Hex(upper) }),
+      ),
     ).toBeNull();
   });
 
-  it("accepts a person's mention in the pull request's review thread", () => {
+  it("accepts a person's mention in the pull request's review thread", async () => {
     const review = comment({ issue_url: undefined, pull_request_url: ON_PULL });
-    expect(captainCommentProblem(review, request({ kind: "review", issue: 15 }))).toBeNull();
+    expect(await captainCommentProblem(review, request({ kind: "review", issue: 15 }))).toBeNull();
   });
 
-  it("refuses a comment deleted, elsewhere, edited away, or by a bot", () => {
-    expect(captainCommentProblem(null, request())).toBe("deleted");
-    expect(captainCommentProblem(comment({ issue_url: `${ON_ISSUE}5` }), request())).toBe("other");
-    expect(captainCommentProblem(comment({ issue_url: undefined }), request())).toBe("other");
+  it("refuses a comment deleted, elsewhere, edited away, or by a bot", async () => {
+    expect(await captainCommentProblem(null, request())).toBe("deleted");
+    expect(await captainCommentProblem(comment({ issue_url: `${ON_ISSUE}5` }), request())).toBe(
+      "other",
+    );
+    expect(await captainCommentProblem(comment({ issue_url: undefined }), request())).toBe("other");
     const review = comment({ issue_url: undefined, pull_request_url: ON_PULL });
-    expect(captainCommentProblem(review, request({ kind: "review", issue: 7 }))).toBe("other");
+    expect(await captainCommentProblem(review, request({ kind: "review", issue: 7 }))).toBe(
+      "other",
+    );
     expect(
-      captainCommentProblem(comment({ body: `please ${CAPTAIN_COMMAND} look` }), request()),
+      await captainCommentProblem(comment({ body: `please ${CAPTAIN_COMMAND} look` }), request()),
     ).toBe("edited");
-    expect(captainCommentProblem(comment({ body: null }), request())).toBe("edited");
-    expect(captainCommentProblem(comment({ user: null }), request())).toBe("author");
+    expect(await captainCommentProblem(comment({ body: null }), request())).toBe("edited");
+    expect(await captainCommentProblem(comment({ user: null }), request())).toBe("author");
     expect(
-      captainCommentProblem(comment({ user: { login: "x[bot]", type: "Bot" } }), request()),
+      await captainCommentProblem(comment({ user: { login: "x[bot]", type: "Bot" } }), request()),
     ).toBe("author");
+  });
+
+  it("refuses a body edited after the delivery, though the mention and its author stay", async () => {
+    // The delivery brought `BODY`; the comment now says more, and still starts with the mention.
+    expect(await captainCommentProblem(comment({ body: `${BODY} and #12?` }), request())).toBe(
+      "edited",
+    );
+    // The body the delivery brought still stands, so a request nobody touched is answered.
+    expect(await captainCommentProblem(comment({ body: BODY }), request())).toBeNull();
+    // A hash of another body refuses it the other way round too.
+    expect(
+      await captainCommentProblem(comment(), request({ bodyHash: await sha256Hex("another") })),
+    ).toBe("edited");
+  });
+
+  it("refuses an edited review-thread comment the same way", async () => {
+    const review = (body: string) =>
+      comment({ body, issue_url: undefined, pull_request_url: ON_PULL });
+    const delivered = request({ kind: "review", issue: 15 });
+    expect(await captainCommentProblem(review(BODY), delivered)).toBeNull();
+    expect(await captainCommentProblem(review(`${CAPTAIN_COMMAND} close #7`), delivered)).toBe(
+      "edited",
+    );
   });
 });
 
@@ -161,10 +196,18 @@ describe("captainCommandProblem", () => {
     expect(reads).toEqual([{ kind: "review", comment: 900 }]);
   });
 
-  it("refuses a comment that is gone, edited away, elsewhere, or by a bot", async () => {
+  it("refuses a comment that is gone, edited, elsewhere, or by a bot", async () => {
     expect(await captainCommandProblem(github("deleted").github, REF, request())).toBe("deleted");
     expect(
       await captainCommandProblem(github(comment({ body: "hello" })).github, REF, request()),
+    ).toBe("edited");
+    // The mention stays its first word, and only the rest of the body changed: still edited.
+    expect(
+      await captainCommandProblem(
+        github(comment({ body: `${CAPTAIN_COMMAND} and #12?` })).github,
+        REF,
+        request(),
+      ),
     ).toBe("edited");
     expect(await captainCommandProblem(github(comment()).github, REF, request({ issue: 8 }))).toBe(
       "other",
@@ -229,6 +272,7 @@ describe("captainRefusalReason", () => {
     const reasons = refusals.map(captainRefusalReason);
     expect(new Set(reasons).size).toBe(refusals.length);
     for (const reason of reasons) expect(reason).not.toContain("is #7 solved?");
+    expect(captainRefusalReason("edited")).toContain("edited after it was delivered");
     expect(captainRefusalReason("no-maintain")).toContain("maintainer");
     expect(captainRefusalReason("no-maintain")).toContain("member of its organization");
   });
@@ -246,6 +290,25 @@ describe("readCaptainRequest", () => {
     const { github: fake, reads } = github(comment(), "write");
     expect(await readCaptainRequest(fake, REF, request())).toEqual({ problem: "no-maintain" });
     expect(reads).toEqual([{ kind: "issue", comment: 900 }]);
+  });
+
+  it("refuses a body edited since the delivery, reading the comment once", async () => {
+    const { github: fake, reads } = github(comment({ body: `${BODY} now` }));
+    expect(await readCaptainRequest(fake, REF, request())).toEqual({ problem: "edited" });
+    expect(reads).toEqual([{ kind: "issue", comment: 900 }]);
+  });
+
+  it("refuses an edited review-thread comment, read by its review-comment id", async () => {
+    const edited = comment({
+      body: `${CAPTAIN_COMMAND} and #12?`,
+      issue_url: undefined,
+      pull_request_url: ON_PULL,
+    });
+    const { github: fake, reads } = github(edited);
+    expect(await readCaptainRequest(fake, REF, request({ kind: "review", issue: 15 }))).toEqual({
+      problem: "edited",
+    });
+    expect(reads).toEqual([{ kind: "review", comment: 900 }]);
   });
 });
 

@@ -2,7 +2,7 @@
 
 How each agent works, step by step, and how to use it on a repository.
 
-- [bump-deps](bump-deps.md): keeps dependencies and toolchain pins up to date.
+- [bump-deps](bump-deps.md): the weekly dependency upgrade, built as a one-task board.
 - [triage](triage.md): triages issues, hands confirmed bugs to the plan agent, and evaluates feature requests.
 - [review](review.md): reviews pull requests, and merges the ones it may merge.
 - [plan](plan.md): turns a direction issue into an approved task board, and schedules its build.
@@ -16,6 +16,6 @@ How we measure the factory's own model choices:
 
 What a repository can commit to configure the agents:
 
-- [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup.
+- [Repository environments](environments.md): `.agents/environment.json`, the sandbox setup, every config key, the deployment's caps and the build cache.
 - [Repository policy](policy.md): `.agents/policy.json`, the paths the agents may not change.
 - [Repository models](models.md): `.agents/models.json`, the Workers AI models each agent runs on.

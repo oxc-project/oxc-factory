@@ -20,6 +20,11 @@
  * back, every advance keeps its board in the filing object's registry until the board is done or
  * its issue is closed, a planner failure files once from mark-failed, and a filing error is logged
  * and fails nothing.
+ *
+ * And the settled list (`carrySettled()`): an answered question rides `settled` while `questions`
+ * asks only what is still open, a quote-reply of a settled line reopens it in place and re-plans
+ * (alone, and beside a detail tick in one run), the plan step refuses a reword no writer's comment
+ * asked for, and an unrecorded reopen blocks an approval.
  */
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -48,7 +53,7 @@ import {
 } from "../../filing/report.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
-import { planBoxLine, type Tick } from "../../plan/answers.ts";
+import { planBoxLine, type Choice, type Tick } from "../../plan/answers.ts";
 import { APPROVAL_FILE, BOARD_FILE, checkBoard, validatePlan } from "../../plan/board.ts";
 import { NO_POLICY } from "../../policy.ts";
 import {
@@ -171,6 +176,147 @@ const DETAIL_PLAN = {
   questions: [
     {
       id: "q1",
+      text: "Which name should the page's route use?",
+      options: ["/about", "/team"],
+      recommended: "a" as const,
+      kind: "detail" as const,
+      tasks: ["t01"],
+    },
+  ],
+  out_of_scope: [],
+};
+
+/** A second round's design question, asked over a board whose q1 a writer answered. */
+const SECOND_ROUND = {
+  summary: "Add a page to the website, once its route is decided.",
+  questions: [
+    {
+      id: "q2",
+      text: "Which route should the page use?",
+      options: ["/page", "/pages"],
+      recommended: "a",
+    },
+  ],
+  outline: ["Add the page's route"],
+};
+
+/** A first round's three design questions: as many as a round may ask. */
+const ROUND_ONE = {
+  summary: "Add a page to the website, once three decisions are made.",
+  questions: [
+    {
+      id: "q1",
+      text: "Should the page be static or rendered?",
+      options: ["Static", "Rendered"],
+      recommended: "a",
+    },
+    {
+      id: "q2",
+      text: "Which route should the page use?",
+      options: ["/page", "/pages"],
+      recommended: "a",
+    },
+    {
+      id: "q3",
+      text: "Which title should the page show?",
+      options: ["Page", "Pages"],
+      recommended: "a",
+    },
+  ],
+  outline: ["Add the page"],
+};
+
+/** A second round's two more design questions, over a board whose first three are answered. */
+const ROUND_TWO = {
+  summary: "Add a page to the website, once two more decisions are made.",
+  questions: [
+    {
+      id: "q4",
+      text: "Should the page link the docs?",
+      options: ["Link", "No link"],
+      recommended: "a",
+    },
+    {
+      id: "q5",
+      text: "Should the page show a date?",
+      options: ["Date", "No date"],
+      recommended: "a",
+    },
+  ],
+  outline: ["Add the page", "Add the page's docs link"],
+};
+
+/**
+ * A plan over a board whose five design questions a writer answered: it asks a sixth, detail, and
+ * lets the answered five ride the settled list.
+ */
+const SIXTH_PLAN = {
+  summary: "Add a page to the website, served statically.",
+  tasks: [
+    {
+      id: "t01",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, its route named per q6.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+  ],
+  questions: [
+    {
+      id: "q6",
+      text: "Which name should the page's route use?",
+      options: ["/about", "/team"],
+      recommended: "a" as const,
+      kind: "detail" as const,
+      tasks: ["t01"],
+    },
+  ],
+  out_of_scope: [],
+};
+
+/**
+ * `TASKS_PLAN`, its answered question asked in other words: a reword no writer's comment asked
+ * for, which the plan step refuses.
+ */
+const REWORDED_PLAN = {
+  ...TASKS_PLAN,
+  questions: [
+    {
+      ...TASKS_PLAN.questions[0]!,
+      text: "Should the page be served statically, or rendered on each request?",
+    },
+  ],
+};
+
+/**
+ * A plan that carries the answered design question as it was asked and adds a detail question on
+ * t01, so a writer can tick one while another reopens the settled question.
+ */
+const SETTLED_AND_DETAIL_PLAN = {
+  summary: "Add a page to the website, served statically.",
+  tasks: [
+    {
+      id: "t01",
+      title: "Add the page",
+      depends_on: [],
+      files: ["apps/website/src/"],
+      brief: "Add the page, its route named per q2.",
+      done: ["the page is served"],
+      size: "S" as const,
+    },
+  ],
+  questions: [
+    {
+      id: "q1",
+      text: DESIGN_QUESTIONS.questions[0]!.text,
+      options: ["Static", "Server-rendered"],
+      recommended: "a" as const,
+      kind: "design" as const,
+    },
+    {
+      id: "q2",
       text: "Which name should the page's route use?",
       options: ["/about", "/team"],
       recommended: "a" as const,
@@ -343,8 +489,28 @@ interface WrittenBoard {
   replan: boolean;
   tasks: { id: string }[];
   questions: { id: string; text: string; kind?: string }[];
+  settled?: SettledBoardEntry[];
   answers: unknown[];
   carry?: unknown;
+}
+
+/** One settled entry of `board.json`: a question whole, with the answer it got. */
+interface SettledBoardEntry {
+  id: string;
+  text: string;
+  options: Record<string, string>;
+  recommended: string;
+  kind?: string;
+  answer: {
+    question: string;
+    asked_at: string;
+    kind: string;
+    option: string | null;
+    text: string | null;
+    by: string | null;
+    at: string | null;
+    comment: number | null;
+  };
 }
 
 /** Publishes a questions revision: one plan run, whose one planner turn asks q1. */
@@ -367,6 +533,111 @@ async function publishQuestions(
   return { sha: published.sha, comment: statusComment() };
 }
 
+/**
+ * A writer's edit of the status comment that ticks `choice` for `question` on `revision`, as
+ * GitHub's edit event gives it.
+ */
+function tickAnswer(
+  deliveryId: string,
+  comment: FakeComment,
+  revision: string,
+  question: string,
+  choice: Choice,
+  at: string,
+): PlanTrigger {
+  comment.body = comment.body
+    .replace(`- [x] **${question} a.**`, `- [ ] **${question} a.**`)
+    .replace(`- [ ] **${question} b.**`, `- [x] **${question} b.**`);
+  return answerTrigger(deliveryId, {
+    comment: comment.id,
+    revision,
+    ticks: [{ kind: "option", question, choice }],
+    at,
+  });
+}
+
+/**
+ * The tasks revision a writer's answer of q1 on the questions revision `sha` leads to: the answer
+ * run records the tick and starts the tasks run, whose questions round asks nothing new and whose
+ * plan turn answers `plan`. Returns the tasks board's revision.
+ */
+async function tasksBoardAfterAnswer(input: {
+  deliveryId: string;
+  sha: string;
+  comment: FakeComment;
+  plan: unknown;
+  at: string;
+}): Promise<string> {
+  const answer = tickAnswer(input.deliveryId, input.comment, input.sha, "q1", "b", input.at);
+  const tasks = tasksTrigger(answer, input.sha);
+  const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+    { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: input.plan }] },
+  ]);
+  const answerRun = await startRun<PlanTrigger>({
+    workflow: "PLAN_WORKFLOW",
+    agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+    id: planRunId(answer),
+    params: answer,
+  });
+  await answerRun.waitForStatus("complete");
+  await answerRun.dispose();
+  await tasksRun.waitForStatus("complete");
+  const published = (await tasksRun.output()) as { sha: string };
+  await tasksRun.dispose();
+  return published.sha;
+}
+
+/**
+ * The revision a writer's tick of the plan box on the questions revision `sha` leads to: the
+ * answer run records every recommendation as accepted and starts the tasks run, whose questions
+ * turn answers `round` and whose plan turn answers `plan`. Returns the revision that run
+ * published.
+ */
+async function planBoxAndTasks(input: {
+  deliveryId: string;
+  sha: string;
+  at: string;
+  round: unknown;
+  plan?: unknown;
+}): Promise<string> {
+  const comment = statusComment();
+  const box = planBoxLine();
+  comment.body = comment.body.replace(box, box.replace("- [ ]", "- [x]"));
+  const answer = answerTrigger(input.deliveryId, {
+    comment: comment.id,
+    revision: input.sha,
+    ticks: [{ kind: "plan" }],
+    at: input.at,
+  });
+  const tasks = tasksTrigger(answer, input.sha);
+  const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+  fakeModel().answers([
+    { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: input.round }] },
+    ...(input.plan === undefined
+      ? []
+      : [{ when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: input.plan }] }]),
+  ]);
+  const answerRun = await startRun<PlanTrigger>({
+    workflow: "PLAN_WORKFLOW",
+    agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+    id: planRunId(answer),
+    params: answer,
+  });
+  await answerRun.waitForStatus("complete");
+  expect(await answerRun.output()).toMatchObject({
+    status: "answers-recorded",
+    tasks: planRunId(tasks),
+  });
+  await answerRun.dispose();
+  await tasksRun.waitForStatus("complete");
+  const published = (await tasksRun.output()) as { status: string; sha: string };
+  expect(published.status).toBe("published");
+  await tasksRun.dispose();
+  return published.sha;
+}
+
 /** The tasks run's two planner turns: no new design question, then the tasks on the answer. */
 function scriptTasksRun(): void {
   fakeModel().answers([
@@ -382,6 +653,10 @@ function scriptTasksRun(): void {
 const CARRY_TEST = "A maintainer gave task feedback on the plan for the direction below";
 /** The carry fix round's prompt. */
 const CARRY_FIX_TEST = "The factory refused your re-plan";
+/** The plan turn's prompt, which the questions round's and the fix round's do not carry. */
+const PLAN_TEST = "Read the code you need, then return the plan.";
+/** The plan fix round's prompt. */
+const PLAN_FIX_TEST = "The factory refused your plan:";
 
 /** The plan agent of an issue: a real Durable Object, whose `env` is the Worker's. */
 function planAgent(name: string): DurableObjectStub<PlanAgent> {
@@ -460,9 +735,46 @@ function boardAt(sha: string): Record<string, unknown> {
   return JSON.parse(fakeGitHub().fileAt(BOARD_FILE, sha) ?? "{}") as Record<string, unknown>;
 }
 
+/**
+ * Rewrites `board.json` at `sha` as `board`, in the App's own commit on the plan branch, as a
+ * plan run of that board would leave it. A board planned before the settled list existed is the
+ * same board with the key gone.
+ */
+async function writeBoardAt(sha: string, board: Record<string, unknown>): Promise<string> {
+  const namespace = env.PLAN_AGENT as DurableObjectNamespace<PlanAgent>;
+  return await runInDurableObject(namespace.getByName(`${REPO}#seed`), async () => {
+    const ref = parseRepo(REPO);
+    const { github } = await connectApp(appCredentials(env), ref);
+    const repositoryId = (await github.rest.repos.get(ref)).data.node_id;
+    return await writeRevision(github, ref, {
+      repositoryId,
+      issue: ISSUE,
+      from: sha,
+      parent: sha,
+      files: { [BOARD_FILE]: `${JSON.stringify(board, null, 2)}\n` },
+      message: `Plan #${ISSUE}`,
+    });
+  });
+}
+
 /** A plan run's trigger: one delivery per run, since a run id names its instance. */
 function planTrigger(deliveryId: string): PlanTrigger {
   return { issue: ISSUE, kind: "plan", deliveryId, labeler: "maintainer" };
+}
+
+/** A writer's `plan: run` on the issue again, as their label and its event leave it. */
+function planAgain(deliveryId: string): PlanTrigger {
+  const issue = fakeGitHub().issue(ISSUE);
+  if (issue === undefined) throw new Error("the issue is missing");
+  issue.labels.push({ name: "plan: run", color: "ededed", description: "" });
+  issue.events.push({
+    id: 999_997,
+    event: "labeled",
+    actor: { login: "maintainer", id: 1, type: "User" },
+    createdAt: new Date(Date.now() + 60_000).toISOString(),
+    label: "plan: run",
+  });
+  return planTrigger(deliveryId);
 }
 
 /** An approval run's trigger, as `plan: approved` added by the same writer would make it. */
@@ -615,10 +927,13 @@ describe("the plan Workflow", () => {
       base_sha: string;
       phase?: string;
       tasks: { id: string }[];
+      settled?: unknown[];
     };
     expect(written).toMatchObject({ issue: ISSUE, plan_run: run.id, base_sha: head });
     expect(written.phase).toBeUndefined();
     expect(written.tasks.map((task) => task.id)).toEqual(["t01"]);
+    // Every revision the plan run writes names its settled list, empty here.
+    expect(written.settled).toEqual([]);
     expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(published.sha);
 
     // The status comment and the run's own comment are on the issue, and the labels say it
@@ -1036,6 +1351,8 @@ describe("the plan Workflow", () => {
     expect(questions.replan).toBe(false);
     expect(questions.questions_round).toBe(1);
     expect(questions.tasks).toEqual([]);
+    // The answer is recorded in place on the question the board asks, which moves nowhere.
+    expect(questions.settled).toEqual([]);
     expect(questions.answers).toEqual([
       {
         question: "q1",
@@ -1071,32 +1388,33 @@ describe("the plan Workflow", () => {
       comment: expect.any(String),
     });
 
-    // The tasks revision carries the answered design question in the same words, with its kind
-    // and its answer, and the round that asked it, so the cap holds.
+    // The tasks revision carries the answered design question on its settled list, whole with its
+    // kind and its answer, and the round that asked it, so the cap holds and the question is not
+    // asked again.
     const revision = JSON.parse(
       fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
     ) as WrittenBoard;
     expect(revision.phase).toBeUndefined();
     expect(revision.questions_round).toBe(1);
-    expect(revision.questions).toEqual([
+    expect(revision.questions).toEqual([]);
+    expect(revision.answers).toEqual([]);
+    expect(revision.settled).toEqual([
       {
         id: "q1",
         text: DESIGN_QUESTIONS.questions[0]!.text,
         options: { a: "Static", b: "Server-rendered" },
         recommended: "a",
         kind: "design",
-      },
-    ]);
-    expect(revision.answers).toEqual([
-      {
-        question: "q1",
-        asked_at: expect.any(String),
-        kind: "option",
-        option: "b",
-        text: null,
-        by: "maintainer",
-        at,
-        comment: null,
+        answer: {
+          question: "q1",
+          asked_at: expect.any(String),
+          kind: "option",
+          option: "b",
+          text: null,
+          by: "maintainer",
+          at,
+          comment: null,
+        },
       },
     ]);
     expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
@@ -1157,7 +1475,13 @@ describe("the plan Workflow", () => {
     expect(revision.phase).toBeUndefined();
     expect(revision.questions_round).toBe(1);
     expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
-    expect(revision.answers).toMatchObject([{ question: "q1", kind: "option", option: "b" }]);
+    // The answered design question the planner re-asked in the same words rides the settled list,
+    // so the board asks nothing open and keeps the answer.
+    expect(revision.questions).toEqual([]);
+    expect(revision.answers).toEqual([]);
+    expect(revision.settled).toMatchObject([
+      { id: "q1", kind: "design", answer: { question: "q1", kind: "option", option: "b" } },
+    ]);
     await tasksRun.dispose();
   }, 120_000);
 
@@ -1208,22 +1532,31 @@ describe("the plan Workflow", () => {
     );
     await answerRun.dispose();
 
-    // The plan box starts the tasks run too, and its revision carries the accepted answer.
+    // The plan box starts the tasks run too, and its revision settles the accepted answer.
     await tasksRun.waitForStatus("complete");
     expect(await tasksRun.output()).toMatchObject({ status: "published", tasks: 1 });
     const revision = JSON.parse(
       fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE) ?? "",
     ) as WrittenBoard;
-    expect(revision.answers).toEqual([
+    expect(revision.questions).toEqual([]);
+    expect(revision.answers).toEqual([]);
+    expect(revision.settled).toEqual([
       {
-        question: "q1",
-        asked_at: expect.any(String),
-        kind: "accepted",
-        option: "a",
-        text: null,
-        by: "maintainer",
-        at,
-        comment: null,
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+        answer: {
+          question: "q1",
+          asked_at: expect.any(String),
+          kind: "accepted",
+          option: "a",
+          text: null,
+          by: "maintainer",
+          at,
+          comment: null,
+        },
       },
     ]);
     await tasksRun.dispose();
@@ -1299,13 +1632,13 @@ describe("the plan Workflow", () => {
       fakeGitHub().fileAt(BOARD_FILE, replanned.sha) ?? "",
     ) as WrittenBoard;
     expect(revision.questions_round).toBe(1);
-    expect(revision.questions).toEqual([
+    // The merge keeps the board's settled list, so the answered question stays settled.
+    expect(revision.questions).toEqual([]);
+    expect(revision.settled).toMatchObject([
       {
         id: "q1",
-        text: DESIGN_QUESTIONS.questions[0]!.text,
-        options: { a: "Static", b: "Server-rendered" },
-        recommended: "a",
         kind: "design",
+        answer: { question: "q1", kind: "option", option: "b", at },
       },
     ]);
     // The carry turn is the run's only model call: no questions prompt, no whole plan.
@@ -1314,6 +1647,312 @@ describe("the plan Workflow", () => {
     expect(carryTurns[0]?.lastUserText).toContain(CARRY_TEST);
     expect(carryTurns[0]?.lastUserText).not.toContain(DESIGN_TEST);
     await secondRun.dispose();
+  }, 180_000);
+
+  it("carries an answered question onto a questions revision's settled list, and asks only the new one", async () => {
+    const { sha, comment } = await publishQuestions("delivery-60");
+    const at = "2026-12-11T10:00:00Z";
+    const tasks = await tasksBoardAfterAnswer({
+      deliveryId: "delivery-61",
+      sha,
+      comment,
+      plan: TASKS_PLAN,
+      at,
+    });
+    const planned = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, tasks) ?? "") as WrittenBoard;
+    expect(planned.settled).toMatchObject([{ id: "q1", answer: { kind: "option", option: "b" } }]);
+
+    // A writer plans again: the round asks a new design question, and the answered one rides the
+    // settled list, so the revision asks only what is still open.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: SECOND_ROUND }] },
+    ]);
+    const replan = await startPlan(planAgain("delivery-62"));
+    await replan.waitForStatus("complete");
+    const output = (await replan.output()) as { status: string; sha: string };
+    expect(output.status).toBe("published");
+    await replan.dispose();
+
+    const revision = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, output.sha) ?? "") as WrittenBoard;
+    expect(revision.phase).toBe("questions");
+    expect(revision.questions_round).toBe(2);
+    expect(revision.questions).toEqual([
+      {
+        id: "q2",
+        text: SECOND_ROUND.questions[0]!.text,
+        options: { a: "/page", b: "/pages" },
+        recommended: "a",
+        kind: "design",
+      },
+    ]);
+    expect(revision.answers).toEqual([
+      {
+        question: "q2",
+        asked_at: expect.any(String),
+        kind: "recommended",
+        option: "a",
+        text: null,
+        by: null,
+        at: null,
+        comment: null,
+      },
+    ]);
+    expect(revision.settled).toEqual([
+      {
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+        answer: {
+          question: "q1",
+          asked_at: expect.any(String),
+          kind: "option",
+          option: "b",
+          text: null,
+          by: "maintainer",
+          at,
+          comment: null,
+        },
+      },
+    ]);
+    // The status comment shows the settled answer, and asks only the new question.
+    const status = statusComment().body;
+    expect(status).toContain("#### Settled");
+    expect(status).toContain("Question q2:");
+  }, 180_000);
+
+  it("holds five answered questions in settled and asks a sixth", async () => {
+    // Round 1 asks three design questions, as many as a round may ask.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: ROUND_ONE }] },
+    ]);
+    const firstRun = await startPlan(planTrigger("delivery-70"));
+    await firstRun.waitForStatus("complete");
+    const first = (await firstRun.output()) as { sha: string };
+    await firstRun.dispose();
+
+    // The writer takes round 1's three recommendations, and the tasks run's own round asks two
+    // more, which ride beside the three settled answers.
+    const second = await planBoxAndTasks({
+      deliveryId: "delivery-71",
+      sha: first.sha,
+      at: "2026-12-12T10:00:00Z",
+      round: ROUND_TWO,
+    });
+    const roundTwo = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, second) ?? "") as WrittenBoard;
+    expect(roundTwo.phase).toBe("questions");
+    expect(roundTwo.settled?.map((entry) => entry.id)).toEqual(["q1", "q2", "q3"]);
+    expect(roundTwo.questions.map((question) => question.id)).toEqual(["q4", "q5"]);
+
+    // The writer takes those two as well: five questions are settled, and the plan asks a sixth,
+    // which the open questions' cap could not hold beside five answered ones before the carry.
+    const third = await planBoxAndTasks({
+      deliveryId: "delivery-72",
+      sha: second,
+      at: "2026-12-12T11:00:00Z",
+      round: NO_QUESTIONS,
+      plan: SIXTH_PLAN,
+    });
+    const revision = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, third) ?? "") as WrittenBoard;
+    expect(revision.questions.map((question) => question.id)).toEqual(["q6"]);
+    expect(revision.settled?.map((entry) => entry.id)).toEqual(["q1", "q2", "q3", "q4", "q5"]);
+    expect(revision.settled?.every((entry) => entry.answer.kind === "accepted")).toBe(true);
+    expect(revision.answers).toMatchObject([{ question: "q6", kind: "recommended", option: "a" }]);
+    expect(revision.tasks.map((task) => task.id)).toEqual(["t01"]);
+  }, 180_000);
+
+  it("refuses a plan that rewords an answered question, with the plan-invalid comment", async () => {
+    const { sha, comment } = await publishQuestions("delivery-80");
+    // The tasks run's plan asks q1 in other words: no writer's comment asked for it, so the plan
+    // would drop the answer, and both turns are refused.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: REWORDED_PLAN }] },
+      { when: PLAN_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: REWORDED_PLAN }] },
+    ]);
+    const answer = tickAnswer("delivery-81", comment, sha, "q1", "b", "2026-12-13T10:00:00Z");
+    const tasks = tasksTrigger(answer, sha);
+    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const answerRun = await startRun<PlanTrigger>({
+      workflow: "PLAN_WORKFLOW",
+      agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      id: planRunId(answer),
+      params: answer,
+    });
+    await answerRun.waitForStatus("complete");
+    const recorded = (await answerRun.output()) as { sha: string };
+    await answerRun.dispose();
+
+    expect(await tasksRun.step("validate-plan")).toMatchObject({ ok: false });
+    expect(await tasksRun.step("validate-fixed-plan")).toMatchObject({ ok: false });
+    await tasksRun.waitForStatus("complete");
+    const output = (await tasksRun.output()) as { status: string; errors: string[] };
+    expect(output.status).toBe("plan-invalid");
+    expect(output.errors.join("\n")).toContain(
+      "q1: is answered, but the re-plan asks it in other words",
+    );
+    // Nothing was published, and the plan-invalid comment says the plan failed twice.
+    expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(recorded.sha);
+    const bodies =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.map((entry) => entry.body)
+        .join("\n") ?? "";
+    expect(bodies).toContain("failed the factory's checks twice");
+    await tasksRun.dispose();
+  }, 180_000);
+
+  it("reopens a settled question in place, and re-plans, alone and beside a detail tick", async () => {
+    const { sha, comment } = await publishQuestions("delivery-90");
+    const at = "2026-12-14T10:00:00Z";
+    // The tasks revision keeps q1 settled and asks a detail question on t01.
+    const tasks = await tasksBoardAfterAnswer({
+      deliveryId: "delivery-91",
+      sha,
+      comment,
+      plan: SETTLED_AND_DETAIL_PLAN,
+      at,
+    });
+    const planned = JSON.parse(fakeGitHub().fileAt(BOARD_FILE, tasks) ?? "") as WrittenBoard;
+    expect(planned.settled?.map((entry) => entry.id)).toEqual(["q1"]);
+    expect(planned.questions.map((question) => question.id)).toEqual(["q2"]);
+
+    // A writer quote-replies the settled question's line: the answer run reopens it in place and
+    // plans again, never patching.
+    const reopened = fakeGitHub().seedComment(ISSUE, {
+      body: "> Question q1: Should the page be static or rendered on the server?\nRender it on the server.",
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      {
+        when: PLAN_TEST,
+        toolCalls: [{ name: "think_final_answer", args: SETTLED_AND_DETAIL_PLAN }],
+      },
+    ]);
+    const reopenRun = await startPlan(feedbackTrigger("delivery-92", reopened));
+    const recorded = (await reopenRun.step("record-answers")) as string;
+    const recordedBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "",
+    ) as WrittenBoard;
+    expect(recordedBoard.replan).toBe(true);
+    expect(recordedBoard.settled).toEqual([
+      {
+        id: "q1",
+        text: DESIGN_QUESTIONS.questions[0]!.text,
+        options: { a: "Static", b: "Server-rendered" },
+        recommended: "a",
+        kind: "design",
+        answer: {
+          question: "q1",
+          asked_at: expect.any(String),
+          kind: "other",
+          option: null,
+          text: "Render it on the server.",
+          by: "maintainer",
+          at: "2030-01-01T00:00:00Z",
+          comment: reopened.id,
+        },
+      },
+    ]);
+    // Not a patch: the run plans again, and the re-plan carries the reopened answer.
+    await reopenRun.step("plan-started");
+    await reopenRun.waitForStatus("complete");
+    const replanned = (await reopenRun.output()) as { status: string; sha: string };
+    expect(replanned.status).toBe("published");
+    await reopenRun.dispose();
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, replanned.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.settled).toMatchObject([
+      { id: "q1", answer: { kind: "other", text: "Render it on the server." } },
+    ]);
+
+    // A detail tick beside an unread reopen in one run: the tick alone would patch, but the
+    // reopen changed a settled answer, so the run plans again too.
+    const beside = fakeGitHub().seedComment(ISSUE, {
+      body: "> Question q1: Should the page be static or rendered on the server?\nServe it from the edge.",
+      user: "maintainer",
+      createdAt: "2030-02-01T00:00:00Z",
+    });
+    const status = statusComment();
+    status.body = status.body
+      .replace("- [x] **q2 a.**", "- [ ] **q2 a.**")
+      .replace("- [ ] **q2 b.**", "- [x] **q2 b.**");
+    const both = answerTrigger("delivery-93", {
+      comment: status.id,
+      revision: replanned.sha,
+      ticks: [{ kind: "option", question: "q2", choice: "b" }],
+      at: "2030-02-02T00:00:00Z",
+    });
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      {
+        when: PLAN_TEST,
+        toolCalls: [{ name: "think_final_answer", args: SETTLED_AND_DETAIL_PLAN }],
+      },
+    ]);
+    const bothRun = await startPlan(both);
+    const bothRecorded = (await bothRun.step("record-answers")) as string;
+    const bothBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, bothRecorded) ?? "",
+    ) as WrittenBoard;
+    expect(bothBoard.replan).toBe(true);
+    expect(bothBoard.settled).toMatchObject([
+      { id: "q1", answer: { kind: "other", text: "Serve it from the edge.", comment: beside.id } },
+    ]);
+    expect(bothBoard.answers).toMatchObject([{ question: "q2", kind: "option", option: "b" }]);
+    await bothRun.step("plan-started");
+    await bothRun.waitForStatus("complete");
+    expect(await bothRun.output()).toMatchObject({ status: "published" });
+    await bothRun.dispose();
+  }, 240_000);
+
+  it("refuses to approve a board whose reopen of a settled question is not recorded", async () => {
+    const { sha, comment } = await publishQuestions("delivery-95");
+    const at = "2026-12-15T10:00:00Z";
+    await tasksBoardAfterAnswer({
+      deliveryId: "delivery-96",
+      sha,
+      comment,
+      plan: TASKS_PLAN,
+      at,
+    });
+
+    // A writer quote-replies the settled question's line, and no answer run has recorded it.
+    const reopen = fakeGitHub().seedComment(ISSUE, {
+      body: "> Question q1: Should the page be static or rendered on the server?\nRender it on the server.",
+      user: "maintainer",
+      createdAt: "2030-03-01T00:00:00Z",
+    });
+    const issue = fakeGitHub().issue(ISSUE);
+    if (issue === undefined) throw new Error("the issue is missing");
+    issue.labels.push({ name: "plan: approved", color: "ededed", description: "" });
+    issue.events.push({
+      id: 999_998,
+      event: "labeled",
+      actor: { login: "maintainer", id: 1, type: "User" },
+      createdAt: new Date(Date.now() + 60_000).toISOString(),
+      label: "plan: approved",
+    });
+
+    const run = await startPlan(approveTrigger("delivery-97"));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("are not all recorded on"),
+    });
+    // The unrecorded reopen is named, and no approval was recorded.
+    const bodies =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.map((entry) => entry.body)
+        .join("\n") ?? "";
+    expect(bodies).toContain(`quote-replies not recorded yet (comments ${reopen.id})`);
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
+    await run.dispose();
   }, 180_000);
 
   it("carries a feedback-only re-plan, keeping every unnamed task, question and answer as it was", async () => {
@@ -1412,6 +2051,28 @@ describe("the plan Workflow", () => {
       NO_POLICY,
     );
     expect(reread.ok && reread.board.what_changed).toEqual(changes);
+    await run.dispose();
+  }, 120_000);
+
+  it("names the settled list on a feedback carry of a board planned before the list existed", async () => {
+    const before = await publishCarryBoard("delivery-38");
+    // A board planned before the settled list existed holds no `settled` key: #261's own board is
+    // one. Put that board back, and let a writer's feedback carry it.
+    const legacy = boardAt(before);
+    delete legacy.settled;
+    const stripped = await writeBoardAt(before, legacy);
+    expect(boardAt(stripped).settled).toBeUndefined();
+
+    const feedback = seedFeedback();
+    scriptCarry();
+    const run = await startPlan(feedbackTrigger("delivery-39", feedback));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    // The merge keeps what the board it read had, and the board it read had no list: the revision
+    // still names one, empty, so every `board.json` the plan workflow writes holds the key.
+    expect(published.sha).not.toBe(stripped);
+    expect(boardAt(published.sha).settled).toEqual([]);
     await run.dispose();
   }, 120_000);
 
