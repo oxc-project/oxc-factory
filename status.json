@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 1,
-      "reviews": 3,
-      "suggestion": 2,
+      "reviews": 4,
+      "suggestion": 5,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -65,7 +65,8 @@
       "id": "t03",
       "pr": 345,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "61bc9350c340f97b1551eb9b78704432100b5c05",
+      "state": "ready"
     },
     {
       "attempt": 1,
@@ -96,7 +97,6 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/captain/agent.ts",
           "apps/factory/src/triage/labels.ts",
           "apps/factory/src/triage/report.test.ts"
         ],
@@ -116,12 +116,6 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
-        ],
-        "pr": null
-      },
       "state": "waiting"
     },
     {
