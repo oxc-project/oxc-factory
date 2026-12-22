@@ -1192,6 +1192,10 @@ describe("the triage Workflow", () => {
     // The same boards, with room for one more: the fast path approves as it does without a cap.
     await configure({ triage: { fast_path: true, fast_path_max_open: 2 } });
     await seedCapBoards();
+    // A deleted issue answers 410: its board counts as closed, and the read does not fail.
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      fakeGitHub().failNext("GET", `/repos/${REPO}/issues/201`, 410);
+    }
     fakeGitHub().seedIssue({
       number: ISSUE,
       title: TITLE,

@@ -86,7 +86,9 @@ async function isIssueOpen(github: Octokit, ref: RepoRef, issue: number): Promis
     const { data } = await github.rest.issues.get({ ...ref, issue_number: issue });
     return data.state === "open";
   } catch (error) {
-    if (httpStatus(error) === 404) return false;
+    // GitHub answers 410 for a deleted issue.
+    const status = httpStatus(error);
+    if (status === 404 || status === 410) return false;
     throw error;
   }
 }
