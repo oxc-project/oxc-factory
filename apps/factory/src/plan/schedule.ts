@@ -245,8 +245,8 @@ export interface BoardFacts {
    * advance reads the filing object's red-main record (`mainHeld()` in `filing/main.ts`), and a
    * red read on a gate failure starts it too. While it holds, a lost run's trigger is still sent
    * again, running runs finish and their sandbox time still counts, and a writer's `/fix` that
-   * `writerFix()` grants waits in the task's status for the release. False with
-   * `agents.self_filing` off: there is no hold then.
+   * `writerFix()` grants waits in the task's status for the release. The record is the factory's
+   * own, so it holds whatever `agents.self_filing` says: only the sweep's green reads release it.
    */
   hold: boolean;
 }

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import { shapeCompare, siblingPull } from "../build/base-diff.ts";
-import { DEFAULT_CONFIG, type RepositoryConfig } from "../environment.ts";
 import { COMPARE_FILE_CAP } from "../review/merge.ts";
 import { LIST_FILES_LIMIT } from "../review/report.ts";
 import {
@@ -689,29 +688,14 @@ describe("a gate failure's base", () => {
 });
 
 describe("holdFact", () => {
-  const FILING: RepositoryConfig = {
-    ...DEFAULT_CONFIG,
-    agents: { ...DEFAULT_CONFIG.agents, self_filing: true },
-  };
-
-  it("is the object's answer when the repository asks the factory to file", async () => {
-    expect(await holdFact(FILING, async () => true)).toBe(true);
-    expect(await holdFact(FILING, async () => false)).toBe(false);
-  });
-
-  it("is no hold with agents.self_filing off, and reads nothing", async () => {
-    let reads = 0;
-    const read = async () => {
-      reads += 1;
-      return true;
-    };
-    expect(await holdFact(DEFAULT_CONFIG, read)).toBe(false);
-    expect(reads).toBe(0);
+  it("is what the red-main record says", async () => {
+    expect(await holdFact(async () => true)).toBe(true);
+    expect(await holdFact(async () => false)).toBe(false);
   });
 
   it("throws a failed read, so the step that read it is retried, never read as no hold", async () => {
-    await expect(
-      holdFact(FILING, () => Promise.reject(new Error("the object is gone"))),
-    ).rejects.toThrow("the object is gone");
+    await expect(holdFact(() => Promise.reject(new Error("the object is gone")))).rejects.toThrow(
+      "the object is gone",
+    );
   });
 });

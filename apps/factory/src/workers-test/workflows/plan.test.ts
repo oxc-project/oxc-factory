@@ -4028,7 +4028,7 @@ describe("the plan Workflow's filing", () => {
     expect(await filing().mainHeld()).toBe(false);
   }, 120_000);
 
-  it("holds nothing for a repository with self filing off", async () => {
+  it("holds the board on a red default branch with self filing off, and builds once a sweep released it", async () => {
     // The default branch without the config file: self filing is off by default.
     const github = fakeGitHub();
     const off = await github.seedCommit({
@@ -4041,7 +4041,8 @@ describe("the plan Workflow's filing", () => {
       required_status_checks: { enforcement_level: "everyone", contexts: ["ci"] },
     });
     github.seedCheckRun({ sha: off, name: "ci", conclusion: "failure" });
-    // The object holds new builds: a repository that files nothing has no hold to read.
+    // The object holds new builds: the record is the factory's own, not a filing, so a repository
+    // that files nothing away from itself still keeps it.
     await filing().recordMain({
       head: off,
       sha: off,
@@ -4055,15 +4056,57 @@ describe("the plan Workflow's filing", () => {
     const approvedSha = await seedApprovedBoard(task);
     await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, GATE, off);
     const run = await open(advanceTrigger("hold-4"));
-    const advanced = (await run.step("advance")) as { status: { tasks: unknown[] } };
-    // The red base still spends no retry, and with no hold the task builds again at once.
-    expect(advanced.status.tasks[0]).toMatchObject({
-      id: "t01",
-      state: "building",
-      attempt: 2,
-      failures: 0,
+    const advanced = (await run.step("advance")) as {
+      actions: { kind: string }[];
+      mainRed: boolean;
+    };
+    // The red base still spends no retry, and the hold keeps the task waiting: nothing starts.
+    expect(advanced).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "waiting", failures: 0 }] },
+      mainRed: false,
+    });
+    expect(advanced.actions.map((action) => action.kind)).not.toContain("build");
+    // The advance records its own read of the head, whatever the switch says, and files no
+    // `main:red`: that filing keeps the switch.
+    expect(await filing().main()).toMatchObject({
+      sha: off,
+      state: "red",
+      reader: "advance",
+      held: true,
     });
     await run.waitForStatus("complete");
+    expect(createdIssues()).toEqual([]);
+    expect(await filing().mainHeld()).toBe(true);
+
+    // Main is green again, and a sweep's two green reads release the hold.
+    const fixed = await github.seedCommit({
+      message: "Fix the default branch",
+      parents: [off],
+      files: { "README.md": "fixed\n" },
+    });
+    github.seedBranch("main", fixed);
+    github.seedCheckRun({ sha: fixed, name: "ci", conclusion: "success" });
+    for (const now of [Date.now(), Date.now() + 60_000]) {
+      await filing().recordMain({ head: fixed, sha: fixed, state: "green", reader: "sweep", now });
+    }
+    expect(await filing().mainHeld()).toBe(false);
+
+    // The next advance builds the task again, with no writer's resume.
+    const again = await open(advanceTrigger("hold-5"));
+    const built = (await again.step("advance")) as { actions: { kind: string }[] };
+    expect(built).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "building", attempt: 2, failures: 0 }] },
+      mainRed: false,
+    });
+    expect(built.actions).toContainEqual({
+      kind: "build",
+      task: "t01",
+      attempt: 2,
+      board: approvedSha,
+    });
+    await again.waitForStatus("complete");
     expect(createdIssues()).toEqual([]);
   }, 120_000);
 });

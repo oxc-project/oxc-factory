@@ -4834,7 +4834,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * Files `reports` through the one filing helper (`fileReport()`), inside the caller's own
    * `step.do` named `stepName`, with the client that step connected: the repository's config
    * decides, read here (`readRepositoryConfig()`), so a repository with `agents.self_filing` off
-   * files nothing. Best effort (§12): each report's error is logged and the next goes on, so
+   * files only in the factory's own repository, and nothing away from it (`decide()` in
+   * `filing/decide.ts`). Best effort (§12): each report's error is logged and the next goes on, so
    * filing never fails the step that calls it. Returns the issue each report is on, in the order
    * of `reports`: null for one that filed nothing or failed.
    */
@@ -5326,13 +5327,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           if (baseRead.state === "red" && baseRead.head !== null) {
             const headRead = await readChecks(baseRead.head);
             main = { head: baseRead.head, state: headRead.state };
-            // The advance reports its own read of the head: a red one starts the hold, and only
-            // the sweep's green reads release it (`recordMainRead()` in `filing/main.ts`).
-            if (filing) {
-              await filingAgent(this.env, repo).recordMain(
-                advanceMainRead(baseRead.head, headRead.state, Date.now()),
-              );
-            }
+            // The advance always reports its own read of the head, whatever `agents.self_filing`
+            // says: a red one starts the hold, and only the sweep's green reads release it
+            // (`recordMainRead()` in `filing/main.ts`).
+            await filingAgent(this.env, repo).recordMain(
+              advanceMainRead(baseRead.head, headRead.state, Date.now()),
+            );
             if (headRead.state === "red") redHead = true;
           }
           read = { state: baseRead.state, main };
@@ -5344,8 +5344,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
       // The hold (§8): the filing object's red-main record, read here, after this advance's own
       // head read is recorded. A failed read fails the step, so it is retried, and is never read
-      // as "no hold". With `agents.self_filing` off there is no hold.
-      const hold = await holdFact(config, () => filingAgent(this.env, repo).mainHeld());
+      // as "no hold". It is read whatever `agents.self_filing` says: the hold is the factory's
+      // own record, and the sweep releases it either way.
+      const hold = await holdFact(() => filingAgent(this.env, repo).mainHeld());
 
       // A person's merged pull request that named a task (`personBuildLine()`): read live here,
       // with its merger's write access, never trusted from the trigger.
@@ -5458,7 +5459,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         closing: schedule.closing,
         closedBy,
         filings,
-        // Only with `agents.self_filing` on does the advance file anything at all.
+        // Only `main:red` keeps the switch: it opens in the repository the run worked on, while
+        // the hold itself is kept whatever the switch says.
         mainRed: filing && redHead,
       };
     });
