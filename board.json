@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 355,
+  "direction": {
+    "title": "Captain step 3: ticked actions (`plan_answer`, `close`, `reopen`, `fix`), `fix_this`, and board edits",
+    "sha256": "a710c2fd1a686e850ff0f1dd756f8bc40fa4e4daa207e1e374cd7114f31329f9",
+    "updated_at": "2026-12-22T03:38:33Z"
+  },
+  "base_sha": "694d3a3a420b622d49592184692408262bab552b",
+  "plan_run": "plan-355-actions-50964901926",
+  "planned_at": "2026-12-22T03:44:49.766Z",
+  "phase": "questions",
+  "questions_round": 1,
+  "summary": "Step 3 makes the captain's reply carry ticked boxes: every action whose parameters the model chose — plan_answer, close, reopen, fix — is shown as a box with its exact parameters, and nothing runs until a maintainer ticks it. The proposal is stored by reply and id, an edited reply refuses, and each tick applies once. fix_this and plan_edit skip the tick because their text is the maintainer's own. One board builds the tick route, the boxes and the tick run, the ticked actions with their receiving checks, and a relay draft that widens the edited clause.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "Who builds row 3a? The spec's §11 gives the tick route (captain/webhook.ts, the relay clause) and the receiving checks (fix-command.ts, review, build, plan) to a session, and the boxes and the tick run (row 3b) to the factory, gated on 3a. Steps 1 and 2 instead put both rows on one factory board, with the relay change as a person's draft. Which here?",
+      "options": {
+        "a": "One factory board builds both rows, as steps 1 and 2 did: the tick route and the receiving checks are tasks here, and the relay change is a draft task whose diff a person applies.",
+        "b": "A session builds row 3a first and a person merges it; this board then plans only row 3b, the boxes and the tick run, once it merges."
+      },
+      "recommended": "a",
+      "kind": "design"
+    },
+    {
+      "id": "q2",
+      "text": "plan_edit, the board-edit follow-up #265 left for this step: a maintainer's @oxc-captain add …, edit tNN … or drop tNN becomes a /plan command the captain posts for the record, handing the plan agent an amend trigger with the captain proof. It needs the same receiving-check pattern as plan_answer. In this step, or its own issue?",
+      "options": {
+        "a": "In this step, as the board's last task: one receiving-check seam with plan_answer, and the step ships whole.",
+        "b": "Its own issue, filed after this step; this board ends at fix_this and plan_edit is planned separately."
+      },
+      "recommended": "a",
+      "kind": "design"
+    }
+  ],
+  "outline": [
+    "Relay draft (S): widen relay.yml's edited clause so an edit of the App's comment carrying the captain box marker is forwarded, on issues and pull requests; a draft diff a person applies, per the direction's two delivery cases.",
+    "Tick route (M): captain/webhook.ts routes an edit of the App's own captain reply as a tick trigger, dropping bots; index.ts wiring; the ticker passes hasMaintainAccess() live in the queue and the run; relay.test.ts covers the widened clause.",
+    "Proposals, boxes and the tick run, with close and reopen (L): the proposal store in CaptainAgent by reply and proposal, box lines and markers, the reply hash and the edited-reply refusal, once and queue-by-proposal, re-render as done or refusal; close and reopen done by the Workflow.",
+    "fix (L): the tick run hands review's /fix; fix-command.ts takes the captain form; review, plan and build pass it through; the writer round reads the stored proposal's text; the fix action joins the schema and its box.",
+    "plan_answer (M): the tick run hands the plan agent an answer run with the stored answers; the load-answers check in plan/workflow.ts and the readers in plan/answers.ts accept the live read; plan/webhook.ts accepts the captain field on answer triggers.",
+    "fix_this (M): on a build pull request the verb gate maps fix to fix_this; the request run sends the maintainer's text, re-read and hash-checked, unchanged to that pull request's /fix; a report proposing fix_this is refused.",
+    "plan_edit (L): the verb gate takes add, edit and drop; the request run posts the /plan comment for the record and hands the plan agent an amend trigger with the captain proof; the amend run re-reads the recorded comment and applies it.",
+    "Docs (S): the AGENTS.md code map and captain rules, docs/agents/captain.md, the spec's §3, §7, §9a and §11 updates (plan_edit skips the tick; the skill index replaces captain/skills.ts), README.md and the website's agent list."
+  ],
+  "out_of_scope": [],
+  "tasks": [],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-22T03:44:49.766Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-22T03:44:49.766Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
