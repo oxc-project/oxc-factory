@@ -1,8 +1,8 @@
 /**
- * The relay's side of a GitHub delivery, for the Workers-runtime tests of `POST /webhook`
+ * GitHub's side of an App webhook delivery, for the Workers-runtime tests of `POST /webhook`
  * (`src/index.ts`): the body is the payload as JSON, the signature is HMAC-SHA-256 of that raw
  * body under the fake `FACTORY_WEBHOOK_SECRET` binding in `X-Hub-Signature-256` (`sha256=<hex>`),
- * and the request goes through the real entrypoint, as the relay's call to the Worker does.
+ * and the request goes through the real entrypoint, as GitHub's call to the Worker does.
  * `verifySignature()` (`src/webhook.ts`) is what checks it.
  */
 import { env, exports } from "cloudflare:workers";
@@ -10,7 +10,7 @@ import type { WebhookPayload } from "../../webhook.ts";
 
 const WEBHOOK_URL = "https://factory.test/webhook";
 
-/** A delivery as the relay forwards one: the event's name, its id, and the payload. */
+/** A delivery as GitHub sends one: the event's name, its id, and the payload. */
 export interface Delivery {
   /** `X-GitHub-Event`. */
   event: string;
@@ -36,7 +36,7 @@ async function sign(secret: string, body: string): Promise<string> {
   return `sha256=${hex}`;
 }
 
-/** Posts `delivery` to `POST /webhook` signed, as the relay does. */
+/** Posts `delivery` to `POST /webhook` signed, as GitHub does. */
 export async function post(delivery: Delivery): Promise<Response> {
   const body = JSON.stringify(delivery.payload);
   return await send(delivery, body, await sign(env.FACTORY_WEBHOOK_SECRET, body));

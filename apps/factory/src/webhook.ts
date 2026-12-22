@@ -11,6 +11,18 @@ export function isValidDeliveryId(id: string): boolean {
   return DELIVERY_ID.test(id);
 }
 
+/**
+ * The delivery ids the retired Actions relay sent (`actions-<run id>`). The App's own webhook
+ * delivers every event now, with GitHub's GUID, so a relay copy left anywhere (another
+ * repository, an open pull request's merge ref) must start nothing beside it.
+ */
+export function isRelayDelivery(id: string): boolean {
+  return id.startsWith("actions-");
+}
+
+/** What `POST /webhook` answers a relay delivery (`isRelayDelivery()`). */
+export const RELAY_RETIRED = "relay retired: events come from the App's webhook";
+
 function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
   const bytes = new Uint8Array(32);

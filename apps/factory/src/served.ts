@@ -92,7 +92,7 @@ export async function readServed(
  * Whether the factory serves the repository a webhook delivery names, read on a contents:read
  * token for that repository alone, made here and revoked after the read. A repository the App is
  * not installed on is not served; any other failed read throws, so the delivery fails where a
- * person sees it (nothing retries it on its own: a person re-runs the relay job or redelivers it),
+ * person sees it (nothing retries it on its own: a person redelivers it from the App's settings),
  * and it never reads as served or as not served.
  */
 export async function readDeliveryServed(

@@ -34,8 +34,9 @@ function prPayload(
       draft: false,
       user: { login: "alice", type: "User" },
       labels: [],
-      head: { ref: "alice/fix" },
       ...pr,
+      // A head in the repository unless the test names another, or none (a deleted fork).
+      head: { ref: "alice/fix", repo: { full_name: REPO }, ...pr.head },
     },
   };
 }
@@ -86,6 +87,29 @@ describe("route", () => {
     expect(
       route("pull_request", { ...prPayload(), repository: { full_name: "a/b" } }, REPO, DELIVERY),
     ).toHaveProperty("ignore");
+  });
+
+  it("starts no review on its own for a fork's pull request, which a writer's /review still reviews", () => {
+    const FORK =
+      "head is not in the repository: a fork's pull request is reviewed on a writer's /review";
+    for (const action of ["opened", "reopened", "synchronize", "ready_for_review"]) {
+      for (const repo of [{ full_name: "eve/oxc-factory" }, null]) {
+        const fork = prPayload(action, { head: { ref: "main", repo } });
+        for (const event of ["pull_request", "pull_request_target"]) {
+          expect(route(event, fork, REPO, DELIVERY)).toEqual({ ignore: FORK });
+        }
+      }
+    }
+    // The head's repository is matched without case, as the payload's own repository is.
+    const sameRepo = prPayload("opened", {
+      head: { ref: "alice/fix", repo: { full_name: "OXC-Project/OXC-Factory" } },
+    });
+    expect(route("pull_request", sameRepo, REPO, DELIVERY)).toHaveProperty("trigger");
+    // A comment's payload names no head: a writer's /review reviews a fork's pull request, and
+    // the queue checks the writer live.
+    expect(route("issue_comment", commentPayload("/review"), REPO, DELIVERY)).toEqual({
+      trigger: { pr: 15, kind: "command", deliveryId: DELIVERY, commenter: "bob" },
+    });
   });
 
   it("respects review: skip", () => {

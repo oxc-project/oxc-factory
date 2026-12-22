@@ -11,8 +11,8 @@ import { hasLabel, isBot, labelNames, type WebhookPayload } from "../webhook.ts"
 
 /**
  * The `/fix` command, re-exported here because a `/fix` comment on a pull request is this
- * route's. `src/relay.test.ts` reads every route module's `*_COMMAND` exports, so the relay must
- * forward the bodies this route acts on.
+ * route's. `src/commands-drift.test.ts` reads every route module's `*_COMMAND` exports, so the
+ * command reference names it.
  */
 export { FIX_COMMAND };
 
@@ -97,6 +97,10 @@ export interface ScopeRules {
   head?: string | null;
 }
 
+/** Why a fork's pull request event starts no review on its own. */
+const FORK =
+  "head is not in the repository: a fork's pull request is reviewed on a writer's /review";
+
 /** Why a scope of `factory` leaves a pull request alone. */
 const NOT_FACTORY = "the repository reviews only the factory's own pull requests";
 
@@ -144,8 +148,8 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
 /**
  * Decides whether a webhook delivery starts a review run:
  *
- * - a pull request opened, reopened, pushed to, or marked ready for review does (the relay
- *   forwards `pull_request`; `pull_request_target`, which carries the same payload, counts too);
+ * - a pull request opened, reopened, pushed to, or marked ready for review does, when its head is
+ *   in the repository (`pull_request_target`, which carries the same payload, counts too);
  * - a pull request comment that is exactly `/review` does (the workflow checks the commenter
  *   can push);
  * - a pull request comment that is a `/fix` request (`fixRequestText()`) does, as a
@@ -153,7 +157,8 @@ export function isPullRequestEvent(event: string, payload: WebhookPayload): bool
  *   request to the issue's plan agent, whose scheduler decides whether a fix round starts.
  *
  * Bots (the factory included: build, bump-deps and the rebase queue hand their pull requests over
- * directly), drafts, closed pull requests, `review: skip` and other repositories never do. A
+ * directly), drafts, closed pull requests, `review: skip` and other repositories never do, nor do
+ * a fork's pull request events: a writer's `/review` comment reviews a fork's pull request. A
  * repository whose config asks for `review.scope: "factory"` reviews only the factory's own pull
  * requests (`isFactoryBranch()`), and leaves a person's alone; a comment's payload names no head
  * branch, so `src/index.ts` reads it live and passes it in `ScopeRules.head`.
@@ -180,6 +185,11 @@ export function route(
     if (!kind) return { ignore: `${event}.${payload.action}` };
     if (pr.state !== "open") return { ignore: "pull request is closed" };
     if (pr.draft) return { ignore: "pull request is a draft" };
+    // A fork's pull request (its head in another repository, or in one since deleted) gets no
+    // automatic review: anyone can push to it. A writer's `/review` still reviews it.
+    if (pr.head?.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) {
+      return { ignore: FORK };
+    }
     if (hasLabel(labelNames(pr.labels ?? []), SKIP_LABEL))
       return { ignore: `labeled ${SKIP_LABEL}` };
     // A repository that reviews only the factory's own pull requests leaves a person's alone.

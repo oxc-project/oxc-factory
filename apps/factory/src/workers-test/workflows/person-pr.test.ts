@@ -6,7 +6,7 @@
  *
  * Everything is seeded here, as in the closing test: the board branch's commits are the App's own
  * (`writeRevision()`, `writeStatus()` on `factory/plan-7`), and the pull requests, the issue and
- * who can push are the fake GitHub's. The advance is the `person-pr` trigger the relay routes a
+ * who can push are the fake GitHub's. The advance is the `person-pr` trigger the webhook routes a
  * merged pull request to, which the plan agent's queue starts as production starts it.
  */
 import { env } from "cloudflare:workers";
@@ -216,7 +216,7 @@ function seedPersonPull(options: { body: string; mergedBy?: string; base?: strin
 /** The line a person's pull request body names its task in. */
 const LINE = `Builds #${ISSUE} t01`;
 
-/** A `person-pr` advance trigger, as the relay routes a merged pull request. */
+/** A `person-pr` advance trigger, as the webhook routes a merged pull request. */
 function personTrigger(deliveryId: string): PlanTrigger {
   return {
     issue: ISSUE,

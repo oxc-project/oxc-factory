@@ -4,8 +4,9 @@
  * whose queue is idle starts an `advance` run, so a task planned before the merge reads the board
  * again instead of redoing work that already landed in the default branch.
  *
- * Most merges reach no delivery the relay forwards: a merge by the App (`review/workflow.ts` runs
- * this fan-out after `hand-back-merge`) and a merge queue's send none. So `src/index.ts` runs it
+ * Some merges wake nothing through the webhook: a merge by the App (`review/workflow.ts` runs
+ * this fan-out after `hand-back-merge`) and a merge queue's are a bot's, which every route drops.
+ * So `src/index.ts` runs it
  * after the webhook's primary route, on both of that route's paths, and the review workflow runs
  * it after its merge; both are best effort, since a board this fan-out misses loses nothing: its
  * own next advance reads the board and the default branch again.

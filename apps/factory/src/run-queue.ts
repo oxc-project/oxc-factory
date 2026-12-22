@@ -479,7 +479,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * for something else, as the captain does with `mayAskCaptain()` (`maintain`, `admin` or an
    * organization member); an
    * override creates and revokes its own token, as this one does. Throws when the check fails,
-   * so a GitHub outage fails the delivery (which the relay shows) instead of silently dropping
+   * so a GitHub outage fails the delivery (which the App's deliveries show) instead of dropping
    * a maintainer's command.
    */
   protected async canPush(login: string, id: string): Promise<boolean> {

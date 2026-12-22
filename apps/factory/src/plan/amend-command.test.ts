@@ -38,7 +38,7 @@ describe("parsePlanCommand", () => {
     expect(parsePlanCommand("/plan confirm t05")).toEqual({ command: "confirm", task: "t05" });
   });
 
-  it("trims leading whitespace, blank lines included, as the relay's match allows", () => {
+  it("trims leading whitespace, blank lines included", () => {
     expect(parsePlanCommand("   /plan drop t04")).toEqual({ command: "drop", task: "t04" });
     expect(parsePlanCommand("\t/plan confirm t05")).toEqual({ command: "confirm", task: "t05" });
     expect(parsePlanCommand("\n\n  /plan add Split it")).toEqual({

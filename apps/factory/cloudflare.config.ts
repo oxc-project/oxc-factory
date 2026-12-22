@@ -299,7 +299,10 @@ export default defineConfig({
       FACTORY_APP_ID: bindings.secret(),
       /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
-      /** Verifies every delivery to `POST /webhook`, which the Factory relay workflow signs with it. */
+      /**
+       * Verifies every delivery to `POST /webhook`: the GitHub App's webhook secret, the same
+       * value, which GitHub signs each delivery with (`X-Hub-Signature-256`).
+       */
       FACTORY_WEBHOOK_SECRET: bindings.secret(),
       /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
       FACTORY_RUN_TOKEN: bindings.secret(),
