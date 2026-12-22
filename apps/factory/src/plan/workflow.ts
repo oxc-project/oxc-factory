@@ -105,7 +105,9 @@ import {
   type BoardQuestion,
   type BoardTask,
   type CommentOutcomeOutput,
+  type PickAnswer,
   type PlanOutput,
+  type PlanPick,
   type QuestionsOutput,
   type QuestionsRevision,
   type ReadComment,
@@ -864,12 +866,14 @@ function timedOut(error: unknown, step: string | null): boolean {
 }
 
 /**
- * The previous board as the plan's checks read it (`PreviousQuestions`): its questions, answers
- * and settled list, the writers' comments that may reopen a settled question, and the approval
- * `approval.json` records when the board was approved, which settles its recommendations as the
- * approver's `accepted` answers (`carrySettled()`). Null when the run read no board. The checks
- * read it whether or not the issue's title and body changed, so a dropped answer and a settled
- * list past the cap are refused where the fix round can correct the output.
+ * The previous board as the plan's checks read it (`PreviousQuestions`): its questions, answers,
+ * settled list and picks, the writers' comments that may reopen a settled question, and the
+ * approval `approval.json` records when the board was approved, which settles its recommendations
+ * as the approver's `accepted` answers (`carrySettled()`). The picks go whole, answered or not, so
+ * the checks see every id the board used and count the answered ones the revision carries on. Null
+ * when the run read no board. The checks read it whether or not the issue's title and body changed,
+ * so a dropped answer and a settled list past the cap are refused where the fix round can correct
+ * the output.
  */
 function previousQuestions(
   previousBoard: string | null,
@@ -878,6 +882,28 @@ function previousQuestions(
 ): PreviousQuestions | null {
   const previous = previousAnswers(previousBoard);
   return previous === null ? null : { previous, comments: direction.comments, approval };
+}
+
+/**
+ * The picks a published revision carries: the plan's own, each stamped with the run's `planned_at`
+ * as its `asked_at`, as `carryAnswers()` stamps a question's, and the previous board's answered
+ * picks, whole with their `asked_at` and the answer a writer gave them. A pick nobody answered is
+ * not carried: it was the previous board's own, and the re-plan records it again or not. A
+ * revision that carries none writes no list, as every board before picks did. A questions
+ * revision carries the answered ones too, so a value a writer gave never lives only in a brief
+ * (`fit.ts` counts the same list against the status comment's budget).
+ */
+function carriedPicks(
+  plan: readonly PlanPick[] | undefined,
+  previous: readonly PlanPick[] | undefined,
+  at: string,
+): PlanPick[] | undefined {
+  const stamped = (plan ?? []).map((pick) => ({ ...pick, asked_at: at }));
+  const answered = (previous ?? []).filter(
+    (pick): pick is PlanPick & { answer: PickAnswer } => pick.answer !== undefined,
+  );
+  const picks = [...stamped, ...answered];
+  return picks.length === 0 ? undefined : picks;
 }
 
 /**
@@ -965,8 +991,9 @@ function publishedComments(
 
 /**
  * The outcomes an answer run records, one per quote-reply it read: `applied` for each comment it
- * resolved into task feedback (with the tasks that feedback names) or into an answer to a
- * question (`direction` for a design question, the question's tasks for a detail one), and
+ * resolved into task feedback (with the tasks that feedback names), into an answer to a question
+ * (`direction` for a design question, the question's tasks for a detail one) or into an answer to
+ * a pick (`direction`, as an Other answer is: the re-plan plans by the value the writer gave), and
  * `not read` for each one it skipped, with the factory's reason from `resolveAnswers()`'s notes.
  * A comment that is no quote-reply records nothing here: the run gave it no outcome, so the next
  * full re-plan gives it one.
@@ -992,6 +1019,8 @@ function answerCommentOutcomes(
     apply(answer.comment, question?.tasks ?? [], question?.kind === "design");
   }
   for (const entry of resolved.settled ?? []) apply(entry.answer.comment, [], true);
+  // A pick's answer is the writer's value, which the re-plan plans by, never a named task's patch.
+  for (const pick of resolved.picks ?? []) apply(pick.answer?.comment ?? null, [], true);
   const outcomes: CommentOutcomeOutput[] = [];
   for (const quote of quotes) {
     const record = applied.get(quote.id);
@@ -2124,6 +2153,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const branch = planBranch(input.issue);
     const { direction, headSha } = input;
     const previous = previousAnswers(input.previousBoard);
+    // The plan's own picks, which the publish stamps with this run's `planned_at` as their
+    // `asked_at` (`carriedPicks()`): they never reach the board as the planner wrote them.
+    const planPicks = "plan" in input.content ? input.content.plan.picks : undefined;
     const content: PublishContent =
       "phase" in input.content
         ? {
@@ -2138,21 +2170,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         : "merged" in input.content
           ? { merged: input.content.merged }
           : {
-              ...input.content.plan,
+              summary: input.content.plan.summary,
               // A tasks revision carries a design question's kind, and the direction's questions
               // rounds, so a re-plan counts them; the carry below moves the answered ones onto
               // the settled list.
               questions: carryQuestionKinds(previous, input.content.plan.questions),
+              out_of_scope: input.content.plan.out_of_scope,
+              tasks: input.content.plan.tasks,
               ...carriedQuestionsRound(input.previousBoard, direction.pin.sha256),
             };
     // Its own step, so a retried publish-board writes the very board it wrote before.
     const plannedAt = await step.do("planned-at", async () => new Date().toISOString());
-    // The revision's open questions and its settled list, composed from the previous board
-    // (`carrySettled()`): every answered question rides the settled list, whole with its answer,
-    // and `questions` holds only what is still open. Its own step, so a retried publish-board
-    // writes the same list.
+    // The revision's open questions, its settled list and its picks, composed from the previous
+    // board (`carrySettled()`, `carriedPicks()`): every answered question rides the settled list,
+    // whole with its answer, `questions` holds only what is still open, and the previous board's
+    // answered picks ride whole, so a value a writer gave never lives only in a brief. Its own
+    // step, so a retried publish-board writes the same lists.
     const carried = await step.do("carry-settled", async () => {
-      // A carry re-plan's board is the merge itself: its settled list is the merge's.
+      // A carry re-plan's board is the merge itself: its settled list and picks are the merge's.
       if ("merged" in content) return null;
       const settled = carrySettled({
         previous: previous ?? { questions: [], answers: [] },
@@ -2160,12 +2195,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         comments: direction.comments,
         approval: input.approval ?? null,
       });
+      // The plan's own picks, stamped with this run's `planned_at`, beside the answered ones a
+      // questions revision carries too.
+      const picks = carriedPicks(planPicks, previous?.picks, plannedAt);
       log("settled", {
         runId,
         questions: settled.questions.length,
         settled: settled.settled.length,
+        picks: picks?.length ?? 0,
       });
-      return settled;
+      const pickField: { picks?: PlanPick[] } = picks === undefined ? {} : { picks };
+      return { ...settled, ...pickField };
     });
     const published = await step.do("publish-board", GITHUB_RETRY, async () => {
       const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
@@ -2204,6 +2244,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const questions = carried?.questions ?? content.questions;
         const answers = carryAnswers(previous, questions, plannedAt);
         const settled = carried?.settled ?? [];
+        // The plan's own picks, stamped, and the previous board's answered ones (`carriedPicks()`);
+        // the plan's unstamped list never reaches the board.
+        const picks = carried?.picks;
+        const pickField = picks === undefined ? {} : { picks };
         board =
           "phase" in content
             ? {
@@ -2221,6 +2265,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 outline: content.outline,
                 out_of_scope: [],
                 tasks: [],
+                ...pickField,
                 answers,
                 settled,
                 replan: false,
@@ -2237,6 +2282,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                 planned_at: plannedAt,
                 ...content,
                 questions,
+                ...pickField,
                 answers,
                 settled,
                 replan: false,
@@ -2569,6 +2615,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         feedback: board.board.feedback ?? [],
         // An unrecorded reopen of a settled question is an answer given before the label.
         ...(board.board.settled === undefined ? {} : { settled: board.board.settled }),
+        // An unrecorded answer to a pick is one too.
+        ...(board.board.picks === undefined ? {} : { picks: board.board.picks }),
         expected: renderStatus({ repo, board: board.board, sha, branch, approval: null }),
         live: live?.body ?? null,
         quotes: replies.quotes,
@@ -3518,6 +3566,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         phase: board.phase,
         // A quote-reply of a settled question's line reopens it in place (`resolved.settled`).
         ...(board.settled === undefined ? {} : { settled: board.settled }),
+        // A quote-reply of a pick's line records the writer's value (`resolved.picks`), and the
+        // run plans again (`answerEffect()`).
+        ...(board.picks === undefined ? {} : { picks: board.picks }),
         edit: edit && writer ? { ...edit, sender } : null,
         comments: quotes,
       });
@@ -3585,6 +3636,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           // A reopen replaces a settled entry's answer in place: the spread of the old board
           // would keep the answer it had.
           settled: resolved.settled,
+          // A pick keeps its `asked_at` and takes the answer a quote-reply gave it.
+          picks: resolved.picks,
           ...(resolved.feedback.length > 0 ? { feedback: resolved.feedback } : {}),
           // A questions revision waits for its answers, not for a re-plan: it keeps its phase,
           // and the tasks run plans them once every design question has a writer's answer. A
