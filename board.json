@@ -131,7 +131,50 @@
     }
   ],
   "answers": [],
+  "replan": true,
+  "answers_read_through": 7947586614,
   "settled": [],
-  "replan": false,
-  "answers_read_through": 0
+  "feedback": [
+    {
+      "task": "t01",
+      "text": "Record the start durably, not with a plain Date.now() before the call. A wait over 5 minutes restarts the engine and replays the code, so a plain variable would hold the restart time and a real timeout would never be recognised.\n\n- First: `const startedAt = await step.do(name + \"-turn-start\", async () => Date.now())`. Use that suffix: `plan-started` already exists in plan/workflow.ts.\n- Then `step.prompt(name, { ...options, cancelOnTimeout: false })`.\n- On an error named `ThinkPromptTimeoutError`, compare outside any step: `Date.now() - startedAt >= timeoutMs`. Under the limit, run no step at all and rethrow. A step that recorded \"not cancelled\" after a broken wait would be replayed from its cache at the real timeout, and the turn would then never be cancelled.\n- At or past the limit, run `step.do(name + \"-turn-cancel\", { retries: { limit: 2, delay: \"5 seconds\", backoff: \"constant\" }, timeout: \"2 minutes\" }, ...)`. It awaits `agent.cancelSubmission(error.submissionId, \"Workflow prompt wait timed out\")` and returns nothing. If it fails, swallow that error.\n- Always rethrow the same error object, never a copy: `rejectedStep()` finds the failed step by identity.\n- `timeout` is a number of ms or a string `<n> second(s)|minute(s)|hour(s)|day(s)`. Throw before the prompt on any other form.\n\nTests, with a mocked clock and a fake `step.do` that caches results by name:\n1. The wait fails early and every later `do` throws: no cancel, same error object.\n2. The wait fails early and `do` works: no cancel, no `-turn-cancel` step.\n3. Real timeout: one cancel, inside `-turn-cancel`, same error object.\n4. Restart: run the helper once with an early failure, move the clock past the limit, run it again on the same cache with a timeout. It cancels once. This fails with a plain Date.now().\n5. The cancel step fails at a real timeout: the original error is thrown.\n6. Both timeout forms, `\"60 minutes\"` and `3600000`.\nAdd tests 4 to 6 to the done items.",
+      "by": "Dunqing",
+      "at": "2026-12-22T10:41:24Z",
+      "comment": 7947586614,
+      "revision": "f4f0d174dbf2350d6b33461463344a023cc8c69c"
+    },
+    {
+      "task": "t03",
+      "text": "Replace the brief's \"Change\" part with these exact rules:\n\n1. New key `ERRORED_KEY`, value `{ id, tries }`. In `onWorkflowError`, store `{ id: workflowId, tries: 0 }` first, before `#clearCommand()`: that is a remote call, and a trigger arriving during it would see an idle queue. Then call `#startPending()` with no argument, so the run isn't excluded.\n2. `#activeRun()` checks that id too, wherever it came from (the SDK's rows or the key). Delete the key when its state is `finished`, or when it is `except`. Return `errored: true` when the run it returns is that id.\n3. A run that failed reports only once, so a queue waiting on it needs a timer. Schedule one wherever a trigger waits on a run with `errored: true`: in `#startPending()`, and in the `queue` case of `#enqueue()`. The second matters when the error came while nothing was pending and a trigger arrives before the run has ended. Without it that trigger waits for good.\n4. The timer: add 1 to `tries`, delay `retryDelay(tries) ?? 3600` seconds, so it never gives up while the run is active. Payload `{ errored: id, at: Date.now() }`, so `idempotent` never merges it with the job that is running. Don't use STATUS_RETRIES_KEY.\n\nTests: report the error with `stub._workflow_handleCallback({ workflowName, workflowId, type: \"error\", error, timestamp })`, as a real run does. Calling `onWorkflowError` directly leaves the SDK's row active and hides the bug.\n1. As planned. Also call `retryPendingStart()` while the first run is held: still nothing starts. Then release it and the queued run starts.\n2. As planned: terminate the first run, then call `retryPendingStart()`.\n3. New, also as a done item: report the error with nothing pending, then enqueue a trigger while the run is still active. It is queued and a `retryPendingStart` job is scheduled. Terminate the run, call `retryPendingStart()`, and it starts.",
+      "by": "Dunqing",
+      "at": "2026-12-22T10:41:24Z",
+      "comment": 7947586614,
+      "revision": "f4f0d174dbf2350d6b33461463344a023cc8c69c"
+    },
+    {
+      "task": "t02",
+      "text": "1. Make this task depend on t03 as well as t01 (`depends_on`: t01, t03). Each merge deploys. Once a turn survives a broken wait, today's queue would start the next run beside it and clear its conversation, so t03 must be deployed first.\n2. Add `apps/factory/src/plan/count.test.ts` to `files` and `changes`. Its lines 155 and 167 look for the texts `step.prompt(\"plan\"` and `step.prompt(\"fix-plan\"` in plan/workflow.ts, so they fail once those calls go through the helper. Point them at the helper's calls for `\"plan\"` and `\"fix-plan\"`, with a regular expression that allows line breaks between the arguments. Keep the order checks.\n3. The drift test covers every workflow, new ones too: load the sources with `import.meta.glob(\"./**/*.ts\", { query: \"?raw\", import: \"default\", eager: true })`, as factory-skills.ts does. Leave out `*.test.ts`, `workers-test/`, `eval/` and `turn-prompt.ts`. Fail on any `.prompt(` call on a step, and ignore comments: several name `step.prompt` in prose. Also check that the glob found the six workflows, so an empty match can't pass, and that the check catches a sample direct call.\n4. The helper adds a `<name>-turn-start` step before each prompt, and a `<name>-turn-cancel` step at a real timeout. The names of the prompt steps themselves don't change. A run in progress during the deploy records its start late, so at worst its current turn isn't cancelled at a real timeout. That is accepted: add no code for it.\n5. Change only the call sites in plan/workflow.ts and triage/workflow.ts. Other open boards edit those files.\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_",
+      "by": "Dunqing",
+      "at": "2026-12-22T10:41:24Z",
+      "comment": 7947586614,
+      "revision": "f4f0d174dbf2350d6b33461463344a023cc8c69c"
+    }
+  ],
+  "comments": [
+    {
+      "id": 7947586614,
+      "by": "Dunqing",
+      "sha256": "fead7c333d462f9a7255af559dacf29ce33522a5ad8df137a86347eaf76a2bb3",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t01",
+          "t03",
+          "t02"
+        ],
+        "direction": false
+      }
+    }
+  ],
+  "comments_read_through": 7947586614
 }
