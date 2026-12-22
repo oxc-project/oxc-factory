@@ -8,7 +8,14 @@ import {
   shownRevision,
   tickChanges,
 } from "./answers.ts";
-import { planOutputSchema, type Board, type BoardChanges, type SettledEntry } from "./board.ts";
+import {
+  planOutputSchema,
+  type Board,
+  type BoardChanges,
+  type PickAnswer,
+  type PlanPick,
+  type SettledEntry,
+} from "./board.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { STATUS_BUDGET } from "./fit.ts";
@@ -127,6 +134,23 @@ function settledEntry(id: string, fields: Partial<SettledEntry> = {}): SettledEn
     },
     ...fields,
   };
+}
+
+/** A pick as `board.json` keeps one: the planner's fields, and the answer a writer gave it. */
+function pick(id: string, fields: Partial<PlanPick> = {}): PlanPick {
+  return {
+    id,
+    task: "t01",
+    value: "keep /contact",
+    follows: "the direction's route section",
+    reason: "the direction does not give it",
+    ...fields,
+  };
+}
+
+/** The answer a writer gave a pick, at `at`, on comment `comment`. */
+function pickAnswer(text: string, at: string, comment = 1234): PickAnswer {
+  return { text, by: "bob", at, comment };
 }
 
 /** The line a status comment shows a settled question on, which a quote-reply quotes. */
@@ -684,12 +708,12 @@ describe("the questions", () => {
   it("says a detail question's tick is recorded without a re-plan", () => {
     const body = render();
     expect(body).toContain(
-      "A tick on a detail question's option is recorded without planning again; the factory plans again for an Other answer or task feedback",
+      "A tick on a detail question's option is recorded without planning again; the factory plans again for an Other answer, a pick's answer or task feedback",
     );
     // A carried design question's answer still plans again.
     const design = render({ questions: [{ ...board().questions[0]!, kind: "design" }] });
     expect(design).toContain(
-      "plans again for an Other answer, a design question's answer or task feedback",
+      "plans again for an Other answer, a design question's answer, a pick's answer or task feedback",
     );
   });
 
@@ -749,6 +773,15 @@ describe("a refused re-plan", () => {
     expect(body).toContain("The re-plan was refused");
     expect(body).toContain("```\nBroader.\n```");
     expect(body).not.toContain("See [the refusal comment]");
+  });
+
+  it("replaces the picks' planning-again line too", () => {
+    const answered = pick("p1", { answer: pickAnswer("Use it", "2026-12-05T00:00:00Z") });
+    const body = render({ picks: [answered] }, { reason: "Broader." });
+    expect(body).toContain("#### Picks");
+    expect(body).toContain("answered by `bob` at 2026-12-05T00:00:00Z");
+    expect(body).not.toContain("the factory is planning again");
+    expect(body).not.toContain("A pick's answer was recorded after these tasks were planned");
   });
 });
 
@@ -1886,6 +1919,206 @@ describe("renderStatus with settled answers", () => {
       approval: null,
     });
     expect(settledLine(body, "q5")).toContain(`a ${"b".repeat(SHOWN_SETTLED_BYTES - 5)}…`);
+  });
+});
+
+describe("renderStatus with picks", () => {
+  const branch = "factory/plan-42";
+  const links = { website: "https://factory.test", progress: new Map<string, number>() };
+  const open = pick("p1");
+  // A pick a writer answered: it leaves the open list and shows its answer.
+  const answered = pick("p2", {
+    task: "t02",
+    value: "call it three",
+    answer: pickAnswer("Neither: call it three", "2026-12-05T00:00:00Z"),
+  });
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+
+  /** The line an open pick shows, which a writer quote-replies to answer it. */
+  function pickLineOf(body: string, id: string): string {
+    const line = body.split("\n").find((item) => item.startsWith(`Pick ${id}:`));
+    if (line === undefined) throw new Error(`no pick line for ${id} in: ${body}`);
+    return line;
+  }
+
+  it("shows one quotable line per open pick, after the settled answers and before out of scope", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ settled: [settledEntry("q2")], picks: [open] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    // The line starts `Pick pN:`, so a quote-reply of it answers the pick.
+    expect(pickLineOf(body, "p1")).toBe(
+      "Pick p1: t01 — keep /contact (from the direction's route section): the direction does not give it",
+    );
+    const at = (heading: string) => body.indexOf(heading);
+    expect(at("#### Settled")).toBeGreaterThan(-1);
+    expect(at("#### Picks")).toBeGreaterThan(at("#### Settled"));
+    expect(at("#### Out of scope")).toBeGreaterThan(at("#### Picks"));
+    // How to answer one: quote-reply its line, and the factory plans again, never a patch.
+    expect(body).toContain(
+      "someone who can push quote-replies its line `Pick pN:` and writes the value below the quote",
+    );
+    expect(body).toContain("the factory records it and plans again, never a patch");
+  });
+
+  it("escapes every part of an open pick's line, which stays data", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({
+        picks: [
+          pick("p1", {
+            value: "a <b> | c",
+            follows: "the ask @alice gave",
+            reason: "it </details> fits",
+          }),
+        ],
+      }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    const line = pickLineOf(body, "p1");
+    expect(line).toContain("a &lt;b> | c");
+    expect(line).not.toContain("<b>");
+    expect(line).toContain("&lt;/details>");
+    // A mention is neutralized, as everywhere the planner's text shows.
+    expect(line).toContain(`@${ZWSP}alice`);
+  });
+
+  it("shows an answered pick's answer outside the open lines, and says a re-plan is coming", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ picks: [open, answered] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    // The pick a writer answered leaves the open list, so no line starts with its `Pick pN:`.
+    expect(body).not.toMatch(/^Pick p2:/mu);
+    expect(pickLineOf(body, "p1")).toContain("keep /contact");
+    expect(body).toContain("##### Answered picks");
+    const line = body.split("\n").find((item) => item.startsWith("- Pick p2:"));
+    expect(line).toContain("t02 — call it three");
+    expect(line).toContain("answered by `bob` at 2026-12-05T00:00:00Z");
+    expect(line).toContain("Neither: call it three");
+    expect(line).toContain(`([comment](https://github.com/${REPO}/issues/42#issuecomment-1234))`);
+    // The answer was written after the board was planned, so the re-plan is coming.
+    expect(body).toContain(
+      "A pick's answer was recorded after these tasks were planned; the factory is planning again.",
+    );
+  });
+
+  it("shows an older answer as answered, with no planning-again line", () => {
+    const older = pick("p3", {
+      answer: pickAnswer("Use it", "2026-12-03T00:00:00Z", 99),
+    });
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ picks: [older] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(body).toContain("##### Answered picks");
+    expect(body).toContain("answered by `bob` at 2026-12-03T00:00:00Z");
+    expect(body).not.toMatch(/^Pick p3:/mu);
+    expect(body).not.toContain("the factory is planning again");
+    expect(body).not.toContain("#### Picks\n\nValues the planner picked");
+  });
+
+  it("cuts an answered pick's text as a writer's, keeping the whole answer in board.json", () => {
+    const long = pick("p4", {
+      answer: pickAnswer("x".repeat(2_000), "2026-12-05T00:00:00Z"),
+    });
+    const body = renderStatus({
+      repo: REPO,
+      board: board({ picks: [long] }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    expect(body).toContain(`${"x".repeat(SHOWN_TEXT_CHARS - 1)}…`);
+    expect(body).not.toContain("x".repeat(SHOWN_TEXT_CHARS));
+    expect(body).toContain(`([comment](https://github.com/${REPO}/issues/42#issuecomment-1234))`);
+  });
+
+  it("shows only the answered picks on a questions revision, never an open one", () => {
+    const body = renderStatus({
+      repo: REPO,
+      board: board({
+        phase: "questions",
+        outline: ["Add the agent"],
+        tasks: [],
+        questions: [],
+        answers: [],
+        picks: [open, answered],
+      }),
+      sha: SHA,
+      branch,
+      approval: null,
+    });
+    // A questions revision holds only the answered picks the carry-settled step copied onto it.
+    expect(body).toContain("#### Picks");
+    expect(body).toContain("##### Answered picks");
+    expect(body).not.toMatch(/^Pick p\d+:/mu);
+    expect(body).not.toContain("Values the planner picked");
+    expect(body).toContain("Neither: call it three");
+  });
+
+  it("shows the newest answered picks the room holds, then counts the rest on the board page", () => {
+    const many = Array.from({ length: 16 }, (_, index) =>
+      pick(`p${index + 1}`, {
+        answer: pickAnswer(
+          `Answer ${index + 1}`,
+          `2026-12-05T00:${String(index).padStart(2, "0")}:00Z`,
+          1000 + index,
+        ),
+      }),
+    );
+    const newest = many.map((item) => item.id).reverse();
+    const render = (summary: string) =>
+      renderStatus({
+        repo: REPO,
+        board: board({ questions: [], answers: [], summary, picks: many }),
+        sha: SHA,
+        branch,
+        approval: null,
+        links,
+      });
+    const ids = (text: string) =>
+      [...text.matchAll(/^- Pick (p\d+): /gmu)].map((match) => match[1]);
+    // A summary 800 bytes longer than the room every line would need, so some lines are cut.
+    const whole = bytes(render("s"));
+    const body = render("s".repeat(STATUS_BUDGET - whole + 1 + 800));
+    expect(bytes(body)).toBeLessThanOrEqual(STATUS_BUDGET);
+    const shown = ids(body);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThan(many.length);
+    // Newest first: the answer a writer gave last shows first, and none older is shown before it.
+    expect(shown).toEqual(newest.slice(0, shown.length));
+    // One line counts the rest, and links where every answered pick is.
+    expect(body).toContain(
+      `${many.length - shown.length} more answered picks, with their answers, are on the [board page](https://factory.test/plans/42).`,
+    );
+    // With no room at all, the section keeps its heading and that one line.
+    const full = render("s".repeat(STATUS_BUDGET));
+    expect(ids(full)).toHaveLength(0);
+    expect(full).toContain("#### Picks");
+    expect(full).toContain(
+      `The ${many.length} answered picks, with their answers, are on the [board page](https://factory.test/plans/42).`,
+    );
+    // A board with room shows every answered pick, and no such line.
+    const roomy = render("Short.");
+    expect(ids(roomy)).toEqual(newest);
+    expect(roomy).not.toContain("with their answers, are on");
+  });
+
+  it("shows no picks section on a board that picked none", () => {
+    const body = renderStatus({ repo: REPO, board: board(), sha: SHA, branch, approval: null });
+    expect(body).not.toContain("#### Picks");
   });
 });
 

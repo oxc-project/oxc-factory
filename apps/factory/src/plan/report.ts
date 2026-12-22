@@ -6,7 +6,7 @@ import { z } from "zod";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
-import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
+import { pickLine, planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
   BOARD_FILE,
   TASK_CHANGE_FIELDS,
@@ -17,6 +17,8 @@ import {
   type Board,
   type BoardAnswer,
   type BoardChanges,
+  type PickAnswer,
+  type PlanPick,
   type SettledEntry,
   type TaskChangeField,
 } from "./board.ts";
@@ -51,9 +53,9 @@ export const COMMENT_MARGIN = 4_096;
 
 /**
  * The status comment's budget, in UTF-8 bytes. The renderer cuts the done item lines to the room
- * it leaves (`doneItemLines()`), then shows as many settled questions as fit in what is left
- * (`settledLines()`), and `fit.ts` checks the longest render against the same number
- * (`worstStatusBytes()`).
+ * it leaves (`doneItemLines()`), then shows as many settled questions and answered picks as fit
+ * in what is left (`settledLines()`, `pickLines()`), and `fit.ts` checks the longest render
+ * against the same number (`worstStatusBytes()`).
  */
 export const STATUS_BUDGET = MAX_STATUS_BYTES - COMMENT_MARGIN;
 
@@ -465,6 +467,166 @@ function settledLines(
 }
 
 /**
+ * The picks section's note: what a pick is, and how a writer answers one (`pickLine()`). The
+ * factory records the answer and plans again, never patches the tasks: a pick's answer is a value
+ * the plan's tasks are planned from (`answerEffect()` in `answers.ts`).
+ */
+const PICK_NOTE =
+  "Values the planner picked for an open ask it could not ask about. To answer one, someone who can push quote-replies its line `Pick pN:` and writes the value below the quote; the factory records it and plans again, never a patch.";
+
+/**
+ * A pick's field `text` at its worst, as `fit.ts`'s bound counts it (`worstPick()`): the text
+ * itself, then `<` repeated to `cap` characters. A `<` takes the most bytes a character can take
+ * once the comment escapes it (`&lt;`, four), and escaping the text then padding it never renders
+ * shorter than escaping the text alone, so a field that escapes (`<`) or takes several bytes a
+ * character (a CJK character, an emoji) renders no larger than this, and neither does one at its
+ * cap. `fit.ts` fills a pick's fields with it, so the bound covers the text the plan actually
+ * holds, never ASCII filler alone.
+ */
+export function worstPickField(text: string, cap: number): string {
+  return `${text}${"<".repeat(Math.max(0, cap - text.length))}`;
+}
+
+/**
+ * The UTF-8 bytes a pick's field `text` takes in the status comment at its worst
+ * (`worstPickField()`), escaped as `openPickLine()` escapes it: what `fit.ts`'s `planParts()`
+ * counts for a pick, so the advice names the bytes the bound does.
+ */
+export function worstPickFieldBytes(text: string, cap: number): number {
+  return utf8Bytes(inline(worstPickField(text, cap)));
+}
+
+/**
+ * One open pick's line: `Pick p1: <task> — <value> (from <follows>): <reason>`, which a writer
+ * quote-replies to answer it (`pickLine()`, `answers.ts`). Each part is escaped as the comment's
+ * helpers escape it, and shown whole: `fit.ts`'s bound counts every open pick's line, each field
+ * at its cap and escaped (`worstPickField()`, `worstStatusBytes()`), so a plan whose open picks
+ * would not fit the comment is refused before it is published.
+ */
+function openPickLine(pick: PlanPick): string {
+  return `${pickLine(inline(pick.id))} ${cell(pick.task)} — ${inline(pick.value)} (from ${inline(pick.follows)}): ${inline(pick.reason)}`;
+}
+
+/**
+ * One answered pick's line: the pick, then the answer a writer gave it (`PickAnswer`), who gave it
+ * and when, and the comment it came on. Its text is cut as a writer's is (`writerText()`), and the
+ * comment is always linked, so the whole answer is one click away.
+ */
+function answeredPickLine(board: Board, pick: PlanPick & { answer: PickAnswer }): string {
+  const answer = pick.answer;
+  const comment = `([comment](https://github.com/${board.repo}/issues/${board.issue}#issuecomment-${answer.comment}))`;
+  return `- ${pickLine(inline(pick.id))} ${cell(pick.task)} — ${inline(pick.value)}: answered by ${inlineCode(answer.by)} at ${answer.at}: ${writerText(board, answer.text, null)} ${comment}`;
+}
+
+/**
+ * The answered picks' last line when the section leaves some out: how many, and where every
+ * answered pick is (`where`, the board page when there is one, else `board.json`; `briefsUrl()`),
+ * as `settledMoreLine()` says it for the settled questions. Fixed text but for the count and the
+ * link.
+ */
+function answeredMoreLine(
+  shown: number,
+  more: number,
+  where: { url: string; page: boolean },
+): string {
+  const place = where.page ? `the [board page](${where.url})` : `[\`${BOARD_FILE}\`](${where.url})`;
+  const count = shown === 0 ? `The ${more}` : `${more} more`;
+  const noun =
+    more === 1 ? "answered pick, with its answer, is" : "answered picks, with their answers, are";
+  return `${count} ${noun} on ${place}.`;
+}
+
+/**
+ * The line that says a pick's answer was recorded after the board was planned, so the re-plan the
+ * answer run started is coming: one line, only for an answer written after `planned_at`
+ * (`pickLines()`). The Questions section says the same for an Other answer, and the task feedback
+ * section for a piece of feedback; a refused re-plan's note replaces each of them
+ * (`StatusInput.refusal`).
+ */
+function planningAgainLine(ids: readonly string[]): string[] {
+  if (ids.length === 0) return [];
+  return [
+    ids.length === 1
+      ? "A pick's answer was recorded after these tasks were planned; the factory is planning again."
+      : "Answers to picks were recorded after these tasks were planned; the factory is planning again.",
+    "",
+  ];
+}
+
+/**
+ * The picks the board holds, for every render, in the `room` UTF-8 bytes the rest of the comment
+ * leaves them (`renderStatus()`), as `settledLines()` shows the settled answers. An open pick is
+ * one line a writer quote-replies to answer it (`openPickLine()`), and every one shows whole: a
+ * plan's picks have no count cap, and `fit.ts`'s bound counts each open line, every field at its
+ * cap (`worstStatusBytes()`), so a plan whose open picks would not fit the comment is refused
+ * before it is published. A pick a writer answered leaves the open list: the answered picks show
+ * their answers (`answeredPickLine()`) newest first, as many as fit whole, then one line that says
+ * how many more are answered and links where they all are (`answeredMoreLine()`). The heading, the
+ * note and that line are the section's floor, and all `fit.ts`'s bound counts of the answered
+ * picks: they render in the room the rest of the comment leaves, so answered picks never stop a
+ * re-plan from fitting `STATUS_BUDGET`. A questions revision holds only the answered picks the
+ * carry-settled step copied onto it, so it shows no open pick and no note, whatever its board
+ * holds. The whole picks stay in `board.json` and on the board page.
+ */
+function pickLines(
+  board: Board,
+  where: { url: string; page: boolean },
+  room = Number.POSITIVE_INFINITY,
+  planningAgain = true,
+): string[] {
+  const picks = board.picks ?? [];
+  // A questions revision asks before it plans: it holds only the answered picks the carry-settled
+  // step copied onto it, and shows no open one.
+  const open = board.phase === "questions" ? [] : picks.filter((pick) => pick.answer === undefined);
+  const answered = picks
+    .filter((pick): pick is PlanPick & { answer: PickAnswer } => pick.answer !== undefined)
+    .sort((a, b) => Date.parse(b.answer.at) - Date.parse(a.answer.at));
+  if (open.length === 0 && answered.length === 0) return [];
+  // An answer written after the board was planned is one the answer run just recorded, and a
+  // re-plan is coming. A refused re-plan's note says so instead (`StatusInput.refusal`).
+  const planned = Date.parse(board.planned_at);
+  const again = answered
+    .filter((pick) => Date.parse(pick.answer.at) > planned)
+    .map((pick) => pick.id);
+  const lines = answered.map((pick) => answeredPickLine(board, pick));
+  const section = (count: number): string[] => [
+    "#### Picks",
+    "",
+    ...(open.length === 0 ? [] : [PICK_NOTE, ""]),
+    ...open.flatMap((pick) => [openPickLine(pick), ""]),
+    ...(answered.length === 0
+      ? []
+      : [
+          "##### Answered picks",
+          "",
+          ...(planningAgain ? planningAgainLine(again) : []),
+          ...lines.slice(0, count),
+          ...(count === lines.length
+            ? []
+            : [...(count === 0 ? [] : [""]), answeredMoreLine(count, lines.length - count, where)]),
+          "",
+        ]),
+  ];
+  let count = lines.length;
+  // A plan's picks have no count cap, so the section is cut by halving, not by one line at a time:
+  // a board that carries hundreds of answered picks still renders in a step or two.
+  if (answered.length > 0 && utf8Bytes(section(count).join("\n")) > room) {
+    let low = 0;
+    let high = lines.length;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (utf8Bytes(section(mid).join("\n")) <= room) low = mid;
+      else high = mid;
+    }
+    // The count line's own words change with the count, so a halving step can land one line too
+    // far: step down until the section fits, and never below its floor.
+    count = low;
+    while (count > 0 && utf8Bytes(section(count).join("\n")) > room) count--;
+  }
+  return section(count);
+}
+
+/**
  * One done item's line start in the status comment, which a quote-reply quotes to give feedback on
  * that item alone: `Task tNN done M:`. `quotedItems()` reads it back.
  */
@@ -694,6 +856,7 @@ function questionsRevisionLines(
   branch: string,
   links: StatusLinks | null,
   settled: readonly string[],
+  picks: readonly string[],
 ): string[] {
   const lines: string[] = [];
   const outline = board.outline ?? [];
@@ -709,6 +872,7 @@ function questionsRevisionLines(
     ]),
   );
   lines.push(...settled);
+  lines.push(...picks);
   lines.push(...boardLines(repo, board, sha, branch, links));
   lines.push(`Board revision: \`${sha}\`.`);
   return lines;
@@ -954,14 +1118,44 @@ function amendLines(board: Board, links: StatusLinks | null): string[] {
  */
 export function renderStatus(input: StatusInput): string {
   const where = briefsUrl(input.repo, input.board, input.sha, input.links ?? null);
-  // The settled section takes the room the rest of the comment leaves, done item lines included:
-  // a render with the section at its floor measures that room, and the section then shows as many
-  // settled questions as fit in it (`settledLines()`).
-  const floor = settledLines(input.board, where, 0);
-  const atFloor = statusBody(input, floor, floor);
-  if (floor.length === 0) return atFloor;
-  const room = STATUS_BUDGET - utf8Bytes(atFloor) + utf8Bytes(floor.join("\n"));
-  return statusBody(input, floor, settledLines(input.board, where, room));
+  const planningAgain = input.refusal === undefined || input.refusal === null;
+  // The settled and picks sections take the room the rest of the comment leaves, done item lines
+  // included: a render with both at their floor measures that room, and each then shows as many of
+  // its entries as fit (`settledLines()`, `pickLines()`). The settled questions come first, so
+  // their floor is measured with the picks at theirs, and the answered picks show in the room the
+  // settled section leaves.
+  const settledFloor = settledLines(input.board, where, 0);
+  const picksFloor = pickLines(input.board, where, 0, planningAgain);
+  const atFloor = statusBody(input, {
+    settledFloor,
+    settled: settledFloor,
+    picksFloor,
+    picks: picksFloor,
+  });
+  if (settledFloor.length === 0 && picksFloor.length === 0) return atFloor;
+  const room = STATUS_BUDGET - utf8Bytes(atFloor) + utf8Bytes(settledFloor.join("\n"));
+  const settled = settledLines(input.board, where, room);
+  const withSettled = statusBody(input, { settledFloor, settled, picksFloor, picks: picksFloor });
+  const picksRoom = STATUS_BUDGET - utf8Bytes(withSettled) + utf8Bytes(picksFloor.join("\n"));
+  return statusBody(input, {
+    settledFloor,
+    settled,
+    picksFloor,
+    picks: pickLines(input.board, where, picksRoom, planningAgain),
+  });
+}
+
+/**
+ * The settled and picks sections `renderStatus()` renders, each at its floor and as rendered in
+ * the room the rest of the comment leaves: the settled section, then the picks as the board holds
+ * them. The done item lines are cut to the room the comment leaves with both sections at their
+ * floor (`statusBody()`), so they never give way to a settled question or an answered pick.
+ */
+interface StatusSections {
+  settledFloor: readonly string[];
+  settled: readonly string[];
+  picksFloor: readonly string[];
+  picks: readonly string[];
 }
 
 /** What `renderStatus()` renders. */
@@ -978,16 +1172,13 @@ interface StatusInput {
 }
 
 /**
- * `renderStatus()`'s comment with `settled` as its settled section (`settledLines()`). The done
- * item lines take the room the comment leaves with the section at its `floor`, so they never give
- * way to settled questions: the plan's own items come first, and the board page shows every
- * settled answer.
+ * `renderStatus()`'s comment with `sections` as its settled and picks sections
+ * (`settledLines()`, `pickLines()`). The done item lines take the room the comment leaves with
+ * both sections at their floor, so they never give way to a settled question or an answered pick:
+ * the plan's own items come first, and the board page shows every settled answer and every
+ * answered pick.
  */
-function statusBody(
-  input: StatusInput,
-  floor: readonly string[],
-  settled: readonly string[],
-): string {
+function statusBody(input: StatusInput, sections: StatusSections): string {
   const { repo, board, sha, branch, approval } = input;
   const build = input.build ?? null;
   const links = input.links ?? null;
@@ -997,7 +1188,9 @@ function statusBody(
   lines.push("### Plan", "", prose(board.summary), "");
   // A questions revision asks before it plans: there are no tasks to show or to approve yet.
   if (board.phase === "questions") {
-    lines.push(...questionsRevisionLines(repo, board, sha, branch, links, settled));
+    lines.push(
+      ...questionsRevisionLines(repo, board, sha, branch, links, sections.settled, sections.picks),
+    );
     return lines.join("\n");
   }
   const briefs = briefsUrl(repo, board, sha, links);
@@ -1073,8 +1266,8 @@ function statusBody(
         // A detail question's option tick is a patch: recorded without planning again
         // (`answerEffect()`). Other, a design question's answer and task feedback still plan again.
         const again = board.questions.some((question) => question.kind === "design")
-          ? "an Other answer, a design question's answer or task feedback"
-          : "an Other answer or task feedback";
+          ? "an Other answer, a design question's answer, a pick's answer or task feedback"
+          : "an Other answer, a pick's answer or task feedback";
         lines.push(
           ...collapsed("How to answer", [
             `Each question starts with the planner's recommendation ticked. To answer, someone who can push ticks another box. For Other, they quote-reply the line \`Question qN:\` and write the answer below the quote; one comment can answer several questions. A tick on a detail question's option is recorded without planning again; the factory plans again for ${again}. Ticks by anyone else are undone. \`${PLAN_LABELS.approved.name}\` approves the ticked answers with the tasks once each is recorded. A settled question is reopened by quote-replying its line.`,
@@ -1083,7 +1276,8 @@ function statusBody(
       }
     }
   }
-  lines.push(...settled);
+  lines.push(...sections.settled);
+  lines.push(...sections.picks);
   if (board.out_of_scope.length > 0) {
     lines.push(
       "#### Out of scope",
@@ -1127,8 +1321,8 @@ function statusBody(
       tail,
     ];
     // The done item lines are cut to the room the rest of the comment leaves, so a board at the
-    // planner's caps still fits `STATUS_BUDGET`; the prefix-only render, with the settled section
-    // at its floor, measures that room.
+    // planner's caps still fits `STATUS_BUDGET`; the prefix-only render, with the settled and
+    // picks sections at their floor, measures that room.
     const base = [
       ...lines,
       ...collapsed(
@@ -1136,8 +1330,11 @@ function statusBody(
         change((id, item) => doneItemLine(cell(id), item)),
       ),
     ].join("\n");
-    const settledExtra = utf8Bytes(settled.join("\n")) - utf8Bytes(floor.join("\n"));
-    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base) + settledExtra);
+    const extra =
+      utf8Bytes(sections.settled.join("\n")) -
+      utf8Bytes(sections.settledFloor.join("\n")) +
+      (utf8Bytes(sections.picks.join("\n")) - utf8Bytes(sections.picksFloor.join("\n")));
+    const shown = doneItemLines(board, STATUS_BUDGET - utf8Bytes(base) + extra);
     lines.push(
       ...collapsed(
         "How to change the plan",

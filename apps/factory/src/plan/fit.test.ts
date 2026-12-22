@@ -2,6 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import {
   MAX_ANSWER_CHARS,
+  MAX_PICK_FOLLOWS_CHARS,
+  MAX_PICK_REASON_CHARS,
+  MAX_PICK_VALUE_CHARS,
   MAX_QUESTIONS,
   MAX_SETTLED,
   MAX_TASKS,
@@ -16,6 +19,7 @@ import {
   type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
+  type PlanPick,
   type QuestionsOutput,
   type ReadComment,
   type SettledEntry,
@@ -33,7 +37,13 @@ import {
   worstStatusBytes,
   type CommentHistory,
 } from "./fit.ts";
-import { MAX_AMEND_IDS, MAX_CHANGED_ROWS, MAX_SHOWN_AMENDS, renderStatus } from "./report.ts";
+import {
+  MAX_AMEND_IDS,
+  MAX_CHANGED_ROWS,
+  MAX_SHOWN_AMENDS,
+  SHOWN_TEXT_CHARS,
+  renderStatus,
+} from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 
@@ -105,7 +115,7 @@ describe("checkPlan", () => {
     expect(result.ok).toBe(false);
     const [error] = result.ok ? [] : result.errors;
     expect(error).toMatch(
-      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
+      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the picks, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
     );
   });
 
@@ -590,6 +600,34 @@ function settledList(count: number): SettledEntry[] {
   return Array.from({ length: count }, (_, index) => settledEntry(`q${index + 1}`));
 }
 
+/** A pick as the plan returns one: `value`, `follows` and `reason` each at their cap. */
+type PickOut = NonNullable<PlanOutput["picks"]>[number];
+
+function pickOutput(id: string, task = "t01", fields: Partial<PickOut> = {}): PickOut {
+  return {
+    id,
+    task,
+    value: "v".repeat(MAX_PICK_VALUE_CHARS),
+    follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
+    reason: "r".repeat(MAX_PICK_REASON_CHARS),
+    ...fields,
+  };
+}
+
+/** A pick a writer answered, as a board holds it: the plan's fields, when it was asked, its answer. */
+function answeredPick(id: string, task = "t01"): PlanPick {
+  return {
+    ...pickOutput(id, task),
+    asked_at: "2026-12-04T00:00:00Z",
+    answer: {
+      text: "x".repeat(MAX_ANSWER_CHARS),
+      by: "u".repeat(39),
+      at: "2026-12-05T00:00:00Z",
+      comment: 999_999_999_999,
+    },
+  };
+}
+
 /** A plan's question as the plan output asks it. */
 function askedQuestion(id: string, text = "Which way?"): PlanOutput["questions"][number] {
   return { id, text, options: ["this", "that"], recommended: "a" };
@@ -608,6 +646,249 @@ function writerAnswer(id: string): BoardAnswer {
     comment: null,
   };
 }
+
+describe("the picks in the status comment", () => {
+  it("counts an open pick whole, each field at its cap", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const plain = worstStatusBytes(checked.plan);
+    const one = worstStatusBytes({ ...checked.plan, picks: [pickOutput("p1")] });
+    // The line `Pick p1: <task> — <value> (from <follows>): <reason>` is shown whole.
+    expect(one).toBeGreaterThan(
+      plain + MAX_PICK_VALUE_CHARS + MAX_PICK_FOLLOWS_CHARS + MAX_PICK_REASON_CHARS,
+    );
+    // No count cap: every open pick the plan holds adds its own line to the bound.
+    const three = worstStatusBytes({
+      ...checked.plan,
+      picks: ["p1", "p2", "p3"].map((id) => pickOutput(id)),
+    });
+    expect(three - plain).toBeGreaterThan(2 * (one - plain));
+  });
+
+  it("refuses a plan whose picks would not fit, naming them among the parts", () => {
+    const picks = Array.from({ length: 60 }, (_, index) => pickOutput(`p${index + 1}`));
+    const checked = checkPlan(plan(["brief"], { picks }), NO_POLICY);
+    expect(checked.ok).toBe(false);
+    const [error] = checked.ok ? [] : checked.errors;
+    // The refusal names the picks the comment shows, and the pick that costs the most.
+    expect(error).toContain("the settled answers, the picks, the out-of-scope list");
+    expect(error).toMatch(/the pick p\d+ is [\d,]+ bytes/);
+  });
+
+  it("counts the answered picks a re-plan carries at their floor, so a direction that gathered many plans again", () => {
+    const roomy = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!roomy.ok) throw new Error(roomy.errors.join("; "));
+    const bare = worstStatusBytes(roomy.plan);
+    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
+    const lots = Array.from({ length: 160 }, (_, index) => answeredPick(`p${index + 1}`));
+    // The answered picks render in the room the rest of the comment leaves, as the settled answers
+    // do: they count at the section's floor, its heading and one count line, never each one whole,
+    // so four times as many cost about one more line and the bound stays inside the budget.
+    const carried = worstStatusBytes({ ...roomy.plan, picks: many });
+    const lotsCarried = worstStatusBytes({ ...roomy.plan, picks: lots });
+    expect(carried).toBeGreaterThan(bare);
+    expect(carried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried - carried).toBeLessThan(SHOWN_TEXT_CHARS * 4);
+    // A re-plan that carries them is planned again, never refused: the answered picks are not the
+    // planner's own, so no fix round could cut them.
+    const checked = checkPlan(
+      plan(["brief"]),
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        previous: { questions: [], answers: [], picks: lots },
+        comments: [],
+      },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks: lots },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    // The newest answered picks show, and one line counts the rest and links the board page.
+    expect([...body.matchAll(/^- Pick p\d+: /gmu)].length).toBeGreaterThan(0);
+    expect(body).toMatch(/\d+ more answered picks, with their answers, are on the \[board page\]/u);
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+  });
+
+  it("counts an open pick's line and the section's note, so a real render never outgrows the bound", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const picks = [pickOutput("p1")];
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    expect(body).toContain("#### Picks");
+    expect(body).toContain("Values the planner picked");
+    // The note an open pick adds counts in the bound too, so it covers the longest real render.
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(
+      worstStatusBytes({ ...checked.plan, picks }),
+    );
+  });
+
+  it("bounds a pick by its own text, escaped, so < and CJK never render past it", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const bytes = (text: string): number => new TextEncoder().encode(text).length;
+    const render = (picks: PlanPick[]): string =>
+      renderStatus({
+        repo: "o/r",
+        board: { ...boardOf(checked.plan), picks },
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: null,
+        links: worstLinks(checked.plan),
+      });
+    // A field at its cap of ASCII, the bound the old filler measured.
+    const ascii = ["p1", "p2", "p3"].map((id) => pickOutput(id));
+    const asciiBound = worstStatusBytes({ ...checked.plan, picks: ascii });
+    const filled = (filler: string): PickOut[] =>
+      ["p1", "p2", "p3"].map((id) =>
+        pickOutput(id, "t01", {
+          value: filler.repeat(MAX_PICK_VALUE_CHARS),
+          follows: filler.repeat(MAX_PICK_FOLLOWS_CHARS),
+          reason: filler.repeat(MAX_PICK_REASON_CHARS),
+        }),
+      );
+    // A `<` escapes to `&lt;` and a CJK character takes three bytes: both render larger than
+    // ASCII, and the bound follows each pick's own text instead of ASCII filler.
+    for (const filler of ["<", "字"]) {
+      const picks = filled(filler);
+      const bound = worstStatusBytes({ ...checked.plan, picks });
+      expect(bound).toBeGreaterThan(asciiBound);
+      // The longest real render of these picks stays within the bound, and under GitHub's limit.
+      expect(bytes(render(picks))).toBeLessThanOrEqual(bound);
+      expect(bytes(render(picks))).toBeLessThanOrEqual(MAX_STATUS_BYTES);
+      // Escaped text costs its escaped bytes, so three such picks still fit the budget and are
+      // planned, never refused.
+      expect(bound).toBeLessThanOrEqual(STATUS_BUDGET);
+      expect(checkPlan(plan(["brief"], { picks }), NO_POLICY).ok).toBe(true);
+    }
+    // Escaping never makes a character shorter, so any text within the caps fits the bound: code
+    // spans, links, closing keywords, mentions, HTML and newlines included.
+    const tricky = ["`a<b`", "[x](y)", "fixes #7 @name", "<!--", "line\nbreak", "😀".repeat(2)];
+    for (const text of tricky) {
+      const picks = [pickOutput("p1", "t01", { value: text, follows: text, reason: text })];
+      expect(bytes(render(picks))).toBeLessThanOrEqual(
+        worstStatusBytes({ ...checked.plan, picks }),
+      );
+    }
+    // Sixteen `<` picks render past `MAX_STATUS_BYTES`, so the bound refuses the plan before it is
+    // published, and names the escaped bytes each pick costs: 4 bytes a character, 500 a pick.
+    const sixteen = Array.from({ length: 16 }, (_, index) =>
+      pickOutput(`p${index + 1}`, "t01", {
+        value: "<".repeat(MAX_PICK_VALUE_CHARS),
+        follows: "<".repeat(MAX_PICK_FOLLOWS_CHARS),
+        reason: "<".repeat(MAX_PICK_REASON_CHARS),
+      }),
+    );
+    const refused = checkPlan(plan(["brief"], { picks: sixteen }), NO_POLICY);
+    expect(refused.ok).toBe(false);
+    const [error] = refused.ok ? [] : refused.errors;
+    expect(error).toMatch(/the pick p\d+ is 2,000 bytes/);
+  });
+
+  it("shows every answered pick a checked plan carries that the room holds", () => {
+    const few = Array.from({ length: 4 }, (_, index) => answeredPick(`p${index + 1}`));
+    const checked = checkPlan(
+      plan(["brief"]),
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        previous: { questions: [], answers: [], picks: few },
+        comments: [],
+      },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks: few },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // Four answered picks fit whole, and no line counts the rest.
+    expect([...body.matchAll(/^- Pick p\d+: /gmu)]).toHaveLength(few.length);
+    expect(body).not.toContain("with their answers, are on");
+  });
+
+  it("refuses a pick that reuses an id of the previous board's picks, naming the next free one", () => {
+    const previous = {
+      questions: [],
+      answers: [],
+      picks: [answeredPick("p1"), answeredPick("p2")],
+    };
+    const reused = plan(["brief"], { picks: [pickOutput("p2", "t01")] });
+    // A plan run on a direction with no board checks none of this.
+    expect(checkPlan(reused, NO_POLICY)).toMatchObject({ ok: true });
+    const checked = checkPlan(reused, NO_POLICY, undefined, undefined, undefined, undefined, {
+      previous,
+      comments: [],
+    });
+    expect(checked.ok).toBe(false);
+    const errors = checked.ok ? [] : checked.errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("p2: is a pick on the previous board, so the plan reuses its id");
+    expect(errors[0]).toContain("take the next free id as p3");
+  });
+
+  it("counts the answered picks a questions revision carries at their floor, so many of them fit", () => {
+    // A round at the planner's caps.
+    const atCaps = {
+      summary: "s".repeat(2_000),
+      outline: Array.from({ length: 12 }, () => "o".repeat(300)),
+      questions_round: 1 as const,
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: `q${index + 1}`,
+        text: "q".repeat(1_000),
+        options: ["o".repeat(300), "p".repeat(300), "r".repeat(300), "s".repeat(300)],
+        recommended: "a" as const,
+      })),
+    };
+    const checked = checkQuestions(atCaps);
+    if (!checked.ok || checked.revision === null) {
+      throw new Error(checked.ok ? "no revision" : checked.errors.join("; "));
+    }
+    const bare = worstQuestionsBytes(checked.revision);
+    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
+    const lots = Array.from({ length: 160 }, (_, index) => answeredPick(`p${index + 1}`));
+    // The answered picks the revision carries render in the room the rest of the comment leaves,
+    // so they count at the section's floor: four times as many cost about one more line, and a
+    // revision that carries many still fits.
+    const carried = worstQuestionsBytes(checked.revision, [], many);
+    const lotsCarried = worstQuestionsBytes(checked.revision, [], lots);
+    expect(carried).toBeGreaterThan(bare);
+    expect(carried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried).toBeLessThanOrEqual(STATUS_BUDGET);
+    expect(lotsCarried - carried).toBeLessThan(SHOWN_TEXT_CHARS * 4);
+    // A questions round that carries them is checked, never refused.
+    const carriedOn = checkQuestions(atCaps, null, null, {
+      previous: { questions: [], answers: [], picks: lots },
+      comments: [],
+    });
+    expect(carriedOn.ok).toBe(true);
+  });
+});
 
 describe("worstStatusBytes of a shortcut board", () => {
   it("bounds a bump board as one approved as it is written, never the re-plan case", () => {
@@ -1088,7 +1369,7 @@ describe("checkQuestions", () => {
     expect(checked.ok).toBe(false);
     const [error] = checked.ok ? [] : checked.errors;
     expect(error).toMatch(
-      /^the questions revision is too long for its status comment, which shows the summary, the outline, the questions and the settled answers: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
+      /^the questions revision is too long for its status comment, which shows the summary, the outline, the questions, the settled answers and the picks: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
     );
   });
 
