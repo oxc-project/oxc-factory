@@ -12,7 +12,7 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { App } from "octokit";
-import { agentEnabled, planAgent, servesRepository, triageAgent } from "../agents.ts";
+import { agentEnabled, planAgent, triageAgent } from "../agents.ts";
 import { branchTip } from "../changes.ts";
 import {
   appCredentials,
@@ -1269,12 +1269,9 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     if (issue !== trigger.issue && !opened.includes(issue)) {
       return refuse("other-issue", "not the request's issue and not one the run opened");
     }
-    // The plan agent that would receive the write must serve this repository, before any label,
-    // and the repository must leave it on (`agents` in `.agents/environment.json`, read live from
-    // its default branch, as the webhook's own switch does).
-    if (!servesRepository(this.env.PLAN_REPO, this.#repository)) {
-      return refuse("no-agent", "the plan agent serves another repository");
-    }
+    // The repository must leave the plan agent on before any label (`agents` in
+    // `.agents/environment.json`, read live from its default branch, as the webhook's own switch
+    // does).
     if (!agentEnabled(await readRepositoryConfig(github, this.#repository, runId), "plan")) {
       return refuse("agent-off", "the repository turns the plan agent off");
     }

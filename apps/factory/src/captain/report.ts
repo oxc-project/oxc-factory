@@ -398,7 +398,6 @@ export type CaptainLabelRefusal =
   | "board"
   | "building"
   | "edited"
-  | "no-agent"
   | "agent-off"
   | "request-changed"
   | "no-maintain";
@@ -428,8 +427,6 @@ const LABEL_REFUSALS: Readonly<Record<CaptainLabelRefusal, (input: LabelRefusalI
       `I did not add \`${label}\` to #${issue}: its board is building, or a plan run is going on. A maintainer adds \`${label}\` there once that ends.`,
     edited: ({ label, issue }) =>
       `I did not add \`${label}\` to #${issue}: its title or body was edited after the request, so it is not the issue the request read. Ask again once it settles.`,
-    "no-agent": ({ label, issue }) =>
-      `I did not add \`${label}\` to #${issue}: the factory's plan agent does not serve this repository.`,
     "agent-off": ({ label, issue }) =>
       `I did not add \`${label}\` to #${issue}: the repository turns the factory's plan agent off, so a label would start no run. A maintainer can turn it on in \`.agents/environment.json\`.`,
     "request-changed": ({ label }) =>

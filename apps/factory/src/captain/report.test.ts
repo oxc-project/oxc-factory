@@ -405,7 +405,6 @@ describe("captainLabelRefusalNote", () => {
     "board",
     "building",
     "edited",
-    "no-agent",
     "agent-off",
     "request-changed",
     "no-maintain",
