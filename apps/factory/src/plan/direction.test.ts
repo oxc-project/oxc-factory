@@ -5,15 +5,20 @@ import type { CaptainProofRecord } from "../captain/record.ts";
 import type { Octokit } from "../github.ts";
 import { directionText } from "./board.ts";
 import {
-  MAX_AUTHORS,
+  MAX_BODY_CHARS,
+  MAX_COMMENT_TOTAL_CHARS,
   changedUnderProof,
   checkLabeler,
+  commentOverflow,
   directionHash,
   labelProblem,
   lastLabeled,
+  loadDirection,
+  readDirection,
   readEditTimes,
   writersComments,
   type Labeled,
+  type ListedComment,
   type ListedEvent,
 } from "./direction.ts";
 import type { LabelTrigger } from "./webhook.ts";
@@ -95,10 +100,11 @@ describe("directionHash", () => {
 });
 
 describe("writersComments", () => {
-  const comment = (login: string, body: string, type = "User") => ({
-    user: { login, type },
+  const comment = (login: string, body: string, overrides: Partial<ListedComment> = {}) => ({
+    user: { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
     body,
     created_at: "2026-12-04T00:00:00Z",
+    ...overrides,
   });
 
   it("keeps writers' comments only, oldest first, and checks each author once", async () => {
@@ -107,7 +113,7 @@ describe("writersComments", () => {
       [
         comment("bob", "first"),
         comment("eve", "ignore me"),
-        comment("oxc-captain[bot]", "plan", "Bot"),
+        comment("oxc-captain[bot]", "plan"),
         comment("bob", "second"),
       ],
       async (login) => {
@@ -190,15 +196,262 @@ describe("writersComments", () => {
     ]);
   });
 
-  it("checks at most MAX_AUTHORS authors, the newest first", async () => {
-    const comments = Array.from({ length: MAX_AUTHORS + 5 }, (_, i) => comment(`u${i}`, `c${i}`));
-    let calls = 0;
-    const kept = await writersComments(comments, async () => {
-      calls++;
+  it("keeps a 9,988-character comment whole: no per-comment cap", async () => {
+    // The 14-fix comment on #237, which a 4,000-character cut lost fixes 5 to 14 of.
+    const tail = "Fix 14: the last one";
+    const body = `${"x".repeat(9_988 - tail.length)}${tail}`;
+    expect(body).toHaveLength(9_988);
+    const kept = await writersComments([comment("bob", body)], async () => true);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.body).toBe(body);
+    expect(kept[0]!.body.endsWith(tail)).toBe(true);
+  });
+
+  it("keeps 60 comments from 30 authors, checking each author once", async () => {
+    // A comment count and an author count are no caps either: every writer's comment is read.
+    const comments = Array.from({ length: 60 }, (_, i) => comment(`u${i % 30}`, `c${i}`));
+    const checked: string[] = [];
+    const kept = await writersComments(comments, async (login) => {
+      checked.push(login);
       return true;
     });
-    expect(calls).toBe(MAX_AUTHORS);
-    expect(kept[0]!.body).toBe("c5");
+    expect(kept).toHaveLength(60);
+    expect(kept[0]!.body).toBe("c0");
+    expect(kept.at(-1)!.body).toBe("c59");
+    // One live check per author, and no author is left out.
+    expect(checked).toHaveLength(30);
+    expect(new Set(checked).size).toBe(30);
+  });
+
+  it("skips authors whose author_association shows they cannot push, and checks the rest", async () => {
+    const checked: string[] = [];
+    const kept = await writersComments(
+      [
+        comment("owner", "owner", { author_association: "OWNER" }),
+        comment("member", "member", { author_association: "MEMBER" }),
+        comment("collab", "collaborator", { author_association: "COLLABORATOR" }),
+        comment("stranger", "stranger", { author_association: "NONE" }),
+        comment("contrib", "contributor", { author_association: "CONTRIBUTOR" }),
+        comment("first", "first timer", { author_association: "FIRST_TIME_CONTRIBUTOR" }),
+        comment("mannequin", "mannequin", { author_association: "MANNEQUIN" }),
+        comment("guest", "no association"),
+        comment("enigma", "an association this list does not know", {
+          author_association: "SOMETHING_NEW",
+        }),
+        // A later comment by a skipped author spends no call either.
+        comment("stranger", "stranger again", { author_association: "NONE" }),
+      ],
+      async (login) => {
+        checked.push(login);
+        return true;
+      },
+    );
+    expect(kept.map((c) => c.body)).toEqual([
+      "owner",
+      "member",
+      "collaborator",
+      "no association",
+      "an association this list does not know",
+    ]);
+    // The association is the pre-filter; every other author is live-checked, once.
+    expect(checked).toEqual(["owner", "member", "collab", "guest", "enigma"]);
+  });
+
+  it("live-checks a MEMBER whose permission is read only, and drops them", async () => {
+    const kept = await writersComments(
+      [comment("member", "member", { author_association: "MEMBER" }), comment("guest", "guest")],
+      async (login) => login !== "member",
+    );
+    expect(kept.map((c) => c.body)).toEqual(["guest"]);
+  });
+});
+
+describe("commentOverflow", () => {
+  const read = (body: string, id: number, author = "bob") => ({
+    id,
+    author,
+    createdAt: "2026-12-04T00:00:00Z",
+    body,
+  });
+
+  it("lets comments that fit exactly through", () => {
+    expect(commentOverflow([read("x".repeat(MAX_COMMENT_TOTAL_CHARS), 1)])).toBeNull();
+    expect(commentOverflow([read("x".repeat(60_000), 1), read("y".repeat(60_000), 2)])).toBeNull();
+  });
+
+  it("names each comment that does not fit, with no comment text", () => {
+    const refusal = commentOverflow([
+      read("x".repeat(100_000), 11),
+      read("y".repeat(30_000), 12, "carol"),
+      read("z".repeat(1_000), 13, "dave"),
+    ]);
+    expect(refusal?.reason).toBe(
+      "the writers' comments hold 131,000 characters of text, over the 120,000 a run reads, so the run refuses rather than plan on a cut",
+    );
+    expect(refusal?.details).toEqual([
+      "comment 12 by carol: 30,000 characters",
+      "comment 13 by dave: 1,000 characters",
+    ]);
+    // Ids, authors and lengths only: never the comment's text.
+    expect(JSON.stringify(refusal)).not.toContain("yyy");
+    expect(JSON.stringify(refusal)).not.toContain("zzz");
+  });
+});
+
+describe("readDirection", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const issue = {
+    number: 42,
+    html_url: "https://github.com/oxc-project/oxc-factory/issues/42",
+    title: "Plan the thing",
+    body: "b".repeat(MAX_BODY_CHARS + 10),
+    user: { login: "bob" },
+    updated_at: "2026-12-04T00:00:00Z",
+  };
+
+  /** A GitHub that lists `comments` and lets every writer push, and answers nothing else. */
+  function fakeGitHub(comments: readonly unknown[], permission = "write") {
+    const api = {
+      paginate: async (method: unknown) =>
+        method === api.rest.issues.listComments ? comments : [],
+      rest: {
+        issues: {
+          listLabelsForRepo: () => undefined,
+          listComments: () => undefined,
+          createLabel: async () => ({ data: {} }),
+        },
+        repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission } }) },
+      },
+    };
+    return api as unknown as Octokit;
+  }
+
+  const listed = (id: number, login: string, body: string) => ({
+    id,
+    user: { login, type: "User" },
+    body,
+    created_at: "2026-12-04T00:00:00Z",
+    author_association: "MEMBER",
+  });
+
+  it("reads every writer's comment whole and cuts only the issue body", async () => {
+    const body = "x".repeat(9_988);
+    const direction = await readDirection(fakeGitHub([listed(1, "bob", body)]), ref, issue);
+    expect(direction.comments.map((c) => c.body)).toEqual([body]);
+    // The issue body keeps its own cap, and only it.
+    expect(direction.body.startsWith("b".repeat(MAX_BODY_CHARS))).toBe(true);
+    expect(direction.body).toContain("more characters truncated");
+    expect(direction.refusal).toBeUndefined();
+  });
+
+  it("carries a refusal past the total, naming each comment that does not fit", async () => {
+    const direction = await readDirection(
+      fakeGitHub([
+        listed(11, "bob", "a".repeat(100_000)),
+        listed(12, "carol", "b".repeat(30_000)),
+        listed(13, "dave", "c".repeat(1_000)),
+      ]),
+      ref,
+      issue,
+    );
+    // Every comment is still read whole; the refusal is the run's to post.
+    expect(direction.comments).toHaveLength(3);
+    expect(direction.comments[1]!.body).toHaveLength(30_000);
+    expect(direction.refusal?.reason).toContain("131,000 characters of text");
+    expect(direction.refusal?.details).toEqual([
+      "comment 12 by carol: 30,000 characters",
+      "comment 13 by dave: 1,000 characters",
+    ]);
+  });
+
+  it("leaves out comments whose authors cannot push before it measures the total", async () => {
+    // A stranger's huge comment is no direction, so it fills no budget.
+    const stranger = {
+      ...listed(2, "tess", "z".repeat(MAX_COMMENT_TOTAL_CHARS)),
+      author_association: "NONE",
+    };
+    const direction = await readDirection(
+      fakeGitHub([listed(1, "bob", "x".repeat(MAX_COMMENT_TOTAL_CHARS)), stranger]),
+      ref,
+      issue,
+    );
+    expect(direction.comments.map((c) => c.author)).toEqual(["bob"]);
+    expect(direction.refusal).toBeUndefined();
+  });
+});
+
+describe("loadDirection", () => {
+  const ref = { owner: "oxc-project", repo: "oxc-factory" };
+  const trigger: LabelTrigger = { issue: 42, kind: "plan", deliveryId: "d", labeler: "bob" };
+  const issue = {
+    number: 42,
+    html_url: "https://github.com/oxc-project/oxc-factory/issues/42",
+    title: "Plan the thing",
+    body: "the direction",
+    state: "open",
+    labels: [{ name: "plan: run" }],
+    user: { login: "bob" },
+    updated_at: "2026-12-04T00:00:00Z",
+  };
+  const listed = (id: number, login: string, body: string) => ({
+    id,
+    user: { login, type: "User" },
+    body,
+    created_at: "2026-12-04T00:00:00Z",
+    author_association: "MEMBER",
+  });
+
+  /** A GitHub that shows the issue, bob's `plan: run` event and `comments`, and lets all push. */
+  function fakeGitHub(comments: readonly unknown[]) {
+    const api = {
+      paginate: async (method: unknown) => {
+        if (method === api.rest.issues.listComments) return comments;
+        if (method === api.rest.issues.listEvents)
+          return [
+            {
+              id: 1,
+              event: "labeled",
+              created_at: "2026-12-04T00:00:00Z",
+              actor: { login: "bob", type: "User" },
+              label: { name: "plan: run" },
+            },
+          ];
+        return [];
+      },
+      rest: {
+        issues: {
+          get: async () => ({ data: issue }),
+          listEvents: () => undefined,
+          listComments: () => undefined,
+          listLabelsForRepo: () => undefined,
+          createLabel: async () => ({ data: {} }),
+        },
+        repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: "write" } }) },
+      },
+    };
+    return api as unknown as Octokit;
+  }
+
+  it("refuses a direction whose comments hold more than a run reads, before it plans", async () => {
+    // The plan run posts this from load-direction through #refuseLabel(), so the refusal is
+    // not left on a Direction that a run then plans from.
+    const loaded = await loadDirection(
+      fakeGitHub([listed(11, "bob", "a".repeat(100_000)), listed(12, "bob", "b".repeat(30_000))]),
+      ref,
+      trigger,
+    );
+    expect(loaded).toEqual({
+      refuse:
+        "the writers' comments hold 130,000 characters of text, over the 120,000 a run reads, so the run refuses rather than plan on a cut; comment 12 by bob: 30,000 characters",
+    });
+  });
+
+  it("plans a direction whose comments fit", async () => {
+    const loaded = await loadDirection(fakeGitHub([listed(1, "bob", "small")]), ref, trigger);
+    expect(loaded).toMatchObject({ by: "bob" });
+    expect("direction" in loaded && loaded.direction.comments.map((c) => c.body)).toEqual([
+      "small",
+    ]);
   });
 });
 

@@ -17,16 +17,32 @@ import { captainRefusalReason, readCaptainRequest, type CaptainProof } from "../
 import type { CaptainProofRecord } from "../captain/record.ts";
 import { replyMarker } from "../captain/report.ts";
 import { isPlanCommand } from "./amend-command.ts";
-import { directionText, type DirectionPin } from "./board.ts";
+import { directionText, thousands, type DirectionPin } from "./board.ts";
 import { changedAfterLabel } from "./implement.ts";
 import { PLAN_LABELS, triggerLabel, type LabelTrigger } from "./webhook.ts";
 
 export const MAX_BODY_CHARS = 20_000;
-export const MAX_COMMENT_CHARS = 4_000;
-/** Most comments the planner sees, newest kept. */
-export const MAX_COMMENTS = 50;
-/** Most distinct comment authors whose write access is checked, newest first. */
-export const MAX_AUTHORS = 20;
+/**
+ * Most characters of writers' comments a run reads, in total. Past it the run refuses before it
+ * plans (`commentOverflow()`): the planner sees every comment whole, or the run stops, never a
+ * cut. One comment can hold at most GitHub's own 65,536 characters (`MAX_COMMENT_CHARS` in
+ * `fit.ts`), so no per-comment cap is needed.
+ */
+export const MAX_COMMENT_TOTAL_CHARS = 120_000;
+
+/**
+ * What a run that read too much comment text says instead of planning: the factory's own words,
+ * never a writer's. Every run that reads the direction's comments carries it on `Direction`.
+ */
+export interface DirectionRefusal {
+  /** One sentence: why the run refuses, with the totals, and no comment text. */
+  reason: string;
+  /**
+   * One line per comment that does not fit: its id, its author and its length, never its text.
+   * A run that posts its refusal shows these lines in a code block.
+   */
+  details: string[];
+}
 
 export interface DirectionComment {
   /** The comment's GitHub id, when the read had one. */
@@ -42,16 +58,25 @@ export interface DirectionComment {
   body: string;
 }
 
-/** The direction as the planner sees it. Persisted as step output: public data, truncated. */
+/**
+ * The direction as the planner sees it. Persisted as step output: public data. The issue body is
+ * cut to `MAX_BODY_CHARS`; the writers' comments are whole, or `refusal` says why the run stops.
+ */
 export interface Direction {
   number: number;
   url: string;
   title: string;
   author: string;
   body: string;
-  /** Writers' comments, oldest first, the factory's own left out. */
+  /** Writers' comments, oldest first, whole, the factory's own left out. */
   comments: DirectionComment[];
   pin: DirectionPin;
+  /**
+   * Why this run refuses to plan, when the comments hold more than `MAX_COMMENT_TOTAL_CHARS`
+   * (`commentOverflow()`). A run that reads the direction carries it, and posts it instead of
+   * planning; a direction without it may be planned from.
+   */
+  refusal?: DirectionRefusal;
 }
 
 /** SHA-256, in hex, of a direction's title and body (`directionText()`). */
@@ -327,16 +352,47 @@ export interface ListedComment {
   body?: string;
   created_at: string;
   updated_at?: string;
+  /**
+   * GitHub's `author_association`: how the comment's author stands to the repository. It shows
+   * who cannot push without a call (`associationCannotPush()`), which saves the live check.
+   */
+  author_association?: string;
 }
 
 /**
- * The comments the planner may read: those of people who can push (`canPush`, called once per
- * author, for at most `MAX_AUTHORS` authors, newest first; later authors are left out), not
- * bots. The newest `MAX_COMMENTS`, oldest first, bodies truncated. A `/plan` command
- * (`isPlanCommand()`) is no direction: an amend run acts on it, so a later `plan: run` does not
- * read it, and it counts toward no cap. A captain request (`isCaptainCommand()`) is no
- * direction either, whoever wrote it: the captain acts on it, never the planner
- * (`routeAnswer()` ignores it too), so it counts toward no cap and spends no author check.
+ * The `author_association` values that show a comment's author cannot push: GitHub's own names
+ * for someone whose work landed without write access (`CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`),
+ * a first-time commenter (`FIRST_TIMER`), a placeholder account (`MANNEQUIN`) and a stranger
+ * (`NONE`). `OWNER`, `MEMBER` and `COLLABORATOR` may push, so they are live-checked, as is an
+ * association GitHub did not send or one this list does not know.
+ */
+const NO_PUSH_ASSOCIATIONS: ReadonlySet<string> = new Set([
+  "CONTRIBUTOR",
+  "FIRST_TIME_CONTRIBUTOR",
+  "FIRST_TIMER",
+  "MANNEQUIN",
+  "NONE",
+]);
+
+/** Whether a comment's `author_association` shows its author cannot push, so no check is needed. */
+export function associationCannotPush(association: string | undefined): boolean {
+  return association !== undefined && NO_PUSH_ASSOCIATIONS.has(association.toUpperCase());
+}
+
+/**
+ * The comments the planner may read, oldest first: those of people who can push, not bots, each
+ * one whole. Nothing is cut here: GitHub caps one comment at 65,536 characters, so the only
+ * limit is the total, which `commentOverflow()` measures and `readDirection()` refuses past. A
+ * `/plan` command (`isPlanCommand()`) is no direction: an amend run acts on it, so a later
+ * `plan: run` does not read it. A captain request (`isCaptainCommand()`) is no direction
+ * either, whoever wrote it: the captain acts on it, never the planner (`routeAnswer()` ignores
+ * it too), so it spends no author check.
+ *
+ * `canPush` is called once per distinct author, live. No number caps those calls: every writer's
+ * comment is meant to reach the planner, so the pre-filter below is the cap the checks get. An
+ * author whose `author_association` already shows they cannot push (`associationCannotPush()`)
+ * spends no call, and neither does a later comment by that author; every other author is
+ * live-checked, a missing or unknown association included.
  */
 export async function writersComments(
   comments: readonly ListedComment[],
@@ -344,8 +400,7 @@ export async function writersComments(
 ): Promise<DirectionComment[]> {
   const checked = new Map<string, boolean>();
   const kept: DirectionComment[] = [];
-  for (const comment of [...comments].reverse()) {
-    if (kept.length >= MAX_COMMENTS) break;
+  for (const comment of comments) {
     const login = comment.user?.login;
     if (!login || isBot(comment.user ?? undefined)) continue;
     // The mention is the captain's alone: a request is no direction, whoever wrote it.
@@ -353,8 +408,7 @@ export async function writersComments(
     if (isPlanCommand(comment.body)) continue;
     let writer = checked.get(login);
     if (writer === undefined) {
-      if (checked.size >= MAX_AUTHORS) continue;
-      writer = await canPush(login);
+      writer = !associationCannotPush(comment.author_association) && (await canPush(login));
       checked.set(login, writer);
     }
     if (!writer) continue;
@@ -363,10 +417,35 @@ export async function writersComments(
       author: login,
       createdAt: comment.created_at,
       ...(comment.updated_at === undefined ? {} : { updatedAt: comment.updated_at }),
-      body: truncateHead(comment.body ?? "", MAX_COMMENT_CHARS),
+      body: comment.body ?? "",
     });
   }
-  return kept.reverse();
+  return kept;
+}
+
+/**
+ * Why a run must not plan on these comments, or null when they fit: past
+ * `MAX_COMMENT_TOTAL_CHARS` characters in total the run refuses, and the refusal names every
+ * comment that does not fit, oldest first, by its id, its author and its length — never its
+ * text. A comment does not fit when it ends past the limit, so the one that crosses it is named
+ * too. The reason is the factory's own sentence, fixed but for the two totals.
+ */
+export function commentOverflow(comments: readonly DirectionComment[]): DirectionRefusal | null {
+  let total = 0;
+  const over: DirectionComment[] = [];
+  for (const comment of comments) {
+    total += comment.body.length;
+    if (total > MAX_COMMENT_TOTAL_CHARS) over.push(comment);
+  }
+  if (over.length === 0) return null;
+  const limit = thousands(MAX_COMMENT_TOTAL_CHARS);
+  return {
+    reason: `the writers' comments hold ${thousands(total)} characters of text, over the ${limit} a run reads, so the run refuses rather than plan on a cut`,
+    details: over.map(
+      (comment) =>
+        `comment ${comment.id === undefined ? "(no id)" : comment.id} by ${comment.author}: ${thousands(comment.body.length)} characters`,
+    ),
+  };
 }
 
 /**
@@ -374,6 +453,10 @@ export async function writersComments(
  * it must be an open issue, not a pull request, whose `plan: run` a writer added
  * (`checkLabeler()`). Creates any missing plan label. The workflow removes `plan: run` in a
  * step of its own, so that a retry of this one still finds it.
+ *
+ * A direction whose writers' comments hold more than `MAX_COMMENT_TOTAL_CHARS` refuses here, so
+ * the plan run posts why and stops before it plans (`commentOverflow()`), rather than plan on a
+ * cut. The runs that read the direction directly carry the refusal on `Direction` instead.
  */
 export async function loadDirection(
   github: Octokit,
@@ -388,10 +471,16 @@ export async function loadDirection(
   if (issue.state !== "open") return { skip: "the issue is closed" };
   const checked = await checkLabeler(github, ref, trigger, labelNames(issue.labels), readProof);
   if (!("labeled" in checked)) return checked;
+  const direction = await readDirection(github, ref, issue);
+  // The plan run posts one line from load-direction (`#refuseLabel()`), so each comment that
+  // does not fit rides in it: the writer sees which comment to shorten, and no comment text.
+  if (direction.refusal !== undefined) {
+    return { refuse: `${direction.refusal.reason}; ${direction.refusal.details.join("; ")}` };
+  }
   return {
     labeled: checked.labeled,
     by: checked.by,
-    direction: await readDirection(github, ref, issue),
+    direction,
   };
 }
 
@@ -431,13 +520,18 @@ export async function readDirection(
     per_page: 100,
   });
   const body = issue.body ?? "";
+  const writers = await writersComments(comments, (login) => hasWriteAccess(github, ref, login));
+  // Every run that reads the direction refuses here, before it plans on a cut: the refusal rides
+  // on the direction, for the run to post.
+  const refusal = commentOverflow(writers);
   return {
     number: issue.number,
     url: issue.html_url,
     title: issue.title,
     author: issue.user?.login ?? "ghost",
     body: truncateHead(body, MAX_BODY_CHARS),
-    comments: await writersComments(comments, (login) => hasWriteAccess(github, ref, login)),
+    comments: writers,
+    ...(refusal === null ? {} : { refusal }),
     pin: {
       title: issue.title,
       sha256: await directionHash(issue.title, body),
