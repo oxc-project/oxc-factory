@@ -119,6 +119,14 @@
       "pr": null,
       "reason": null,
       "run_key": "12e362d16019707eddaaf97b564c70606df38564",
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "docs/agents/environments.md",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
