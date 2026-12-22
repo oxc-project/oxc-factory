@@ -73,6 +73,18 @@ A deployment caps what a repository may ask for, from its Worker bindings, so on
 
 A binding that is absent or invalid falls back to the code default.
 
+## Self filing
+
+`agents.self_filing` turns the factory's own issue filing on for the repository, and `self_filing_max_per_day` caps the issues it files there in a day. The switch is off by default, and the cap defaults to 5, from 1 to 20. The deployment's `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and the repository's key only lowers it. Two more issues a day are kept for `main:red` and a stuck run, which no other kind can spend.
+
+The limits of what gets filed are the factory's own, and a repository cannot change them:
+
+- an idle App pull request: 24 hours with no push, review or comment by a person (`IDLE_MS` in `src/sweep/idle.ts`);
+- a command with no answer: 2 hours past its run's own timeouts (`COMMAND_GRACE_MS` in `src/filing/command.ts`);
+- a stuck run: past its stage's own step timeout, plus the wait a turn may take on a transient model error (`stageLimits()` in `src/sweep/stuck.ts`).
+
+Turn `agents.self_filing` on only after the deployment that carries the sweep is live: the `sweep` Workflow and its `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good. [Self-filing and the sweep](self-filing.md) has the rest: the label, the kinds, the cap, the hold and the sweep.
+
 ## The build cache
 
 A deployment that binds an R2 bucket as `BUILD_CACHE` keeps the paths a repository's `build_cache.paths` names warm between runs. It works on the container backend only:
