@@ -26,7 +26,7 @@ Each agent follows a skill that the repository commits, `.agents/skills/<agent>/
 
 The models are on Workers AI, and the factory calls them through AI Gateway. The build agent runs on DeepSeek V4.1 Flash with GLM-5.3 as its fallback. The other agents run on GLM-5.3 with DeepSeek V4.1 Flash as their fallback.
 
-[`docs/agents/`](docs/agents/) explains how each agent works, and how to use it on a repository. It also covers the issues the factory files for itself, which carry `factory: self-filed` and start no run, and the [hourly sweep](docs/agents/self-filing.md) that finds what only a clock finds: a red default branch, a broken environment, a stuck run, an idle App pull request or a command nobody answered. A repository's `agents.self_filing` lets the factory open the sweep's own three kinds there — `main:red`, `env:broken` and `idle` — while the factory's own failures always file in the factory's own repository, whatever the switch says.
+[`docs/agents/`](docs/agents/) explains how each agent works, and how to use it on a repository. It also covers the issues the factory files for itself, which carry `factory: self-filed` and start no run, and the [hourly sweep](docs/agents/self-filing.md) that finds what only a clock finds: a red default branch, a broken environment, a stuck run, an idle App pull request or a command nobody answered. A repository's `agents.self_filing` lets the factory open three kinds of issue there — `main:red`, `env:broken` and `idle` — while the factory's own failures always file in the factory's own repository, whatever the switch says.
 
 ## Running and inspecting
 

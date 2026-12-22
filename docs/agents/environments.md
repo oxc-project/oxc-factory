@@ -76,7 +76,7 @@ A binding that is absent or invalid falls back to the code default.
 
 ## Self filing
 
-`agents.self_filing` lets the factory open its `main:red`, `env:broken` and `idle` issues in the repository: the three kinds that are a problem with the repository itself. It is off by default, and with it off the sweep files none of them. The factory's own failures — `build`, `plan`, `review`, `stuck` and `command` — always file in the factory's own repository, whatever the switch says, and a report filed away from the repository it is about names its issues `owner/repo#12` in code. There is no daily cap on the issues it files: one problem's key opens one issue, and a repeat of that key comments on it or reopens it, at most once a day per issue.
+`agents.self_filing` lets the factory open its `main:red`, `env:broken` and `idle` issues in the repository: the three kinds that are a problem with the repository itself. It is off by default, and with it off the factory files none of them. The factory's own failures — `build`, `plan`, `review`, `stuck` and `command` — always file in the factory's own repository, whatever the switch says, and a report filed away from the repository it is about names its issues `owner/repo#12` in code. There is no daily cap on the issues it files: one problem's key opens one issue, and a repeat of that key comments on it or reopens it, at most once a day per issue.
 
 The red default branch's hold is not the switch's: the sweep keeps the record and releases the hold whatever the repository says, so with `agents.self_filing` off a red main still holds new builds and two green sweeps in a row still release them. There is just no `main:red` issue.
 
