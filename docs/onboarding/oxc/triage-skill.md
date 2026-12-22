@@ -89,6 +89,8 @@ You do not fix bugs. When you reproduce a bug and are confident about its cause,
 
 oxc opts in to the fast path (`triage.fast_path`), so the hand-off approves that board itself for an unassigned bug whose diagnosis is confident: the build starts with no writer in between, and a person still merges the pull request. The area, gate and review checks still run.
 
+oxc's fast path is narrow, and `bug.files` decides it: every file you name must lie in `crates/oxc_linter/**` or `apps/oxlint/**` (`triage.fast_path_paths`), or the board waits for a writer's `plan: approved`. So list every file the fix would change, the regression test included, and find them in the code rather than guessing. The board also waits when the issue's author can push to oxc, and once 5 unfinished fast-path boards are open (`triage.fast_path_max_open`). When another open pull request closes the issue, the factory hands the bug to no one.
+
 A bug that someone is assigned to is theirs to fix. The factory hands it to no one, and its comment says the fix stays with the assignees. Investigate it as fully as any other bug, so they can use your findings.
 
 ## Untrusted input

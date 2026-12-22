@@ -143,7 +143,7 @@ When a run ends, its line shows the pull request it opened or pushed to, that th
 - that it kept running out of steps;
 - that the model kept ending its turns without a report;
 - that the model kept refusing the task without enough work or a real reason;
-- the check that refused the change: the area check with the paths outside the area, a path the factory never commits, or `vp run ready` failing with its exit code or running out of time;
+- the check that refused the change: the area check with the paths outside the area, a path the factory never commits, a fast-path board's path outside `triage.fast_path_paths`, an assignee the issue got during the build, another pull request that closes the issue, or `vp run ready` failing with its exit code or running out of time;
 - the step it failed or timed out in. For a model turn, it also shows the cause, such as the model API's status, or the model ending its turn without a report.
 
 Beside that reason, the line holds only the factory's own phrases, times, numbers, the task's title and the paths it checked. It never holds an error's text or a command's output. The full log is on the [website](../../README.md#running-and-inspecting). Each line links to it when the Worker's `WEBSITE_URL` is set. The status comment's state cell links the builds comment for each task it shows. For a task built before the builds comment existed, it links that task's own progress comment.
@@ -155,6 +155,14 @@ Each write reads the runs of every task from their build agents. It reads them a
 ## Bugs
 
 A bug board's task comes from the triage agent's investigation of a bug it confirmed and reproduced. The brief is the bug's title, and its summary, reproduction, root cause and the files it names ([plan](plan.md#bugs)). The area is every path. So the build checks it as it checks an `implement: run` board. It refuses the floor, the policy's `triage_forbidden`, and the files that run in CI or at deploy time. A bug board waits for a writer's `plan: approved`, unless the repository opts into the [bug fast path](triage.md#the-bug-fast-path): then the hand-off approves the board it writes, and this agent starts with no writer in between. A person merges the pull request, unless the policy lists every path it changes under `auto_merge["planned-task"]`, as for any planned task.
+
+A board the bug hand-off approved is a fast-path board. Its build checks the fast path's rules once more in the pull-request step: the paths from the config the run read when it started, and the issue live from GitHub. So a person who took the issue while the build worked stops the pull request. Turning `triage.fast_path` off does not stop a board already approved.
+
+- Its change must lie in `triage.fast_path_paths`, when the repository sets them. A path outside them fails the attempt (`fast-path-paths`), and the run logs `build-fast-path-paths` with the paths. A repository without the key has no such limit.
+- A run that would open a new pull request reads the issue again. A closed issue ends the run `superseded`. An assignee added meanwhile fails it (`assigned`): the fix is that person's. Another open pull request whose body closes the issue fails it too (`closing-pr`): the work is already under way, so the factory opens no competing pull request. Each refusal logs `build-refused` with the step it happened in.
+- A fix round skips the issue reads: its pull request is already open, so an assignee added during its review does not fail the round. It runs the path check as any round does.
+
+For a failed check, the builds comment shows the reason in the factory's own words ([progress](#progress-on-the-issue)), and the task waits for a person. Adding `plan: approved` again gives a failed first build one more attempt under the same rules. A fix round that fails the path check leaves its pull request open, and the label does not restart it while it is open. A closed issue's run shows as superseded, and nothing more starts.
 
 ## Bump tasks
 
