@@ -49,6 +49,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import type { CaptainAgent, Deepened } from "./agent.ts";
 import {
   captainLabel,
@@ -1502,7 +1503,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     prompt: string,
   ): Promise<TurnEnd> {
     try {
-      const report = await step.prompt(name, {
+      const report = await promptTurn(step, this.agent, name, {
         prompt,
         output: answerReportSchema,
         timeout: CAPTAIN_STEP_MS,

@@ -41,6 +41,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
 import {
@@ -404,7 +405,11 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       });
     let report: Review;
     try {
-      report = await step.prompt(name, { prompt, output: reviewSchema, timeout: "60 minutes" });
+      report = await promptTurn(step, this.agent, name, {
+        prompt,
+        output: reviewSchema,
+        timeout: "60 minutes",
+      });
     } catch (error) {
       if (await lost()) return SANDBOX_LOST;
       throw error;

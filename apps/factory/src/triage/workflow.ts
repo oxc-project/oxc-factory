@@ -27,6 +27,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import type { TriageAgent } from "./agent.ts";
 import { openFastPathBoards } from "./boards.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
@@ -372,7 +373,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       return { core: read.core.text };
     });
 
-    const investigation = await step.prompt("investigate", {
+    const investigation = await promptTurn(step, this.agent, "investigate", {
       prompt: investigatePrompt({
         repo,
         headSha,

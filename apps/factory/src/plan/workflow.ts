@@ -54,6 +54,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import type { PlanAgent } from "./agent.ts";
 import {
   advanceMainRead,
@@ -1706,7 +1707,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
 
     // No design question: the plan itself, in the conversation the questions round opened.
-    const output = await step.prompt("plan", {
+    const output = await promptTurn(step, this.agent, "plan", {
       prompt: planPrompt({
         repo,
         headSha,
@@ -1748,7 +1749,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (first.ok) {
       plan = first.plan;
     } else {
-      const fixed: PlanOutput = await step.prompt("fix-plan", {
+      const fixed: PlanOutput = await promptTurn(step, this.agent, "fix-plan", {
         prompt: fixPlanPrompt(first.errors),
         output: planOutputSchema,
         timeout: "20 minutes",
@@ -1815,7 +1816,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * stands (`#refuseCarry()`).
    */
   async #carry(step: ThinkWorkflowStep, runId: string, input: CarryInput): Promise<PlanResult> {
-    const output = await step.prompt("carry", {
+    const output = await promptTurn(step, this.agent, "carry", {
       prompt: carryPrompt({
         repo: this.#repository,
         headSha: input.headSha,
@@ -1829,7 +1830,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     const first = await this.#carryResult(step, runId, input, output, 1);
     if (first.kind === "refused") return this.#refuseCarry(step, runId, input, first.reason);
     if (first.kind === "merged") return this.#publishCarry(step, runId, input, first.merged);
-    const fixed = await step.prompt("fix-carry", {
+    const fixed = await promptTurn(step, this.agent, "fix-carry", {
       prompt: fixCarryPrompt(first.errors),
       output: carryOutputSchema,
       timeout: "20 minutes",
@@ -2046,7 +2047,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // a round of only those plans the tasks (`checkQuestions()`). The round reads the previous
     // board whether or not the issue's title and body changed, as the carry does.
     const previous = input.previous?.previous ?? null;
-    const output = await step.prompt("questions", {
+    const output = await promptTurn(step, this.agent, "questions", {
       prompt: questionsPrompt({
         repo,
         headSha: input.headSha,
@@ -2076,7 +2077,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (first.ok) {
       return { ok: true, revision: first.revision, outcomes: readCommentOutcomes(output).outcomes };
     }
-    const fixed: QuestionsOutput = await step.prompt("fix-questions", {
+    const fixed: QuestionsOutput = await promptTurn(step, this.agent, "fix-questions", {
       prompt: fixQuestionsPrompt(first.errors),
       output: questionsOutputSchema,
       timeout: "20 minutes",
@@ -4039,7 +4040,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (setup.direction.refusal !== undefined) {
       return this.#amendRefusal(step, runId, issue, pending, prefix, setup.direction.refusal);
     }
-    const output = await step.prompt(`${prefix}-amend`, {
+    const output = await promptTurn(step, this.agent, `${prefix}-amend`, {
       prompt: amendPrompt({
         repo: this.#repository,
         headSha: setup.headSha,
@@ -4055,7 +4056,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
     const first = await this.#amendResult(step, runId, issue, pending, setup, output, 1, prefix);
     if (first.kind !== "invalid") return first;
-    const fixed = await step.prompt(`${prefix}-fix-amend`, {
+    const fixed = await promptTurn(step, this.agent, `${prefix}-fix-amend`, {
       prompt: fixAmendPrompt(first.errors),
       output: carryOutputSchema,
       timeout: "20 minutes",

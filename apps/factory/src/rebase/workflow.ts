@@ -44,6 +44,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { RebaseAgent } from "./agent.ts";
@@ -272,7 +273,7 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       return { core: read.core.text };
     });
 
-    const report = await step.prompt("rebase", {
+    const report = await promptTurn(step, this.agent, "rebase", {
       prompt: rebasePrompt({
         repo,
         headSha: pr.headSha,
