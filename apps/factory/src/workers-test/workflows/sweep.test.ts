@@ -6,7 +6,7 @@
  * What is shown here is the live path: the checks reader against the fake GitHub's check runs and
  * branch protection, the record in `FilingAgent`'s real storage, the hold released by two green
  * sweeps in a row and never by an advance's green read, a red head filed as `main:red` and the
- * issue closed once the hold is released, a report the day's cap kept and the run logging it, and
+ * issue closed once the hold is released, an env:broken report filed beside it with no day's cap, and
  * the release's advance to every board in the registry, which never takes a busy queue's pending
  * slot. The rules themselves are unit-tested beside them (`src/sweep/`, `src/filing/`).
  */
@@ -46,13 +46,9 @@ const OTHER_BOARD = 8;
 /** The plan agent's storage key for its one pending trigger (`src/run-queue.ts`). */
 const PENDING_KEY = "pendingTrigger";
 
-/** The repository's config, as the sweep reads it: self filing on, with the day's cap. */
-function configText(cap: number): string {
-  return JSON.stringify({
-    setup: "vp install",
-    agents: { self_filing: true },
-    self_filing_max_per_day: cap,
-  });
+/** The repository's config, as the sweep reads it: self filing on. */
+function configText(): string {
+  return JSON.stringify({ setup: "vp install", agents: { self_filing: true } });
 }
 
 /** The repository's filing records, as the sweep's steps reach them. */
@@ -91,15 +87,6 @@ async function pushHead(config: string, conclusion: "success" | "failure" | null
   github.seedBranch("main", head);
   if (conclusion !== null) github.seedCheckRun({ sha: head, name: "ci", conclusion });
   return head;
-}
-
-/** The entries `console.log` got, as the factory logs them. */
-function captureLogs(): Record<string, unknown>[] {
-  const info: Record<string, unknown>[] = [];
-  vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
-    info.push(entry as Record<string, unknown>);
-  });
-  return info;
 }
 
 /** Stops a plan run this test started outside `trackRun()`, as a board's own run is. */
@@ -146,7 +133,7 @@ describe("the sweep Workflow in workerd", () => {
   }
 
   it("starts a sweep from the hourly cron, and no weekly upgrade", async () => {
-    await seedRepository(configText(5));
+    await seedRepository(configText());
     const tick = TICK + 5 * HOUR;
     const run = await trackRun<SweepParams>("SWEEP_WORKFLOW", sweepRunId(tick));
     opened.push(run);
@@ -167,10 +154,10 @@ describe("the sweep Workflow in workerd", () => {
   });
 
   it("records main's checks, and releases the hold only after two green sweeps in a row", async () => {
-    await seedRepository(configText(5));
+    await seedRepository(configText());
 
     // A red head starts the hold, and the sweep records its own read.
-    const red = await pushHead(configText(5), "failure");
+    const red = await pushHead(configText(), "failure");
     expect(swept(await sweep(TICK))).toMatchObject({
       head: red,
       state: "red",
@@ -187,7 +174,7 @@ describe("the sweep Workflow in workerd", () => {
     });
 
     // One green sweep does not release it.
-    const green = await pushHead(configText(5), "success");
+    const green = await pushHead(configText(), "success");
     expect(swept(await sweep(TICK + HOUR))).toMatchObject({
       head: green,
       state: "green",
@@ -208,7 +195,7 @@ describe("the sweep Workflow in workerd", () => {
     expect(await filing().main()).toMatchObject({ reader: "advance", greenSweeps: 1, held: true });
 
     // A read that says nothing (a required check still pending) starts the count over.
-    const unknown = await pushHead(configText(5), null);
+    const unknown = await pushHead(configText(), null);
     expect(swept(await sweep(TICK + 2 * HOUR))).toMatchObject({
       head: unknown,
       state: "unknown",
@@ -218,7 +205,7 @@ describe("the sweep Workflow in workerd", () => {
     expect(await filing().main()).toMatchObject({ greenSweeps: 0, held: true });
 
     // Two green sweeps in a row release it.
-    const greenAgain = await pushHead(configText(5), "success");
+    const greenAgain = await pushHead(configText(), "success");
     expect(swept(await sweep(TICK + 3 * HOUR))).toMatchObject({
       head: greenAgain,
       held: true,
@@ -229,15 +216,15 @@ describe("the sweep Workflow in workerd", () => {
   });
 
   it("counts a tick's read once when its step runs again, so two sweeps still release", async () => {
-    await seedRepository(configText(5));
+    await seedRepository(configText());
 
     // A red head starts the hold.
-    await pushHead(configText(5), "failure");
+    await pushHead(configText(), "failure");
     await sweep(TICK);
 
     // The first green sweep's step wrote the record, and its answer was lost: the step runs again
     // for the same tick, and `sweepMainRead()` keys the read to the tick, so it writes nothing.
-    const green = await pushHead(configText(5), "success");
+    const green = await pushHead(configText(), "success");
     await filing().recordMain({
       head: green,
       sha: green,
@@ -255,9 +242,8 @@ describe("the sweep Workflow in workerd", () => {
     expect(swept(await sweep(TICK + 2 * HOUR))).toMatchObject({ held: false, released: true });
   });
 
-  it("files main:red, keeps an env:broken report over the cap, and closes main:red on release", async () => {
-    const logs = captureLogs();
-    await seedRepository(configText(1));
+  it("files main:red and env:broken with no day's cap, and closes main:red on release", async () => {
+    await seedRepository(configText());
     // Two failed environment builds in a row, as `SnapshotRegistry` stores them.
     await snapshotRegistry(env).putBuildFailure(environmentSnapshotName("build", REPO), {
       key: "k".repeat(64),
@@ -265,10 +251,13 @@ describe("the sweep Workflow in workerd", () => {
       count: 2,
     });
 
-    await pushHead(configText(1), "failure");
+    await pushHead(configText(), "failure");
     const first = swept(await sweep(TICK));
-    expect(first).toMatchObject({ state: "red", envIssue: null });
+    expect(first).toMatchObject({ state: "red" });
     expect(first.mainIssue).not.toBeNull();
+    // No day's cap: the broken environment is an issue of its own beside main:red.
+    expect(first.envIssue).not.toBeNull();
+    expect(first.envIssue).not.toBe(first.mainIssue);
 
     // The filing helper opened the issue the red read files, in the factory's own words.
     const key = reportKey(mainRedReport(REPO));
@@ -279,22 +268,14 @@ describe("the sweep Workflow in workerd", () => {
     expect(issue.title).toBe("Factory: the default branch is red");
     expect(issue.labels.map((label) => label.name)).toContain(SELF_FILED_LABEL);
 
-    // The day's cap kept env:broken as a record, and the run logged it rather than losing it.
-    expect((await filing().ledger()).kept).toMatchObject([
-      { kind: "env", key: `env:broken:${REPO}`, title: "Factory: the environment is broken" },
-    ]);
-    expect(logs).toContainEqual(
-      expect.objectContaining({
-        event: "sweep-kept",
-        repo: REPO,
-        reports: [expect.objectContaining({ kind: "env", key: `env:broken:${REPO}` })],
-      }),
-    );
+    const envIssue = fakeGitHub().issue(first.envIssue!)!;
+    expect(envIssue.title).toBe("Factory: the environment is broken");
+    expect(envIssue.labels.map((label) => label.name)).toContain(SELF_FILED_LABEL);
 
     // Two green sweeps release the hold, and the release closes the issue the red read filed.
-    await pushHead(configText(1), "success");
+    await pushHead(configText(), "success");
     await sweep(TICK + HOUR);
-    await pushHead(configText(1), "success");
+    await pushHead(configText(), "success");
     expect(swept(await sweep(TICK + 2 * HOUR))).toMatchObject({
       released: true,
       closedIssue: record!.issue,
@@ -305,7 +286,7 @@ describe("the sweep Workflow in workerd", () => {
   });
 
   it("sends an advance to every registry board on release, and takes only an empty pending slot", async () => {
-    await seedRepository(configText(5));
+    await seedRepository(configText());
     await filing().putBoard({ issue: BOARD, revision: 1, approved: "a".repeat(40) });
     await filing().putBoard({ issue: OTHER_BOARD, revision: 1, approved: "b".repeat(40) });
 
@@ -332,11 +313,11 @@ describe("the sweep Workflow in workerd", () => {
     const advanceId = `advance-${OTHER_BOARD}-${sweepRunId(TICK + 2 * HOUR)}`;
     planRuns.push(advanceId);
 
-    await pushHead(configText(5), "failure");
+    await pushHead(configText(), "failure");
     await sweep(TICK);
-    await pushHead(configText(5), "success");
+    await pushHead(configText(), "success");
     await sweep(TICK + HOUR);
-    await pushHead(configText(5), "success");
+    await pushHead(configText(), "success");
     const released = await sweep(TICK + 2 * HOUR);
     expect(swept(released)).toMatchObject({
       released: true,

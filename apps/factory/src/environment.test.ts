@@ -9,29 +9,26 @@ import {
   DEFAULT_CHECK_MS,
   DEFAULT_CONFIG,
   UNSERVED_CONFIG,
-  DEFAULT_FILED_PER_DAY,
   DEFAULT_INSTANCE,
   DEFAULT_SANDBOX_BACKEND,
   DEFAULT_SANDBOX_MAX_JOBS,
   DEFAULT_SANDBOX_START_MS,
   MAX_BUILD_MS,
   MAX_CHECK_MS,
-  MAX_FILED_PER_DAY,
   MAX_ENVIRONMENT_BYTES,
   MAX_SANDBOX_MAX_JOBS,
   MAX_SANDBOX_START_MS,
   MIN_BUILD_MS,
   MIN_CHECK_MS,
-  MIN_FILED_PER_DAY,
   MIN_SANDBOX_MAX_JOBS,
   MIN_SANDBOX_START_MS,
+  RETIRED_CONFIG_KEYS,
   SANDBOX_BACKENDS,
   blobShasInTree,
   cacheKeyFiles,
   chooseEnvironmentStart,
   deploymentCaps,
   environmentKey,
-  filedPerDay,
   parseEnvironment,
   readEnvironment,
   readConfig,
@@ -107,7 +104,6 @@ const FULL_CONFIG = {
     triage: true,
     self_filing: true,
   },
-  self_filing_max_per_day: 2,
   review: { scope: "factory" },
 };
 
@@ -154,7 +150,6 @@ describe("parseEnvironment", () => {
     for (const name of AGENT_NAMES) expect(parsed.environment.agents[name]).toBe(true);
     expect(parsed.environment.agents["bump-deps"]).toBe(true);
     expect(parsed.environment.agents.self_filing).toBe(false);
-    expect(parsed.environment.self_filing_max_per_day).toBe(DEFAULT_FILED_PER_DAY);
   });
 
   it("takes every setting from the file", () => {
@@ -336,12 +331,16 @@ describe("parseEnvironment", () => {
     expect(errorOf({ setup: "x", idle_pull_request_hours: 24 })).toMatch(/idle_pull_request_hours/);
   });
 
-  it("refuses a self-filing cap outside what the factory allows", () => {
-    for (const cap of [MIN_FILED_PER_DAY - 1, MAX_FILED_PER_DAY + 1, 2.5, "5"]) {
-      expect(errorOf({ setup: "x", self_filing_max_per_day: cap })).toMatch(
-        /self_filing_max_per_day/,
+  it("accepts and drops the retired self-filing cap, whatever its value", () => {
+    for (const cap of [5, 0, 2.5, "5", null]) {
+      const parsed = parseEnvironment(
+        JSON.stringify({ setup: "x", agents: { self_filing: true }, self_filing_max_per_day: cap }),
       );
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect(parsed.environment).not.toHaveProperty("self_filing_max_per_day");
+      expect(parsed.environment.agents.self_filing).toBe(true);
     }
+    expect(RETIRED_CONFIG_KEYS.has("self_filing_max_per_day")).toBe(true);
   });
 
   it("refuses a review scope the factory does not have", () => {
@@ -430,9 +429,8 @@ describe("DEFAULT_CONFIG", () => {
     );
   });
 
-  it("keeps self-filing off, on q4's budget of filed issues", () => {
+  it("keeps self-filing off", () => {
     expect(DEFAULT_CONFIG.agents.self_filing).toBe(false);
-    expect(DEFAULT_CONFIG.self_filing_max_per_day).toBe(DEFAULT_FILED_PER_DAY);
   });
 
   it("keeps today's instance and check limits", () => {
@@ -450,7 +448,6 @@ describe("deploymentCaps", () => {
       deploymentCaps({
         FACTORY_MAX_INSTANCE: " ",
         FACTORY_MAX_BUILD_MS: "",
-        FACTORY_MAX_FILED_PER_DAY: "",
         FACTORY_MAX_CACHE_BYTES: "",
         FACTORY_SANDBOX_BACKENDS: "",
       }),
@@ -462,14 +459,12 @@ describe("deploymentCaps", () => {
       deploymentCaps({
         FACTORY_MAX_INSTANCE: "standard-3",
         FACTORY_MAX_BUILD_MS: "1200000",
-        FACTORY_MAX_FILED_PER_DAY: "8",
         FACTORY_MAX_CACHE_BYTES: "1073741824",
         FACTORY_SANDBOX_BACKENDS: "container,runner",
       }),
     ).toEqual({
       maxInstance: "standard-3",
       maxBuildMs: 1_200_000,
-      maxFiledPerDay: 8,
       maxCacheBytes: 1_073_741_824,
       sandboxBackends: ["container", "runner"],
     });
@@ -483,24 +478,15 @@ describe("deploymentCaps", () => {
       DEFAULT_CAPS.maxBuildMs,
     );
     expect(deploymentCaps({ FACTORY_MAX_BUILD_MS: "0" }).maxBuildMs).toBe(DEFAULT_CAPS.maxBuildMs);
-    expect(deploymentCaps({ FACTORY_MAX_FILED_PER_DAY: "often" }).maxFiledPerDay).toBe(
-      DEFAULT_CAPS.maxFiledPerDay,
-    );
-    expect(deploymentCaps({ FACTORY_MAX_FILED_PER_DAY: "0" }).maxFiledPerDay).toBe(
-      DEFAULT_CAPS.maxFiledPerDay,
-    );
     expect(deploymentCaps({ FACTORY_MAX_CACHE_BYTES: "-1" }).maxCacheBytes).toBe(
       DEFAULT_CAPS.maxCacheBytes,
     );
   });
 
-  it("cuts a build cap that would outrun the prepare step, and a filing cap over the factory's", () => {
+  it("cuts a build cap that would outrun the prepare step", () => {
     expect(deploymentCaps({ FACTORY_MAX_BUILD_MS: String(MAX_BUILD_MS * 2) }).maxBuildMs).toBe(
       MAX_BUILD_MS,
     );
-    expect(
-      deploymentCaps({ FACTORY_MAX_FILED_PER_DAY: String(MAX_FILED_PER_DAY * 2) }).maxFiledPerDay,
-    ).toBe(MAX_FILED_PER_DAY);
   });
 
   it("allows the container only when the backend binding is absent, empty or invalid", () => {
@@ -530,24 +516,6 @@ describe("deploymentCaps", () => {
       "runner",
     ]);
     expect(SANDBOX_BACKENDS).toEqual(["container", "runner"]);
-  });
-});
-
-describe("filedPerDay", () => {
-  const caps: DeploymentCaps = { ...DEFAULT_CAPS, maxFiledPerDay: 5 };
-
-  it("files the repository's own cap when it is under the deployment's", () => {
-    expect(filedPerDay({ self_filing_max_per_day: 2 }, caps)).toBe(2);
-    expect(filedPerDay({ self_filing_max_per_day: 5 }, caps)).toBe(5);
-  });
-
-  it("lowers a repository cap above the deployment's to it", () => {
-    expect(filedPerDay({ self_filing_max_per_day: 12 }, caps)).toBe(5);
-    expect(filedPerDay({ self_filing_max_per_day: 12 }, { ...caps, maxFiledPerDay: 9 })).toBe(9);
-  });
-
-  it("keeps q4's budget under the deployment's default caps", () => {
-    expect(filedPerDay(DEFAULT_CONFIG, DEFAULT_CAPS)).toBe(DEFAULT_FILED_PER_DAY);
   });
 });
 
@@ -591,7 +559,6 @@ describe("sandboxLimits", () => {
   const caps: DeploymentCaps = {
     maxInstance: "standard-3",
     maxBuildMs: 15 * 60 * 1000,
-    maxFiledPerDay: DEFAULT_FILED_PER_DAY,
     maxCacheBytes: 1024,
     sandboxBackends: ["container"],
   };
@@ -673,7 +640,8 @@ describe("the factory's own .agents/environment.json", () => {
     const parsed = parseEnvironment(ownEnvironmentText);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
-    expect(parsed.environment.agents).toEqual(DEFAULT_CONFIG.agents);
+    // Every agent on, and self-filing too: the factory files its own finds in its own repository.
+    expect(parsed.environment.agents).toEqual({ ...DEFAULT_CONFIG.agents, self_filing: true });
   });
 });
 
@@ -800,14 +768,14 @@ describe("readEnvironment", () => {
 
 describe("unreadConfigKeys", () => {
   it("names the config keys nothing reads yet, and none the environment's own keys", () => {
-    expect(unreadConfigKeys(FULL_CONFIG)).toEqual([
-      "sandbox",
-      "build_cache",
-      "agents",
-      "self_filing_max_per_day",
-      "review",
-    ]);
+    expect(unreadConfigKeys(FULL_CONFIG)).toEqual(["sandbox", "build_cache", "agents", "review"]);
     expect(unreadConfigKeys({ setup: "x", env: { A: "1" }, cache_key_files: ["a"] })).toEqual([]);
+  });
+
+  it("names a retired key the file still sets, which nothing reads", () => {
+    expect(unreadConfigKeys({ setup: "x", self_filing_max_per_day: 5 })).toEqual([
+      "self_filing_max_per_day",
+    ]);
   });
 
   it("names the keys the file wrote, where the parsed environment fills them all", () => {

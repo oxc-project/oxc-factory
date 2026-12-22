@@ -12,7 +12,7 @@ How each agent works, step by step, and how to use it on a repository.
 
 How the factory files issues for itself, and what the hourly sweep finds:
 
-- [Self-filing and the sweep](self-filing.md): the issues the factory files itself, the day's cap, the red-main hold and the hourly sweep.
+- [Self-filing and the sweep](self-filing.md): the issues the factory files itself, their repeats, the red-main hold and the hourly sweep.
 
 How we measure the factory's own model choices:
 

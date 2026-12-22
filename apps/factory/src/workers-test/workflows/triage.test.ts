@@ -489,7 +489,7 @@ describe("the triage Workflow", () => {
             request.url === `https://api.github.com/repos/${REPO}/issues`,
         ),
       ).toEqual([]);
-      expect(await filing.ledger()).toMatchObject({ normal: 0, reserved: 0, kept: [] });
+      expect((await filing.ledger()).noted).toEqual({});
     } finally {
       await run.dispose();
     }

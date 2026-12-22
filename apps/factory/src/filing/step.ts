@@ -26,7 +26,7 @@
  */
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { filingAgent } from "../agents.ts";
-import type { DeploymentCaps, RepositoryConfig } from "../environment.ts";
+import type { RepositoryConfig } from "../environment.ts";
 import { ensureLabels, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
 import { log } from "../log.ts";
 import {
@@ -53,10 +53,8 @@ export interface FilingStepInput {
    */
   ownLogins: OwnLogins;
   report: Report;
-  /** The repository's config (`readRepositoryConfig()`): whether it asks for self filing, and its cap. */
+  /** The repository's config (`readRepositoryConfig()`): whether it asks for self filing. */
   config: RepositoryConfig;
-  /** The deployment's caps (`deploymentCaps()`), which cut the repository's cap. */
-  caps: DeploymentCaps;
   /** The caller: its run and the step's name. */
   caller: FilingCaller;
   /** The step's clock, in epoch milliseconds; now by default. */
@@ -89,7 +87,6 @@ export async function fileReport(input: FilingStepInput): Promise<FilingStepResu
   const answer = await filing.decide({
     report,
     config: input.config,
-    caps: input.caps,
     keyed,
     own,
     caller: input.caller,
@@ -168,8 +165,8 @@ export interface WeeklyStepInput {
  * record is lost or its issue is gone. The `weekly` Workflow's file-issue step calls this, with the
  * client it connected, before it enqueues the plan run the issue names (`./weekly-workflow.ts`);
  * it finds the issue before it creates one, so a retried step adds nothing. The issue is labelled
- * `factory: self-filed`, as every issue the factory files is, but it spends nothing of the day's
- * budget: `decide()` is never asked, since the weekly upgrade is not a problem report (#208).
+ * `factory: self-filed`, as every issue the factory files is, but `decide()` is never asked,
+ * since the weekly upgrade is not a problem report (#208).
  * Returns the issue's number, open or closed: a closed week's issue is never filed again.
  */
 export async function fileWeeklyUpgrade(input: WeeklyStepInput): Promise<number> {

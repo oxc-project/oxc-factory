@@ -5,5 +5,8 @@
     "pnpm-workspace.yaml",
     "apps/factory/package.json",
     "apps/website/package.json"
-  ]
+  ],
+  "agents": {
+    "self_filing": true
+  }
 }

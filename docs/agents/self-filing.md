@@ -29,16 +29,14 @@ Filing is off until a repository asks for it with `agents.self_filing`, and the 
 | `idle:idle`                                          | One of the App's pull requests sat a day with no push, review or comment by a person, and waits on no person.                  | The repository    |
 | `command:unanswered`                                 | A command a queue took has had no answer from the factory, past the run's own timeouts.                                        | The factory's own |
 
-The weekly dependency upgrade's issue is the factory's own too, and carries `factory: self-filed`. It is not a problem report: it spends none of the day's budget ([bump-deps](bump-deps.md)).
+The weekly dependency upgrade's issue is the factory's own too, and carries `factory: self-filed`. It is not a problem report, so it never goes through the filing decision ([bump-deps](bump-deps.md)).
 
-## The day's cap
+## Repeats, and no daily cap
 
 - The repository sets `agents.self_filing: true` to ask for filing. It is off by default.
-- The day's budget is `self_filing_max_per_day` (1 to 20, default 5), cut to the deployment's `FACTORY_MAX_FILED_PER_DAY` (default 5). The repository's key only lowers the deployment's.
-- Two more issues a day are kept for `main:red` and a stuck run, which no other kind can spend (`RESERVED_ISSUE_BUDGET`).
-- A comment or a reopen spends nothing, and happens at most once a day per issue.
-- A report the cap turns away is not lost. It becomes a kept record for the day (at most 50), and the sweep logs them (`sweep-kept`), so the website shows them.
-- The counts turn over at midnight UTC.
+- There is no daily cap on new issues. The key bounds them instead: one key opens one issue, and a repeat of that key comments on it or reopens it.
+- A comment or a reopen happens at most once a day per issue. A later repeat that day writes nothing (`notedToday()` in `src/filing/budget.ts`). The day turns over at midnight UTC.
+- An older `.agents/environment.json` that still sets `self_filing_max_per_day`, the day's cap this page once described, stays valid: the key is ignored, and the run's `environment-unread-keys` warning names it.
 
 ## The sweep
 
@@ -46,7 +44,7 @@ The Worker's second cron, `0 * * * *`, starts one sweep every hour, all day, in 
 
 - One run per tick, and one at a time. The run id names the tick (`sweep-<YYYYMMDDTHHMM>`; `sweepRunId()` in `src/sweep/cron.ts`), so a re-delivered tick joins the run it started, and two sweeps never count one green read twice.
 - It reads the repositories the factory serves with the plan agent on, listed from the App's installation on the factory's owner (`listServedRepositories()`). It reads each one's own `.agents/environment.json`, so a repository with `agents.self_filing` off gets nothing filed and keeps no hold.
-- Its steps, for each repository: `sweep-main` reads the default branch's current head and what its required checks say, then records the read when filing is on; `sweep-main-red` files a red read; `sweep-env` files a broken environment; `sweep-stuck` files a stuck run, `sweep-stuck-close` closes its issue once the run ended; `sweep-commands` files a command with no answer, and drops the record of one whose run ended; `sweep-idle` files an idle pull request; `sweep-close-main` closes the `main:red` issue the release no longer needs; `sweep-release` wakes every board in the registry; `sweep-kept` logs the day's kept reports.
+- Its steps, for each repository: `sweep-main` reads the default branch's current head and what its required checks say, then records the read when filing is on; `sweep-main-red` files a red read; `sweep-env` files a broken environment; `sweep-stuck` files a stuck run, `sweep-stuck-close` closes its issue once the run ended; `sweep-commands` files a command with no answer, and drops the record of one whose run ended; `sweep-idle` files an idle pull request; `sweep-close-main` closes the `main:red` issue the release no longer needs; `sweep-release` wakes every board in the registry.
 - A filing step that fails is logged and fails nothing. The sweep goes on with its other finds.
 - Every GitHub read and write is a step's, through `connectApp()`. The run itself holds no credential.
 
@@ -74,6 +72,5 @@ The limits below are the factory's own. A repository cannot change them.
 ## Turning it on
 
 1. **Deploy the sweep first.** Turn `agents.self_filing` on only after the deployment that carries the sweep is live: `SWEEP_WORKFLOW`, the `sweep` Workflow and the `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good.
-2. **Ask for it in the repository.** Set `agents.self_filing: true` in `.agents/environment.json`, and `self_filing_max_per_day` if the default 5 is too many. Both are in [Repository environments](environments.md).
-3. **Bound it in the deployment.** `FACTORY_MAX_FILED_PER_DAY` caps every repository's day, and a repository's key only lowers it.
-4. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx cf workflows instances get <id> --workflow-name sweep` show.
+2. **Ask for it in the repository.** Set `agents.self_filing: true` in `.agents/environment.json` ([Repository environments](environments.md)).
+3. **Watch it.** The issues are the App's, labelled `factory: self-filed`. Each sweep is a run of the `sweep` Workflow, which the website and `vpx cf workflows instances get <id> --workflow-name sweep` show.

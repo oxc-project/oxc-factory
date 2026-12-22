@@ -217,34 +217,6 @@ describe("toLogEntry, a sweep's run", () => {
     );
   });
 
-  test("renders each report the day's cap kept, with its kind and time", () => {
-    const log = entry("sweep-kept", {
-      repo: REPO,
-      reports: [
-        {
-          key: "stuck:stuck:a/b#42/t03@run",
-          kind: "stuck",
-          title: "Factory: issue #42 t03 run is stuck",
-          at: T,
-        },
-        {
-          key: "idle:idle:a/b#7",
-          kind: "idle",
-          title: "Factory: pull request #7 App pull request is idle",
-          at: T + 60_000,
-        },
-      ],
-    });
-
-    expect(log?.summary).toBe(`${REPO}: 2 reports kept over the day's cap`);
-    expect(log?.details).toEqual([
-      `${REPO}: 2 reports kept over the day's cap`,
-      "2026-12-08 10:00 UTC  stuck: Factory: issue #42 t03 run is stuck",
-      "2026-12-08 10:01 UTC  idle: Factory: pull request #7 App pull request is idle",
-    ]);
-    expect(log?.fieldsJson).toBeUndefined();
-  });
-
   test("renders what the sweep filed, and the boards a release woke", () => {
     const filed = entry("sweep-filed", { repo: REPO, kind: "main", action: "open", issue: 12 });
     expect(filed?.summary).toBe(`${REPO}: main filed as #12`);
@@ -307,22 +279,13 @@ describe("toLogEntry, a sweep's run", () => {
     );
   });
 
-  test("renders a kept report whose time is not a date, without a time", () => {
+  test("reads an older log's kept reports as their fields: the day's cap is gone", () => {
     const log = entry("sweep-kept", {
       repo: REPO,
-      reports: [{ kind: "stuck", title: "Factory: issue #42 t03 run is stuck", at: 1e20 }],
+      reports: [{ kind: "stuck", title: "Factory: issue #42 t03 run is stuck", at: T }],
     });
-
-    expect(log?.details).toEqual([
-      `${REPO}: 1 report kept over the day's cap`,
-      "stuck: Factory: issue #42 t03 run is stuck",
-    ]);
-  });
-
-  test("keeps the fields of a kept list whose shape it does not know", () => {
-    const log = entry("sweep-kept", { repo: REPO, reports: "stuck" });
     expect(log?.details).toBeUndefined();
-    expect(log?.fieldsJson).toContain('"reports": "stuck"');
+    expect(log?.fieldsJson).toContain('"kind": "stuck"');
   });
 });
 

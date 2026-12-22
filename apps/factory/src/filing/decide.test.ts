@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { DEFAULT_CAPS, DEFAULT_CONFIG, type RepositoryConfig } from "../environment.ts";
+import { DEFAULT_CONFIG, type RepositoryConfig } from "../environment.ts";
 import { emptyLedger, ledgerDay, noteIssue, type FilingLedger } from "./budget.ts";
 import {
   PENDING_NOTE_LEASE_MS,
@@ -58,7 +58,6 @@ function ask(overrides: Partial<FilingAsk> = {}): FilingAsk {
     report: failure(225),
     repos: REPOS,
     config: CONFIG,
-    caps: DEFAULT_CAPS,
     keyed: null,
     own: null,
     caller: CALLER,
@@ -87,14 +86,13 @@ function keyed(state: "open" | "completed" | "not-planned" | "old", issue = 12):
 const OWN: IssueFacts = { labels: [SELF_FILED_LABEL], app: true };
 
 describe("filingDecision: opening", () => {
-  it("opens a new issue, spends the budget and records the pending open for the caller", () => {
+  it("opens a new issue and records the pending open for the caller", () => {
     const answer = filingDecision(ask());
     expect(answer.decision?.action).toBe("open");
     if (answer.decision?.action !== "open") return;
     expect(answer.decision.key).toBe(`build:error:${REPO}#225/t01@${REV}`);
     expect(answer.decision.title).toBe("Factory: #225 t01 build failed (error)");
     expect(answer.decision.body).toContain(WEBSITE);
-    expect(answer.decision.ledger.normal).toBe(1);
     expect(answer.pending).toEqual({
       key: answer.decision.key,
       caller: CALLER,
@@ -119,43 +117,16 @@ describe("filingDecision: opening", () => {
     expect(answer.decision?.action === "open" && answer.decision.repo).toBe("target/repo");
   });
 
-  it("cuts the repository's cap to the deployment's", () => {
-    const config: RepositoryConfig = { ...CONFIG, self_filing_max_per_day: 9 };
-    const caps = { ...DEFAULT_CAPS, maxFiledPerDay: 2 };
+  it("sets no daily cap: every new key opens its own issue", () => {
     let ledger: FilingLedger = emptyLedger();
     const actions: string[] = [];
-    for (let index = 0; index < 3; index++) {
-      const answer = filingDecision(
-        ask({ report: failure(100 + index), config, caps, ledger, pending: null }),
-      );
+    for (let index = 0; index < 30; index++) {
+      const answer = filingDecision(ask({ report: failure(100 + index), ledger, pending: null }));
       actions.push(answer.decision?.action ?? "none");
       if (answer.decision !== null) ledger = answer.decision.ledger;
     }
-    expect(actions).toEqual(["open", "open", "record"]);
-  });
-
-  it("keeps a report as a record once the day's budget is spent", () => {
-    let ledger: FilingLedger = emptyLedger();
-    for (let index = 0; index < DEFAULT_CAPS.maxFiledPerDay; index++) {
-      const answer = filingDecision(ask({ report: failure(index + 1), ledger }));
-      if (answer.decision !== null) ledger = answer.decision.ledger;
-    }
-    const answer = filingDecision(ask({ report: failure(300), ledger }));
-    expect(answer.decision?.action).toBe("record");
-    expect(answer.decision?.action === "record" && answer.decision.reason).toBe("cap");
-    expect(answer.decision?.ledger.kept.at(-1)?.key).toBe(`build:error:${REPO}#300/t01@${REV}`);
-    expect(answer.pending).toBeNull();
-  });
-
-  it("still opens main:red from the reserved budget after the day is spent", () => {
-    let ledger: FilingLedger = emptyLedger();
-    for (let index = 0; index < DEFAULT_CAPS.maxFiledPerDay; index++) {
-      const answer = filingDecision(ask({ report: failure(index + 1), ledger }));
-      if (answer.decision !== null) ledger = answer.decision.ledger;
-    }
-    const answer = filingDecision(ask({ report: mainRedReport(REPO), ledger }));
-    expect(answer.decision?.action).toBe("open");
-    expect(answer.decision?.ledger.reserved).toBe(1);
+    expect(actions).toEqual(Array.from({ length: 30 }, () => "open"));
+    expect(ledger).toEqual({ day: ledgerDay(NOW), noted: {} });
   });
 });
 
@@ -168,11 +139,10 @@ describe("filingDecision: the pending open", () => {
     leaseUntil: NOW + PENDING_OPEN_LEASE_MS,
   };
 
-  it("answers the same caller with the same open, without spending the budget again", () => {
+  it("answers the same caller with the same open", () => {
     const ledger = opened.decision?.ledger ?? emptyLedger();
     const answer = filingDecision(ask({ ledger, pending }));
     expect(answer.decision?.action).toBe("open");
-    expect(answer.decision?.ledger.normal).toBe(1);
     expect(answer.decision?.action === "open" && answer.decision.body).toBe(
       opened.decision?.action === "open" ? opened.decision.body : "",
     );
@@ -188,13 +158,12 @@ describe("filingDecision: the pending open", () => {
     expect(answer.pending).toEqual(pending);
   });
 
-  it("lets the next caller take a pending open whose lease has passed, spending nothing", () => {
+  it("lets the next caller take a pending open whose lease has passed", () => {
     const ledger = opened.decision?.ledger ?? emptyLedger();
     const stale = { ...pending, leaseUntil: NOW };
     const caller = { run: "build-2-bbbbbbbb", step: "file-failure" };
     const answer = filingDecision(ask({ ledger, pending: stale, caller, now: NOW }));
     expect(answer.decision?.action).toBe("open");
-    expect(answer.decision?.ledger.normal).toBe(1);
     expect(answer.pending).toEqual({
       key,
       caller,
@@ -211,7 +180,6 @@ describe("filingDecision: the pending open", () => {
     const ledger = emptyLedger();
     const replacing = filingDecision(ask({ keyed: keyed("not-planned"), ledger }));
     expect(replacing.decision?.action).toBe("open");
-    expect(replacing.decision?.ledger.normal).toBe(1);
     const replacingPending: PendingOpen = {
       key,
       caller: CALLER,
@@ -225,19 +193,17 @@ describe("filingDecision: the pending open", () => {
     );
     expect(second.decision?.action).toBe("wait");
     expect(second.decision?.action === "wait" && second.decision.reason).toBe("pending");
-    expect(second.decision?.ledger.normal).toBe(1);
     expect(second.pending).toEqual(replacingPending);
   });
 });
 
 describe("filingDecision: commenting and reopening", () => {
-  it("comments on the key's open issue, and spends no budget", () => {
-    const ledger = { ...emptyLedger(), day: ledgerDay(NOW), normal: 3 };
+  it("comments on the key's open issue", () => {
+    const ledger = { ...emptyLedger(), day: ledgerDay(NOW) };
     const answer = filingDecision(ask({ keyed: keyed("open"), ledger }));
     expect(answer.decision?.action).toBe("comment");
     expect(answer.decision?.action === "comment" && answer.decision.issue).toBe(12);
     expect(answer.decision?.action === "comment" && answer.decision.repo).toBe(REPO);
-    expect(answer.decision?.ledger.normal).toBe(3);
     // The day's note waits for the write: the step records it through `filing.filed()`.
     expect(answer.decision?.ledger.noted).toEqual({});
     expect(answer.pending).toBeNull();
@@ -251,7 +217,7 @@ describe("filingDecision: commenting and reopening", () => {
     expect(retry.decision?.action === "comment" && retry.decision.issue).toBe(12);
   });
 
-  it("comments at most once a day per issue, and keeps the next repeat as a record", () => {
+  it("comments at most once a day per issue, and writes nothing for the next repeat", () => {
     const first = filingDecision(ask({ keyed: keyed("open") }));
     const ledger = noteIssue(
       first.decision?.ledger ?? emptyLedger(),
@@ -261,9 +227,6 @@ describe("filingDecision: commenting and reopening", () => {
     const second = filingDecision(ask({ keyed: keyed("open"), ledger, now: NOW + 60_000 }));
     expect(second.decision?.action).toBe("record");
     expect(second.decision?.action === "record" && second.decision.reason).toBe("noted");
-    // The same problem is already on the issue, so the repeat is dropped, not kept.
-    expect(second.decision?.ledger.kept).toHaveLength(0);
-    expect(second.decision?.ledger.normal).toBe(0);
   });
 
   it("comments again the next UTC day", () => {
@@ -277,7 +240,6 @@ describe("filingDecision: commenting and reopening", () => {
     const answer = filingDecision(ask({ keyed: keyed("completed") }));
     expect(answer.decision?.action).toBe("reopen");
     expect(answer.decision?.action === "reopen" && answer.decision.issue).toBe(12);
-    expect(answer.decision?.ledger.normal).toBe(0);
     expect(answer.decision?.ledger.noted).toEqual({});
   });
 
@@ -296,7 +258,6 @@ describe("filingDecision: commenting and reopening", () => {
     for (const state of ["not-planned", "old"] as const) {
       const answer = filingDecision(ask({ keyed: keyed(state) }));
       expect(answer.decision?.action).toBe("open");
-      expect(answer.decision?.ledger.normal).toBe(1);
     }
   });
 
@@ -305,29 +266,11 @@ describe("filingDecision: commenting and reopening", () => {
     expect(answer.decision?.action).toBe("comment");
     expect(answer.decision?.action === "comment" && answer.decision.issue).toBe(225);
     expect(answer.decision?.action === "comment" && answer.decision.repo).toBe(REPO);
-    expect(answer.decision?.ledger.normal).toBe(0);
   });
 
   it("files a new issue for a report whose own issue is a person's", () => {
     const answer = filingDecision(ask({ own: { ...OWN, app: false } }));
     expect(answer.decision?.action).toBe("open");
-  });
-});
-
-describe("filingDecision: a wait keeps its report", () => {
-  it("adds the report to the kept records while another caller holds the open", () => {
-    const opened = filingDecision(ask());
-    const key = opened.decision?.action === "open" ? opened.decision.key : "";
-    const pending: PendingOpen = { key, caller: CALLER, leaseUntil: NOW + PENDING_OPEN_LEASE_MS };
-    const other = { run: "build-2-bbbbbbbb", step: "file-failure" };
-    const answer = filingDecision(ask({ pending, caller: other }));
-    expect(answer.decision?.action).toBe("wait");
-    expect(answer.decision?.ledger.kept.map((one) => one.key)).toEqual([key]);
-    // A second wait of the same key keeps one entry, within the per-key cap.
-    const again = filingDecision(
-      ask({ pending, caller: other, ledger: answer.decision?.ledger ?? emptyLedger() }),
-    );
-    expect(again.decision?.ledger.kept).toHaveLength(1);
   });
 });
 
@@ -352,7 +295,6 @@ describe("filingDecision: the pending comment or reopen", () => {
     expect(answer.decision?.action).toBe("wait");
     expect(answer.decision?.action === "wait" && answer.decision.reason).toBe("noting");
     expect(answer.note).toBeNull();
-    expect(answer.decision?.ledger.kept).toHaveLength(1);
   });
 
   it("answers the same caller's retry with the comment again, keeping its lease", () => {

@@ -14,7 +14,7 @@ import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip } from "../changes.ts";
-import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
+import { readRepositoryConfig } from "../environment.ts";
 import { readBaseChecks } from "../filing/checks.ts";
 import { filingEnabled } from "../filing/decide.ts";
 import {
@@ -4503,7 +4503,6 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           ownLogins: app.ownLogins,
           report,
           config,
-          caps: deploymentCaps(this.env),
           caller: { run: runId, step: stepName },
           website: websiteUrl(this.env.WEBSITE_URL),
         });

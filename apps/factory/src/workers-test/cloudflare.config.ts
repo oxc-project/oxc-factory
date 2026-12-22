@@ -197,8 +197,6 @@ export default defineConfig({
        */
       FACTORY_MAX_INSTANCE: bindings.text("standard-4"),
       FACTORY_MAX_BUILD_MS: bindings.text(String(30 * 60 * 1000)),
-      // The filing cap, as in production: a test's repository asks for no more than this a day.
-      FACTORY_MAX_FILED_PER_DAY: bindings.text("5"),
       FACTORY_MAX_CACHE_BYTES: bindings.text(String(20 * 1024 ** 3)),
       /**
        * The sandbox backends a repository may ask for, as in production: both here, so the tests

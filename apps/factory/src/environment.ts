@@ -2,8 +2,8 @@
  * A repository's own config: `.agents/environment.json` on its default branch. It holds what the
  * factory would otherwise hard-code for every project: the sandbox's backend, instance and build
  * limit, the checks a change must pass, the build cache, the pull request's title and body, the
- * issue labels, which comments re-run triage, the bug fast path, the agents' switches, how many
- * issues self-filing may file in a day, the review's scope and shadow mode. Its `setup` key names
+ * issue labels, which comments re-run triage, the bug fast path, the agents' switches, the
+ * review's scope and shadow mode. Its `setup` key names
  * a script the factory runs once on a clone of the default branch and then snapshots, so later
  * runs restore the set-up workspace instead of cloning and installing from nothing.
  *
@@ -85,17 +85,6 @@ export const MIN_BUILD_MS = 60 * 1000;
  * deployment caps it further (`FACTORY_MAX_BUILD_MS`).
  */
 export const MAX_BUILD_MS = 45 * 60 * 1000;
-
-/**
- * The issues the factory may file itself for a repository in a day: q4's budget of 5, with 2
- * more kept for `main:red` and a stuck run, which no other find may use up. A repository may ask
- * for fewer (`self_filing_max_per_day`), and a deployment caps it (`FACTORY_MAX_FILED_PER_DAY`).
- */
-export const DEFAULT_FILED_PER_DAY = 5;
-/** The fewest issues a repository may ask to have filed in a day. */
-export const MIN_FILED_PER_DAY = 1;
-/** The most it may ask for: the tracker is for the problems the factory finds, not a log. */
-export const MAX_FILED_PER_DAY = 20;
 
 /** Today's limit for one check, in ms: the 30 minutes `verify()` gives `vp run ready`. */
 export const DEFAULT_CHECK_MS = 30 * 60 * 1000;
@@ -511,17 +500,6 @@ const configFields = {
       triage: true,
       self_filing: false,
     })),
-  /**
-   * The most issues the factory may file itself for the repository in a day, besides the 2 it
-   * keeps for `main:red` and a stuck run. A deployment caps it (`FACTORY_MAX_FILED_PER_DAY`), so
-   * the key only lowers that cap (`filedPerDay()`).
-   */
-  self_filing_max_per_day: z
-    .number()
-    .int()
-    .min(MIN_FILED_PER_DAY)
-    .max(MAX_FILED_PER_DAY)
-    .default(DEFAULT_FILED_PER_DAY),
   /** What the review agent handles. */
   review: z
     .strictObject({
@@ -583,7 +561,21 @@ export type ParsedEnvironment =
   | { ok: true; environment: Environment }
   | { ok: false; error: string };
 
-/** Parses and validates the file's text. */
+/**
+ * Config keys the factory once read and reads no more. A file that still sets one stays valid:
+ * `parseEnvironment()` drops the key before the strict schema reads the file, so an older file
+ * never leaves a repository unserved with every agent off, and `unreadConfigKeys()` names the key
+ * in its warning. `self_filing_max_per_day` was the day's cap on self-filed issues, which is gone.
+ */
+export const RETIRED_CONFIG_KEYS: ReadonlySet<string> = new Set(["self_filing_max_per_day"]);
+
+/** `json` without the keys `RETIRED_CONFIG_KEYS` lists, when it is an object; else as it is. */
+function withoutRetiredKeys(json: unknown): unknown {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) return json;
+  return Object.fromEntries(Object.entries(json).filter(([key]) => !RETIRED_CONFIG_KEYS.has(key)));
+}
+
+/** Parses and validates the file's text. A retired key is dropped, not refused. */
 export function parseEnvironment(text: string): ParsedEnvironment {
   const bytes = new TextEncoder().encode(text).length;
   if (bytes > MAX_ENVIRONMENT_BYTES) {
@@ -595,7 +587,7 @@ export function parseEnvironment(text: string): ParsedEnvironment {
   } catch (error) {
     return { ok: false, error: `not JSON: ${String(error)}` };
   }
-  const parsed = environmentSchema.safeParse(json);
+  const parsed = environmentSchema.safeParse(withoutRetiredKeys(json));
   if (!parsed.success) {
     return {
       ok: false,
@@ -622,15 +614,18 @@ const READ_CONFIG_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The config keys the file's raw JSON names that nothing reads yet. It reads the raw JSON, never
- * the parsed environment: `parseEnvironment()` fills every config key with its default, so the
- * parsed environment names them all on every run. A file holding only the environment's own keys
- * (`setup`, `env`, `cache_key_files`) names none.
+ * The config keys the file's raw JSON names that nothing reads yet, and the retired keys it still
+ * sets (`RETIRED_CONFIG_KEYS`), which nothing reads either. It reads the raw JSON, never the
+ * parsed environment: `parseEnvironment()` fills every config key with its default and drops the
+ * retired ones, so the parsed environment names them all on every run and a retired key never.
+ * A file holding only the environment's own keys (`setup`, `env`, `cache_key_files`) names none.
  */
 export function unreadConfigKeys(raw: unknown): string[] {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
   return Object.keys(raw).filter(
-    (key) => Object.hasOwn(configFields, key) && !READ_CONFIG_KEYS.has(key),
+    (key) =>
+      (Object.hasOwn(configFields, key) && !READ_CONFIG_KEYS.has(key)) ||
+      RETIRED_CONFIG_KEYS.has(key),
   );
 }
 
@@ -649,8 +644,6 @@ export interface DeploymentCaps {
   maxInstance: InstanceName;
   /** The longest environment build, in ms. */
   maxBuildMs: number;
-  /** The most issues the factory may file for one repository in a day. */
-  maxFiledPerDay: number;
   /** The largest build cache the deployment stores for one repository, in bytes. */
   maxCacheBytes: number;
   /**
@@ -661,12 +654,10 @@ export interface DeploymentCaps {
 }
 
 /** What a deployment that sets no cap binding allows: the largest standard instance, 30 minutes
- * of environment build, q4's budget of filed issues, a cache that fits the sandbox's 20 GB disk,
- * and the container only. */
+ * of environment build, a cache that fits the sandbox's 20 GB disk, and the container only. */
 export const DEFAULT_CAPS: DeploymentCaps = {
   maxInstance: "standard-4",
   maxBuildMs: 30 * 60 * 1000,
-  maxFiledPerDay: DEFAULT_FILED_PER_DAY,
   maxCacheBytes: 20 * 1024 ** 3,
   sandboxBackends: [DEFAULT_SANDBOX_BACKEND],
 };
@@ -675,7 +666,6 @@ export const DEFAULT_CAPS: DeploymentCaps = {
 export interface CapBindings {
   FACTORY_MAX_INSTANCE?: string;
   FACTORY_MAX_BUILD_MS?: string;
-  FACTORY_MAX_FILED_PER_DAY?: string;
   FACTORY_MAX_CACHE_BYTES?: string;
   /** The sandbox backends a repository may ask for, comma separated, such as `container,runner`. */
   FACTORY_SANDBOX_BACKENDS?: string;
@@ -701,13 +691,11 @@ function sandboxBackendsOf(binding: string | undefined): SandboxBackend[] {
 /**
  * The deployment's caps, from its bindings. A binding that is absent, empty or not a value the
  * factory can enforce falls back to `DEFAULT_CAPS`; a build limit above `MAX_BUILD_MS` is cut to
- * it, so no cap lets a build outrun the prepare step, and a filing cap above
- * `MAX_FILED_PER_DAY` is cut to it.
+ * it, so no cap lets a build outrun the prepare step.
  */
 export function deploymentCaps(bindings: CapBindings): DeploymentCaps {
   const instance = bindings.FACTORY_MAX_INSTANCE?.trim();
   const buildMs = Number(bindings.FACTORY_MAX_BUILD_MS?.trim() ?? "");
-  const filedPerDay = Number(bindings.FACTORY_MAX_FILED_PER_DAY?.trim() ?? "");
   const cacheBytes = Number(bindings.FACTORY_MAX_CACHE_BYTES?.trim() ?? "");
   return {
     maxInstance: (INSTANCE_NAMES as readonly string[]).includes(instance ?? "")
@@ -717,10 +705,6 @@ export function deploymentCaps(bindings: CapBindings): DeploymentCaps {
       Number.isInteger(buildMs) && buildMs >= MIN_BUILD_MS
         ? Math.min(buildMs, MAX_BUILD_MS)
         : DEFAULT_CAPS.maxBuildMs,
-    maxFiledPerDay:
-      Number.isInteger(filedPerDay) && filedPerDay >= MIN_FILED_PER_DAY
-        ? Math.min(filedPerDay, MAX_FILED_PER_DAY)
-        : DEFAULT_CAPS.maxFiledPerDay,
     maxCacheBytes:
       Number.isInteger(cacheBytes) && cacheBytes > 0 ? cacheBytes : DEFAULT_CAPS.maxCacheBytes,
     sandboxBackends: sandboxBackendsOf(bindings.FACTORY_SANDBOX_BACKENDS),
@@ -776,17 +760,6 @@ export function sandboxLimits(
     instance: fits ? config.instance : caps.maxInstance,
     buildMs: Math.min(config.build_timeout_ms, caps.maxBuildMs),
   };
-}
-
-/**
- * The issues the factory may file itself for a repository in a day: the repository's own cap,
- * cut to the deployment's, so a repository only lowers it.
- */
-export function filedPerDay(
-  config: Pick<RepositoryConfig, "self_filing_max_per_day">,
-  caps: DeploymentCaps,
-): number {
-  return Math.min(config.self_filing_max_per_day, caps.maxFiledPerDay);
 }
 
 /** What `prepare()` needs to build or restore a repository's environment. */

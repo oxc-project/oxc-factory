@@ -1,10 +1,9 @@
 /**
  * The sweep's stuck runs in workerd: the live path from a board's `status.json` and a build
  * agent's progress record, through the one filing helper (`src/filing/step.ts`), to the issue a
- * writer reads. What is shown here is the budget: a stuck run spends the day's normal budget
- * first, and the reserved one once that is spent; a repeat of the same run opens no second issue;
- * and the issue closes once the run has ended, which is what the object's record of the filed
- * runs is for.
+ * writer reads. What is shown here is that each stuck run opens its own issue, with no day's cap;
+ * a repeat of the same run opens no second issue; and the issue closes once the run has ended,
+ * which is what the object's record of the filed runs is for.
  *
  * The rules themselves — each stage's limit, what a run waiting for a slot looks like, and the
  * tasks a `status.json` names — are unit-tested beside them (`src/sweep/stuck.test.ts`).
@@ -54,12 +53,11 @@ function runOf(task: string): string {
     : `build-${BOARD}-${task}-${tag}-a1`;
 }
 
-/** The repository's config, as the sweep reads it: self filing on, with the day's cap and checks. */
-function configText(cap: number): string {
+/** The repository's config, as the sweep reads it: self filing on, with its checks. */
+function configText(): string {
   return JSON.stringify({
     setup: "vp install",
     agents: { self_filing: true },
-    self_filing_max_per_day: cap,
     checks: {
       full: { command: "vp run ready", timeout_ms: 30 * MINUTE },
       fix: { command: "vp run ready:changed", timeout_ms: 20 * MINUTE },
@@ -240,10 +238,9 @@ describe("the sweep's stuck runs in workerd", () => {
     return result.repos[0]!;
   }
 
-  it("files a stuck run from the normal budget first, then the reserved one, and closes both", async () => {
-    // A day with room for one issue, and two runs that will not finish: the second one is what
-    // the reserved budget is kept for.
-    await seedRepository(configText(1));
+  it("files each stuck run as its own issue, and closes both", async () => {
+    // Two runs that will not finish: one issue each, with no day's cap.
+    await seedRepository(configText());
     await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
     await seedBoard();
     await seedProgress(BUILDING, running(BUILDING));
@@ -252,8 +249,6 @@ describe("the sweep's stuck runs in workerd", () => {
     const first = swept(await sweep(TICK));
     expect(first.stuck).toMatchObject({ closed: [] });
     expect(first.stuck.filed).toHaveLength(2);
-    // The first run spent the normal budget, the second the reserved one.
-    expect(await filing().ledger()).toMatchObject({ normal: 1, reserved: 1 });
     expect(created()).toBe(2);
 
     // Each run's key recorded the issue the factory filed for it, in its own words.
@@ -279,7 +274,6 @@ describe("the sweep's stuck runs in workerd", () => {
     const repeated = swept(await sweep(TICK + HOUR));
     expect(repeated.stuck.filed).toEqual(issues);
     expect(created()).toBe(2);
-    expect(await filing().ledger()).toMatchObject({ normal: 1, reserved: 1 });
 
     // Both runs end: the next sweep closes their issues, and forgets them.
     await seedProgress(
@@ -307,7 +301,7 @@ describe("the sweep's stuck runs in workerd", () => {
     // A bump board's direction issue is the weekly upgrade issue the App filed itself, so the
     // no-chains rule comments the stuck report there instead of filing an issue of its own. That
     // issue is the board's: the sweep must never close it, or the board stops.
-    await seedRepository(configText(5));
+    await seedRepository(configText());
     seedAppIssue();
     await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
     await seedBoard(boardText("bump"));
@@ -337,7 +331,7 @@ describe("the sweep's stuck runs in workerd", () => {
   });
 
   it("gives a bump board's run its three hours, so a healthy weekly upgrade is not stuck", async () => {
-    await seedRepository(configText(5));
+    await seedRepository(configText());
     await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
     await seedBoard(boardText("bump"));
     // Two and a half hours into the implement turn: past a build's limit, inside a bump's.

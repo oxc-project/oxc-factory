@@ -16,7 +16,7 @@ import { isOwnLogin } from "../app-logins.ts";
 import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import { websiteUrl } from "../build/progress.ts";
-import { deploymentCaps, readRepositoryConfig } from "../environment.ts";
+import { readRepositoryConfig } from "../environment.ts";
 import { incompleteReviewReport } from "../filing/report.ts";
 import { fileReport } from "../filing/step.ts";
 import {
@@ -605,7 +605,6 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
                 why,
               }),
               config,
-              caps: deploymentCaps(this.env),
               caller: { run: runId, step: "post-incomplete" },
               website: websiteUrl(this.env.WEBSITE_URL),
             });

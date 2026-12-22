@@ -7,7 +7,7 @@
  *
  * The key is on the kind and the source, and on the issue, task, pull request and revision the
  * report is about: task ids such as `t01` repeat on every board, and a new revision of a board is
- * a new problem. `text.ts` writes a report out, `budget.ts` caps the day's issues, and
+ * a new problem. `text.ts` writes a report out, `budget.ts` keeps the day's notes, and
  * `decide.ts` puts the three together.
  */
 import type { FailureWhy } from "../build/progress.ts";
