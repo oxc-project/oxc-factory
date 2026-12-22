@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 2
+      "tasks": 3
     },
     "needs_person": {
       "tasks": 0,
@@ -77,12 +77,6 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/workers-test/workflows/triage.test.ts"
-        ],
-        "pr": null
-      },
       "state": "waiting"
     },
     {
@@ -98,7 +92,7 @@
       "pr": 385,
       "reason": null,
       "run_key": "44ceed4beaacf71f613e4a33bea86119335adc05",
-      "state": "in-review"
+      "state": "merged"
     },
     {
       "attempt": 0,
