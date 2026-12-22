@@ -15,7 +15,7 @@
       "tasks": 5
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 10
     }
   },
@@ -79,9 +79,9 @@
       "head": "7bfe9ef27b3bf34399b54d540538b7e5bc8a9930",
       "id": "t04",
       "pr": 390,
-      "reason": null,
+      "reason": "someone else committed to its branch",
       "review_counted": "7bfe9ef27b3bf34399b54d540538b7e5bc8a9930",
-      "state": "ready"
+      "state": "needs-person"
     },
     {
       "attempt": 1,
@@ -126,6 +126,8 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/advance.test.ts",
+          "apps/factory/src/plan/advance.ts",
           "apps/factory/src/plan/webhook.test.ts",
           "apps/factory/src/plan/webhook.ts",
           "apps/factory/src/workers-test/fakes/github.ts"
@@ -148,6 +150,7 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/schedule.ts",
           "apps/factory/src/review/planned.test.ts",
           "apps/factory/src/review/planned.ts",
           "apps/factory/src/workers-test/workflows/fix-command.test.ts"
@@ -168,6 +171,13 @@
       "id": "t09",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/advance.test.ts",
+          "apps/factory/src/plan/advance.ts"
+        ],
+        "pr": 399
+      },
       "state": "waiting"
     },
     {
