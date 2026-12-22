@@ -141,10 +141,11 @@
         "README.md",
         "docs/onboarding/oxc/README.md"
       ],
-      "brief": "The docs still describe the old switch and its \"deploy the sweep first\" warning (#384's Done when). Build after t01 to t03 merged, so the clone holds their code.\n\nRead first: `docs/agents/self-filing.md` (the whole page: what the switch covers, the sweep's steps, the hold, \"Turning it on\"); `docs/agents/environments.md` (the `agents` row and the `agents.self_filing` paragraphs); `AGENTS.md` (the `src/filing/` and `src/sweep/` code map entries, the `self-filing` rules — the hold and sweep bullets — and the scheduler's hold bullet in the plan rules); `README.md` (the paragraph on the issues the factory files itself, the `SWEEP_WORKFLOW` binding row, and the served-repositories paragraph); `docs/onboarding/oxc/README.md` (the Agents bullet).\n\nWrite the narrower switch everywhere, in simple English:\n\n- `agents.self_filing` covers only `main:red`, `env:broken` and `idle`, the kinds that open in the repository itself. It stays off by default.\n- The factory's own failures — `build`, `plan`, `review`, `stuck`, `command` — always file in the factory's own repository, whatever the switch says; a report filed away from the repository it is about names its issues `owner/repo#12` in code.\n- The wait on a red default branch is always kept, and two green sweeps in a row release it and wake the boards; with the switch off there is just no issue.\n- The warning to turn the switch on only once the sweep is deployed is gone: the sweep is deployed, and the hold no longer depends on the switch.\n- In `docs/onboarding/oxc/`, `environment.json` stays exactly as it is; only the README's Agents bullet changes, to say what the switch covers. This task changes no code: the code comments belong to t01 to t03.",
+      "brief": "The docs still describe the old switch and its \"deploy the sweep first\" warning (#384's Done when). Build after t01 to t03 merged, so the clone holds their code.\n\nRead first: `docs/agents/self-filing.md` (the whole page: what the switch covers, the \"No chains\" bullet, the sweep's steps, the hold, \"Turning it on\"); `docs/agents/environments.md` (the `agents` row and the `agents.self_filing` paragraphs); `AGENTS.md` (the `src/filing/` and `src/sweep/` code map entries, the `self-filing` rules — the hold and sweep bullets — and the scheduler's hold bullet in the plan rules); `README.md` (the paragraph on the issues the factory files itself, the `SWEEP_WORKFLOW` binding row, and the served-repositories paragraph); `docs/onboarding/oxc/README.md` (the Agents bullet).\n\nWrite the narrower switch everywhere, in simple English:\n\n- `agents.self_filing` covers only `main:red`, `env:broken` and `idle`, the kinds that open in the repository itself. It stays off by default.\n- The factory's own failures — `build`, `plan`, `review`, `stuck`, `command` — always file in the factory's own repository, whatever the switch says; a report filed away from the repository it is about names its issues `owner/repo#12` in code.\n- The \"No chains\" bullet in `docs/agents/self-filing.md` gains the switch-off case (#384 item 5): in another repository with `agents.self_filing` off, a report about an issue the factory opened there — the weekly upgrade's, say — files in the factory's own repository instead of a comment on that issue, even when an earlier failure was commented there. In the factory's own repository the chain comment stays, whatever the switch says. Check the `chainIssue()` handling t01 merged, and keep the bullet's other cases true to it.\n- The wait on a red default branch is always kept, and two green sweeps in a row release it and wake the boards; with the switch off there is just no issue.\n- The warning to turn the switch on only once the sweep is deployed is gone: the sweep is deployed, and the hold no longer depends on the switch.\n- In `docs/onboarding/oxc/`, `environment.json` stays exactly as it is; only the README's Agents bullet changes, to say what the switch covers. This task changes no code: the code comments belong to t01 to t03.",
       "done": [
         "`vp run ready` passes.",
         "`docs/agents/self-filing.md` says the switch covers only `main:red`, `env:broken` and `idle`, the five kinds always file in the factory's own repository, the hold is always kept, and the \"deploy the sweep first\" step is gone.",
+        "`docs/agents/self-filing.md`'s \"No chains\" bullet says that in another repository with `agents.self_filing` off, a report about an issue the factory opened there files in the factory's own repository instead of a comment on that issue; in the factory's own repository the chain comment stays.",
         "`docs/agents/environments.md`, `README.md` and `docs/onboarding/oxc/README.md` describe the narrower switch, and `docs/onboarding/oxc/environment.json` is byte for byte unchanged.",
         "`AGENTS.md`'s `self-filing` rules, the scheduler's hold bullet and the `src/filing/` and `src/sweep/` code map entries match the new behavior."
       ],
@@ -157,6 +158,22 @@
   "settled": [],
   "replan": false,
   "answers_read_through": 0,
+  "amend": [
+    {
+      "comment": 7946629028,
+      "by": "Dunqing",
+      "run": "amend-384-actions-51030494290",
+      "record": {
+        "named": [
+          "t04"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
+    }
+  ],
+  "plans_read_through": 7946629028,
   "what_changed": {
     "previous_sha": "47f91e7cf396ee5bd55413b8763a4a1caa918bac",
     "summary": true,
