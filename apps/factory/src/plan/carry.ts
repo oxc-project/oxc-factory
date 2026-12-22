@@ -18,12 +18,14 @@ import { z } from "zod";
 import type { RepoPolicy } from "../policy.ts";
 import {
   BOARD_FILE,
+  MAX_COMMENT_REASON_CHARS,
   MAX_SETTLED,
   MAX_TASKS,
   amendEntrySchema,
   buildBy,
   issueText,
   mayOverlap,
+  mergeComments,
   planTaskOutput,
   stableJson,
   strictTask,
@@ -32,12 +34,14 @@ import {
   type ApprovalRecord,
   type Board,
   type BoardAnswer,
+  type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
   type BoardTask,
   type CarryRecord,
   type DirectionPin,
   type OptionLetter,
+  type ReadComment,
   type SettledEntry,
 } from "./board.ts";
 import { quotesWholeStatus, sameWords } from "./answers.ts";
@@ -46,9 +50,10 @@ import { quotesWholeStatus, sameWords } from "./answers.ts";
  * Most characters of any reason a carry re-plan gives: a follow-on's, an add's, a drop's, or the
  * broader change's. It is in the schema's description and checked by `checkCarry()`, never by the
  * schema, so a reason that is too long is an error the fix round can shorten instead of a parse
- * failure that ends the run.
+ * failure that ends the run. A comment record's reason shares the cap
+ * (`MAX_COMMENT_REASON_CHARS`): both are one short sentence on the board.
  */
-export const MAX_CARRY_REASON_CHARS = 200;
+export const MAX_CARRY_REASON_CHARS = MAX_COMMENT_REASON_CHARS;
 /** Most errors `checkCarry()` lists, so a broken output's comment stays readable. */
 const MAX_CARRY_ERRORS = 30;
 
@@ -451,7 +456,58 @@ export function carryRecord(carry: CarryPlan, named: readonly string[]): CarryRe
   };
 }
 
-/** What a carry re-plan merged into the previous board: the run that merged it, and the policy. */
+/**
+ * The comment records a carry publishes: each feedback comment, `applied` with the tasks the carry
+ * record names, and the author and body hash `read` holds for it — the comments the run read, or
+ * the previous board's records when the run's own list is not at hand. A comment `read` does not
+ * hold records nothing: without its body's hash the board cannot say that the comment it read is
+ * the one the carry applied, so a board from before the list existed records none of them.
+ */
+export function appliedCommentRecords(
+  feedback: readonly BoardFeedback[],
+  read: readonly ReadComment[],
+  record: CarryRecord,
+): BoardComment[] {
+  const known = new Map(read.map((comment) => [comment.id, comment]));
+  const records: BoardComment[] = [];
+  const seen = new Set<number>();
+  for (const item of feedback) {
+    if (seen.has(item.comment)) continue;
+    seen.add(item.comment);
+    const comment = known.get(item.comment);
+    if (comment === undefined) continue;
+    records.push({
+      id: comment.id,
+      by: comment.by,
+      sha256: comment.sha256,
+      outcome: { kind: "applied", tasks: [...record.named], direction: false },
+    });
+  }
+  return records;
+}
+
+/**
+ * The comment mark the merged board holds: the highest of the previous board's, the run's read
+ * point and the feedback's own comments. A carry run reads the quote-replies its feedback comes
+ * from, so the mark moves past them; a board whose records sit above its mark is one
+ * `checkBoard()` refuses. An amend passes neither a read point nor feedback, so the mark stays as
+ * it was, and undefined when the previous board had none.
+ */
+function commentMark(
+  previous: number | undefined,
+  readThrough: number | undefined,
+  feedback: readonly BoardFeedback[],
+): number | undefined {
+  const marks = [previous, readThrough, ...feedback.map((item) => item.comment)].filter(
+    (id): id is number => id !== undefined,
+  );
+  return marks.length === 0 ? undefined : Math.max(...marks);
+}
+
+/**
+ * What a carry re-plan merged into the previous board: the run that merged it, the policy, and
+ * what the run read of the issue's comments.
+ */
 export interface CarryMergeInput {
   /** The board the feedback was written on. */
   previous: Board;
@@ -463,6 +519,22 @@ export interface CarryMergeInput {
   policy: RepoPolicy;
   /** The new run's mark, the commit it planned on, and the direction pin it planned for. */
   run: { plan_run: string; planned_at: string; base_sha: string; direction: DirectionPin };
+
+  /**
+   * What this run read of the issue's comments: the last comment id it read, which the board's
+   * `comments_read_through` becomes, and the comments it read, whose authors and body hashes the
+   * feedback's records take. Absent on a run that read none, and on an amend, which never moves
+   * the comment mark.
+   */
+  comments?: CommentRead;
+}
+
+/** What a run read of the issue's writer comments (`CarryMergeInput.comments`). */
+export interface CommentRead {
+  /** The last issue comment id the run read, in full. */
+  read_through: number;
+  /** The comments the run read, each with its author and body hash. */
+  comments?: readonly ReadComment[];
 }
 
 /** `task` as the board holds it, with who builds it from `policy` as a plan run sets it. */
@@ -482,7 +554,9 @@ function built(task: CarryTask, policy: RepoPolicy): BoardTask {
  * `planned_at`, `base_sha` and direction pin, and the previous board's `answers_read_through` and
  * `questions_round` and its `settled` questions; it waits for no re-plan and starts with no
  * feedback. It also holds the carry record (`carryRecord()`), for the renders that show what
- * changed.
+ * changed, and the comment record: the previous board's records with one `applied` entry per
+ * feedback comment (`appliedCommentRecords()`), and `comments_read_through` moved to the run's
+ * read point, so no record sits above the mark (`checkBoard()`).
  *
  * A declaration of a broader change merges nothing: the run comments instead.
  */
@@ -502,6 +576,15 @@ export function mergeCarry(input: CarryMergeInput): Board {
     const kept = question.tasks.filter((id) => !dropped.has(id));
     return kept.length === question.tasks.length ? question : { ...question, tasks: kept };
   });
+  const record = carryRecord(
+    carry,
+    feedback.map((item) => item.task),
+  );
+  const comments = mergeComments(
+    previous.comments,
+    appliedCommentRecords(feedback, input.comments?.comments ?? previous.comments ?? [], record),
+  );
+  const mark = commentMark(previous.comments_read_through, input.comments?.read_through, feedback);
   return {
     version: 1,
     repo: previous.repo,
@@ -523,10 +606,11 @@ export function mergeCarry(input: CarryMergeInput): Board {
     ...(previous.questions_round !== undefined
       ? { questions_round: previous.questions_round }
       : {}),
-    carry: carryRecord(
-      carry,
-      feedback.map((item) => item.task),
-    ),
+    carry: record,
+    // The comment record moves with the run that read the comments: the feedback's own
+    // quote-replies sit above the previous mark, so it moves past them.
+    ...(mark === undefined ? {} : { comments_read_through: mark }),
+    ...(comments.length === 0 ? {} : { comments }),
   };
 }
 
@@ -1043,8 +1127,11 @@ export interface AmendInput {
  * board's `direction`, `base_sha`, `plan_run` and `planned_at`, so the direction pin its approval
  * was given for stands, and the previous board's `carry` record, which is the last re-plan's. Its
  * own record goes on the cumulative `amend` list, after the earlier amends', with the comment, its
- * author and the run, and `plans_read_through` advances to `readThrough`. `task` names the task the
- * comment names, so the record lists it; an add names none, so it changes no other task.
+ * author and the run, and `plans_read_through` advances to `readThrough`. It keeps the previous
+ * board's `comments` and `comments_read_through` as they were: `mergeCarry()` gets no feedback and
+ * no read point, so an amend never moves the comment mark, which belongs to the plan runs. `task`
+ * names the task the comment names, so the record lists it; an add names none, so it changes no
+ * other task.
  */
 export function mergeAmend(input: {
   previous: Board;

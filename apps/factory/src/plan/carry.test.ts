@@ -1,21 +1,26 @@
 import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import { recommendedAnswers } from "./answers.ts";
-import type {
-  AmendEntry,
-  ApprovalRecord,
-  Board,
-  BoardAnswer,
-  BoardFeedback,
-  BoardQuestion,
-  BoardTask,
-  CarryRecord,
-  SettledEntry,
+import {
+  checkBoard,
+  planFields,
+  type AmendEntry,
+  type ApprovalRecord,
+  type Board,
+  type BoardAnswer,
+  type BoardComment,
+  type BoardFeedback,
+  type BoardQuestion,
+  type BoardTask,
+  type CarryRecord,
+  type ReadComment,
+  type SettledEntry,
 } from "./board.ts";
 import {
   MAX_CARRY_REASON_CHARS,
   amendBoardErrors,
   amendCarry,
+  appliedCommentRecords,
   carryBoardErrors,
   carryOutputSchema,
   carryRecord,
@@ -27,7 +32,9 @@ import {
   mergeCarry,
   type CarryOutput,
   type CarryPlan,
+  type CommentRead,
 } from "./carry.ts";
+import { checkPlan } from "./fit.ts";
 
 const SHA = "a".repeat(40);
 const NEXT = "b".repeat(40);
@@ -1213,5 +1220,180 @@ describe("mergeCarry and the settled list", () => {
     });
     expect(merged.settled).toEqual(settled);
     expect(merged.settled).toBe(previous.settled);
+  });
+});
+
+describe("appliedCommentRecords", () => {
+  const read: ReadComment = { id: 12, by: "writer", sha256: "e".repeat(64) };
+  const record: CarryRecord = { named: ["t01", "t02"], follow_ons: [], adds: [], drops: [] };
+
+  it("records applied for each feedback comment, with the tasks the carry record names", () => {
+    expect(appliedCommentRecords([FEEDBACK], [read], record)).toEqual([
+      {
+        id: 12,
+        by: "writer",
+        sha256: "e".repeat(64),
+        outcome: { kind: "applied", tasks: ["t01", "t02"], direction: false },
+      },
+    ]);
+  });
+
+  it("records a comment once, and nothing for one whose body hash it does not hold", () => {
+    const twice = [FEEDBACK, { ...FEEDBACK, task: "t02" }];
+    expect(appliedCommentRecords(twice, [read], record)).toHaveLength(1);
+    // A board from before the list existed holds no hash for the comment: it records none.
+    expect(appliedCommentRecords([FEEDBACK], [], record)).toEqual([]);
+  });
+});
+
+describe("the comment record a carry publishes", () => {
+  const READ: ReadComment = { id: FEEDBACK.comment, by: FEEDBACK.by, sha256: "e".repeat(64) };
+  const KEPT: BoardComment = {
+    id: 9,
+    by: "alice",
+    sha256: "f".repeat(64),
+    outcome: { kind: "declined", reason: "The plan keeps it" },
+  };
+
+  /** The previous board, its comment record holding comment 9 and the feedback's own comment. */
+  function previous(extra: Partial<Board> = {}): Board {
+    return board(TASKS, {
+      comments: [KEPT, { ...READ, outcome: { kind: "not read", reason: "No time" } }],
+      comments_read_through: FEEDBACK.comment,
+      ...extra,
+    });
+  }
+
+  /** The board the feedback's re-plan merges into `before`, with what the run read of the comments. */
+  function merged(before: Board, comments?: CommentRead): Board {
+    const checked = checkCarry(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      before,
+      [FEEDBACK],
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    return mergeCarry({
+      previous: before,
+      feedback: [FEEDBACK],
+      carry: checked.carry,
+      policy: NO_POLICY,
+      run: {
+        plan_run: "plan-2-new",
+        planned_at: LATER,
+        base_sha: NEXT,
+        direction: before.direction,
+      },
+      ...(comments === undefined ? {} : { comments }),
+    });
+  }
+
+  it("records applied for the feedback comment, with the tasks the carry record names", () => {
+    const after = merged(previous(), { read_through: 20, comments: [READ] });
+    expect(after.carry).toEqual({ named: ["t01"], follow_ons: [], adds: [], drops: [] });
+    expect(after.comments).toEqual([
+      KEPT,
+      {
+        id: FEEDBACK.comment,
+        by: FEEDBACK.by,
+        sha256: "e".repeat(64),
+        outcome: { kind: "applied", tasks: ["t01"], direction: false },
+      },
+    ]);
+    expect(after.comments_read_through).toBe(20);
+  });
+
+  it("moves the mark past the feedback's own comment, which sits above the old one", () => {
+    // No read point: the run read the feedback's comment, so the mark moves to it.
+    const older = board(TASKS, {
+      comments: [{ ...KEPT, id: 3 }],
+      comments_read_through: 3,
+    });
+    const after = merged(older);
+    expect(after.comments_read_through).toBe(FEEDBACK.comment);
+    // The board holds no hash for the feedback's comment, so it records none of it; the mark
+    // still moves past it.
+    expect(after.comments?.map((entry) => entry.id)).toEqual([3]);
+    // The board is one checkBoard() keeps: no record sits above the mark.
+    expect(
+      checkBoard(JSON.stringify(after), { repo: after.repo, issue: after.issue }, NO_POLICY),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("keeps the previous board's records, and its settled list", () => {
+    const settled = [entry(question("q2"), answered(question("q2")))];
+    const before = previous({ settled });
+    const after = merged(before, { read_through: 20, comments: [READ] });
+    expect(after.comments?.[0]).toEqual(KEPT);
+    expect(after.settled).toEqual(settled);
+  });
+
+  it("gives the next run the outcome its check wants for the feedback comment", () => {
+    const before = board(TASKS);
+    const after = merged(before, { read_through: 20, comments: [READ] });
+    // The next run reads comment 12 again: the board the carry published says what it did with it.
+    expect(
+      checkPlan(
+        planFields(after),
+        NO_POLICY,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          previous: after,
+          comments: [READ],
+        },
+      ),
+    ).toMatchObject({ ok: true });
+    // Without the record the carry published, the same run is refused.
+    expect(
+      checkPlan(
+        planFields(after),
+        NO_POLICY,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          previous: before,
+          comments: [READ],
+        },
+      ).ok,
+    ).toBe(false);
+  });
+});
+
+describe("mergeAmend and the comment record", () => {
+  it("keeps the previous board's comments and mark: an amend moves neither", () => {
+    const comments: BoardComment[] = [1, 2, 3].map((id) => ({
+      id: 10 + id,
+      by: "alice",
+      sha256: "d".repeat(64),
+      outcome: { kind: "declined", reason: "The plan keeps it" },
+    }));
+    const previous = board(TASKS, { comments, comments_read_through: 13 });
+    const checked = checkCarry(
+      output({ tasks: [change("t01", "feedback", { title: "Task t01, fixed" })] }),
+      previous,
+      [FEEDBACK],
+    );
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const after = mergeAmend({
+      previous,
+      policy: NO_POLICY,
+      amend: {
+        comment: 21,
+        by: "alice",
+        run: "amend-42-21",
+        task: "t01",
+        carry: checked.carry,
+        readThrough: 21,
+      },
+    });
+    expect(after.comments).toEqual(comments);
+    expect(after.comments_read_through).toBe(13);
+    expect(after.plans_read_through).toBe(21);
   });
 });

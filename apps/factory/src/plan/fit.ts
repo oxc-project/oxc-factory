@@ -15,6 +15,8 @@ import {
   MAX_SETTLED,
   MAX_TASKS,
   TASK_CHANGE_FIELDS,
+  commentOutcomeProblem,
+  readCommentOutcomes,
   thousands,
   validatePlan,
   validateQuestions,
@@ -23,11 +25,14 @@ import {
   type Board,
   type BoardAnswer,
   type BoardChanges,
+  type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
+  type CommentOutcomeOutput,
   type PlanCheck,
   type QuestionsCheck,
   type QuestionsRevision,
+  type ReadComment,
   type SettledEntry,
   type ValidPlan,
 } from "./board.ts";
@@ -580,6 +585,64 @@ function questionHistory(
 }
 
 /**
+ * The previous board's comment records and mark, and the writer comments this run read: what the
+ * comment outcome check reads (`commentOutcomeErrors()`). A caller that passes none, as every
+ * caller did before the record existed, finds no comment without an outcome.
+ */
+export interface CommentHistory {
+  /** The previous board's `comments` and `comments_read_through`, when the plan had a board. */
+  previous?: {
+    comments?: readonly BoardComment[];
+    comments_read_through?: number;
+  };
+  /** The comments this run read, in id order: every one needs an outcome (`ReadComment`). */
+  comments: readonly ReadComment[];
+}
+
+/**
+ * Why the plan leaves a comment this run read without an outcome, or an empty list, for the fix
+ * round:
+ * - every comment `history` lists, which the run read, needs an outcome, unless the previous board
+ *   recorded it with the same body hash — the run read it again, and the board already says what it
+ *   did — or it sits at or below the previous board's mark and the board has no record of it, as a
+ *   board from before the record existed does;
+ * - an edited comment, whose hash no longer matches the board's record, counts as new again, so it
+ *   needs a fresh outcome;
+ * - an outcome that does not hold together (`commentOutcomeProblem()`), or two outcomes for one
+ *   comment, are refused too, so the board the run publishes is one `checkBoard()` keeps.
+ */
+function commentOutcomeErrors(
+  history: CommentHistory,
+  outcomes: readonly CommentOutcomeOutput[],
+): string[] {
+  const errors: string[] = [];
+  const given = new Set<number>();
+  for (const outcome of outcomes) {
+    const at = `comment ${outcome.comment}`;
+    if (given.has(outcome.comment)) errors.push(`${at}: the plan gives it more than one outcome`);
+    given.add(outcome.comment);
+    const problem = commentOutcomeProblem(outcome);
+    if (problem !== null) errors.push(`${at}: ${problem}`);
+  }
+  const recorded = new Map(
+    (history.previous?.comments ?? []).map((comment) => [comment.id, comment.sha256]),
+  );
+  const mark = history.previous?.comments_read_through ?? 0;
+  for (const comment of history.comments) {
+    if (given.has(comment.id)) continue;
+    const known = recorded.get(comment.id);
+    if (known === comment.sha256) continue;
+    if (known === undefined && comment.id <= mark) continue;
+    errors.push(
+      known === undefined
+        ? `comment ${comment.id}: the plan gives it no outcome, and this run read it after the previous board's mark (${mark}); say what the plan did with it, or that it did not read it, with the reason`
+        : `comment ${comment.id}: it changed since the previous board recorded it, so the plan says what it did with it now, or that it did not read it, with the reason`,
+    );
+  }
+  return errors;
+}
+
+/**
  * `validatePlan()`, then `statusSizeErrors()`: every check a planner's plan must pass before the
  * factory publishes it. `root`, `counts` and `paths` are what the plan run read at the commit the
  * planner read: the root's names, each task's area files for `MAX_TASK_FILES`, and every file's
@@ -595,6 +658,10 @@ function questionHistory(
  * a question whose answer the plan would drop (`droppedAnswerErrors()`) and a plan whose carried
  * settled list plus its questions pass `MAX_SETTLED`, and counts the settled list the published
  * board will show in its status comment. A plan run on a direction with no board passes none.
+ *
+ * `comments` is the previous board's comment records and the comments this run read: the check
+ * then also refuses a plan that leaves a comment it read without an outcome, or gives one that
+ * does not hold together (`commentOutcomeErrors()`). A plan run that reads no comments passes none.
  */
 export function checkPlan(
   input: unknown,
@@ -604,13 +671,18 @@ export function checkPlan(
   paths?: readonly string[],
   carry?: CarryCheckInput,
   previous?: PreviousQuestions,
+  comments?: CommentHistory,
 ): PlanCheck {
   const checked = validatePlan(input, policy, root, counts, paths);
   if (!checked.ok) return checked;
   const history = previous === undefined ? null : questionHistory(previous, checked.plan.questions);
+  const read = comments === undefined ? null : { history: comments, ...readCommentOutcomes(input) };
   const errors = [
     ...(carry === undefined ? [] : carryBoardErrors({ ...carry, plan: checked.plan })),
     ...(history === null ? [] : history.errors),
+    ...(read === null
+      ? []
+      : [...read.errors, ...commentOutcomeErrors(read.history, read.outcomes)]),
     ...statusSizeErrors(
       history === null ? checked.plan : { ...checked.plan, settled: history.settled },
     ),
@@ -629,6 +701,10 @@ export function checkPlan(
  * question whose answer the round would drop, and a carried settled list plus the round's
  * questions that pass `MAX_SETTLED`, and counts the settled list the revision will show. When
  * `previous` is null, the round reads the same board from `history`.
+ *
+ * `comments` is the previous board's comment records and the comments this run read: a questions
+ * round reads the comments too, so its check refuses a plan that leaves one without an outcome as
+ * `checkPlan()` does (`commentOutcomeErrors()`).
  */
 export function checkQuestions(
   input: unknown,
@@ -639,6 +715,7 @@ export function checkQuestions(
     settled?: readonly SettledEntry[];
   } | null = null,
   history: PreviousQuestions | null = null,
+  comments: CommentHistory | null = null,
 ): QuestionsCheck {
   const board = previous ?? history?.previous ?? null;
   const checked = validateQuestions(input, previousRound, (question) =>
@@ -647,8 +724,12 @@ export function checkQuestions(
   if (!checked.ok || checked.revision === null) return checked;
   const checkedHistory =
     history === null ? null : questionHistory(history, checked.revision.questions);
+  const read = comments === null ? null : { history: comments, ...readCommentOutcomes(input) };
   const errors = [
     ...(checkedHistory === null ? [] : checkedHistory.errors),
+    ...(read === null
+      ? []
+      : [...read.errors, ...commentOutcomeErrors(read.history, read.outcomes)]),
     ...questionsSizeErrors(checked.revision, checkedHistory?.settled ?? []),
   ];
   return errors.length > 0 ? { ok: false, errors } : checked;
