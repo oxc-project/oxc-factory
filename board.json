@@ -17,7 +17,6 @@
     "Closing the factory's pull requests when their issue is closed: #376.",
     "One status comment per issue: #256."
   ],
-  "picks": [],
   "tasks": [
     {
       "id": "t01",
@@ -137,7 +136,7 @@
         "apps/factory/src/build/progress.test.ts",
         "apps/factory/src/workers-test/workflows/build.test.ts"
       ],
-      "brief": "The build's half of the direction's changes 2 and 4. Read `#loadTask` in `apps/factory/src/build/workflow.ts` (line 1370) and the `pull-request` step (line 1083) first. The step calls `#loadTask()` again, live, at line 1129 — put the new checks before that call (the review's other choice, seeding an approved board in the workflow tests, is not needed then).\n\n`readApprovedBoard()` already reads `approval.json`: carry into `LoadedTask` (line 184) whether the board is a fast-path one (`approval.by === BUG_HAND_OFF`, `plan/implement.ts`). Per the review's kept answer, the checks below apply only to those boards; a board a writer approved builds as it does today.\n\nIn the `pull-request` step, before the `#loadTask()` re-read:\n\n- **The changed paths.** Every path the run changed must match a `triage.fast_path_paths` pattern from `this.agent.repositoryConfig()`, which the build already reads in its `read-config` step (`withinPattern()` in `src/policy.ts` again; without the key every path counts). Per the review, this check runs on every round, a fix round's too. If a path does not match, no pull request opens and the task goes to a person: `failed(reason, false, ...)` with a new `FailureWhy` kind in `build/progress.ts`, and `failurePhrase()` naming it.\n- **One more look, read live, only when the run would open a new pull request** — `fix` is null. A fix round's pull request is already open, so an assignee added during review must not fail the round; the changed-path check above still runs on it. The look checks that the issue is still open, has no assignee, and that no open pull request closes it (t02's module, whose branch-and-head-repository rule leaves out the build's own `factory/build-<issue>-<task>` pull request). If one of them stops the run, no pull request opens: on an open issue the task goes to a person with the reason; on a closed issue the run just ends, the way the `pr-not-open` case returns a `superseded` end.\n- **The reasons a person sees.** Per the review, three new `FailureWhy` kinds in `progress.ts` — a path outside the area, an assignee, and another pull request with its number — each with its own phrase in `failurePhrase()` and a `progress.test.ts` case.\n\nKeep the existing checks (area, forbidden, sensitive, other-pr) as they are: these rules only narrow the fast path. Tests in `workers-test/workflows/build.test.ts`: the mocked `load-task` result carries the fast-path mark, the config is seeded through `.agents/environment.json` (`seedCommit`, as the `checks` case does), and the rest is seeded on the fake GitHub — a changed file outside the patterns; an assignee; a seeded pull request (`seedPullRequest`) whose body closes the issue; a closed issue (`seedIssue({state: \"closed\"})`); and a fix round on an assigned issue that still pushes.",
+      "brief": "The build's half of the direction's changes 2 and 4. Read `#loadTask` in `apps/factory/src/build/workflow.ts` (line 1370) and the `pull-request` step (line 1083) first. The step calls `#loadTask()` again, live, at line 1129 — put the new checks before that call. Tests whose runs stop at the new checks need no board; the fix round on an assigned issue that still pushes does, because its run goes on through that `#loadTask()` re-read.\n\n`readApprovedBoard()` already reads `approval.json`: carry into `LoadedTask` (line 184) whether the board is a fast-path one (`approval.by === BUG_HAND_OFF`, `plan/implement.ts`). Per the review's kept answer, the checks below apply only to those boards; a board a writer approved builds as it does today.\n\nIn the `pull-request` step, before the `#loadTask()` re-read:\n\n- **The changed paths.** Every path the run changed must match a `triage.fast_path_paths` pattern from `this.agent.repositoryConfig()`, which the build already reads in its `read-config` step (`withinPattern()` in `src/policy.ts` again; without the key every path counts). Per the review, this check runs on every round, a fix round's too. If a path does not match, no pull request opens and the task goes to a person: `failed(reason, false, ...)` with a new `FailureWhy` kind in `build/progress.ts`, and `failurePhrase()` naming it.\n- **One more look, read live, only when the run would open a new pull request** — `fix` is null. A fix round's pull request is already open, so an assignee added during review must not fail the round; the changed-path check above still runs on it. The look checks that the issue is still open, has no assignee, and that no open pull request closes it (t02's module, whose branch-and-head-repository rule leaves out the build's own `factory/build-<issue>-<task>` pull request). If one of them stops the run, no pull request opens: on an open issue the task goes to a person with the reason; on a closed issue the run just ends, the way the `pr-not-open` case returns a `superseded` end.\n- **The reasons a person sees.** Per the review, three new `FailureWhy` kinds in `progress.ts` — a path outside the area, an assignee, and another pull request with its number — each with its own phrase in `failurePhrase()` and a `progress.test.ts` case.\n\nKeep the existing checks (area, forbidden, sensitive, other-pr) as they are: these rules only narrow the fast path. Tests in `workers-test/workflows/build.test.ts`: the mocked `load-task` result carries the fast-path mark, the config is seeded through `.agents/environment.json` (`seedCommit`, as the `checks` case does), and the rest is seeded on the fake GitHub — a changed file outside the patterns; an assignee; a seeded pull request (`seedPullRequest`) whose body closes the issue; a closed issue (`seedIssue({state: \"closed\"})`); and a fix round on an assigned issue that still pushes. That last test's run goes past the new checks and on through the `#loadTask()` re-read, so it seeds an approved board as `seedApprovedBoard()` in `workers-test/workflows/fix-command.test.ts` does, with the task `fixing` — the round's `pr`, `head`, `fix_cause` and `fix_rounds`, as `namesRun()` checks. It seeds the round's pull request, as `seedBuildPull()` there does, and seeds the pull request's head with `authorLogin: \"oxc-factory[bot]\"` — with `committerLogin: \"web-flow\"`, which `isAppCommit()` reads with it, and the build branch pointing at that head, as `weekly-loop.test.ts` seeds a head of the App's own. Without them the re-read finds no board and the branch checks read someone else's commit, so the round never pushes.",
       "done": [
         "`vp run ready` passes.",
         "`build.test.ts`: a fast-path board whose changed files fall outside `triage.fast_path_paths` opens no pull request, and the task goes to a person with the reason.",
@@ -196,6 +195,22 @@
   "settled": [],
   "replan": false,
   "answers_read_through": 0,
+  "amend": [
+    {
+      "comment": 7943902545,
+      "by": "Dunqing",
+      "run": "amend-377-actions-51013956897",
+      "record": {
+        "named": [
+          "t05"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
+    }
+  ],
+  "plans_read_through": 7943902545,
   "what_changed": {
     "previous_sha": "641a0e30278225271e404b5151ea2404f04316da",
     "summary": true,
