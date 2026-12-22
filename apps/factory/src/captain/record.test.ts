@@ -4,10 +4,13 @@ import {
   MAX_WRITES,
   appendRecord,
   appendWrite,
+  attemptWrite,
   parseProofRecord,
   parseRecord,
   parseWrites,
   recordEntryOf,
+  writtenWrite,
+  writtenWrites,
   type CaptainRecordEntry,
   type CaptainWrite,
 } from "./record.ts";
@@ -69,6 +72,7 @@ describe("recordEntryOf", () => {
         needs: undefined,
       },
       reply: "https://github.com/oxc-project/oxc-factory/issues/7#issuecomment-1",
+      writes: [],
     });
     expect(recorded).toMatchObject({
       comment: 900,
@@ -91,6 +95,7 @@ describe("recordEntryOf", () => {
         needs: undefined,
       },
       reply: "https://github.com/oxc-project/oxc-factory/issues/7#issuecomment-1",
+      writes: [],
     });
     expect(recorded.findings).toEqual(["one", "two", "three", "four", "five"]);
   });
@@ -110,33 +115,87 @@ describe("parseProofRecord", () => {
   });
 });
 
+describe("the record entry's actions", () => {
+  it("lists what the run's write steps wrote, and not the attempts that wrote nothing", () => {
+    const recorded = recordEntryOf({
+      comment: 900,
+      at: "2026-12-11T10:00:00.000Z",
+      author: "alice",
+      text: "please fix it",
+      report: { answer: "Opened #13.", findings: [], needs: undefined },
+      reply: "https://github.com/oxc-project/oxc-factory/issues/7#issuecomment-1",
+      writes: [
+        attemptWrite("open_issue", 1),
+        writtenWrite("open_issue", 1, "opened #13"),
+        attemptWrite("triage", 2),
+      ],
+    });
+    expect(recorded.actions).toEqual([{ name: "open_issue", result: "opened #13" }]);
+  });
+});
+
 describe("appendWrite", () => {
   it("appends what one write step did, oldest first", () => {
-    const first = appendWrite([], { name: "open_issue", result: "opened #12" });
-    expect(first).toEqual([{ name: "open_issue", result: "opened #12" }]);
-    expect(appendWrite(first, { name: "implement_run", result: "added implement: run" })).toEqual([
-      { name: "open_issue", result: "opened #12" },
-      { name: "implement_run", result: "added implement: run" },
+    const first = appendWrite([], writtenWrite("open_issue", 1, "opened #12"));
+    expect(first).toEqual([
+      { name: "open_issue", result: "opened #12", action: 1, state: "written" },
+    ]);
+    expect(appendWrite(first, writtenWrite("cross_reference", 2, "commented on #9"))).toEqual([
+      { name: "open_issue", result: "opened #12", action: 1, state: "written" },
+      { name: "cross_reference", result: "commented on #9", action: 2, state: "written" },
     ]);
     // The writes it was given are left alone.
     expect(first).toHaveLength(1);
   });
 
+  it("replaces an action's own entry, so a retried step records one entry and not two", () => {
+    const writes = appendWrite(
+      [attemptWrite("open_issue", 1)],
+      writtenWrite("open_issue", 1, "opened #12"),
+    );
+    expect(writes).toEqual([
+      { name: "open_issue", result: "", action: 1, state: "attempted" },
+      { name: "open_issue", result: "opened #12", action: 1, state: "written" },
+    ]);
+    // The same action and state again is the same entry, where it was.
+    expect(appendWrite(writes, writtenWrite("open_issue", 1, "opened #12"))).toEqual(writes);
+    expect(writes).toHaveLength(2);
+  });
+
   it("keeps the newest writes, dropping the oldest past the cap", () => {
     let writes: CaptainWrite[] = [];
     for (let index = 1; index <= MAX_WRITES + 2; index++) {
-      writes = appendWrite(writes, { name: "cross_reference", result: `linked #${index}` });
+      writes = appendWrite(
+        writes,
+        writtenWrite("cross_reference", index, `commented on #${index}`),
+      );
     }
     expect(writes).toHaveLength(MAX_WRITES);
-    expect(writes[0]?.result).toBe("linked #3");
-    expect(writes.at(-1)?.result).toBe(`linked #${MAX_WRITES + 2}`);
+    expect(writes[0]?.result).toBe("commented on #3");
+    expect(writes.at(-1)?.result).toBe(`commented on #${MAX_WRITES + 2}`);
+  });
+});
+
+describe("writtenWrites", () => {
+  it("lists only what a step wrote, in the order the steps recorded it", () => {
+    expect(
+      writtenWrites([
+        writtenWrite("open_issue", 1, "opened #12"),
+        attemptWrite("triage", 2),
+        writtenWrite("cross_reference", 3, "commented on #9"),
+      ]),
+    ).toEqual([
+      { name: "open_issue", result: "opened #12" },
+      { name: "cross_reference", result: "commented on #9" },
+    ]);
+    expect(writtenWrites([])).toEqual([]);
   });
 });
 
 describe("parseWrites", () => {
   it("reads back the writes the run recorded", () => {
-    expect(parseWrites([{ name: "open_issue", result: "opened #12" }])).toEqual([
-      { name: "open_issue", result: "opened #12" },
+    expect(parseWrites([writtenWrite("open_issue", 1, "opened #12")])).toEqual([
+      { name: "open_issue", result: "opened #12", action: 1, state: "written" },
     ]);
   });
 
@@ -144,5 +203,6 @@ describe("parseWrites", () => {
     expect(parseWrites(undefined)).toEqual([]);
     expect(parseWrites("nonsense")).toEqual([]);
     expect(parseWrites([{ name: "open_issue" }])).toEqual([]);
+    expect(parseWrites([{ name: "open_issue", result: "opened #12", action: 1 }])).toEqual([]);
   });
 });

@@ -12,7 +12,15 @@ import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { CaptainAgent } from "../../captain/agent.ts";
+import { captainDeliveryId } from "../../captain/command.ts";
 import { MAX_CAPTAIN_HISTORY_COMMITS, MAX_NEEDS_CONTINUATIONS } from "../../captain/limits.ts";
+import { attemptWrite } from "../../captain/record.ts";
+import {
+  crossReferenceMarker,
+  failureMarker,
+  openIssueMarker,
+  replyMarker,
+} from "../../captain/report.ts";
 import { captainRunId } from "../../captain/webhook.ts";
 import { triageRunId } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
@@ -83,6 +91,26 @@ function commentDelivery(options: {
 
 /** The report the fake model returns for the answer turn. */
 const REPORT = { answer: ANSWER, findings: FINDINGS };
+
+/** What a report asks the factory to open, and the marker of the private repository's text. */
+const OPEN_TITLE = "The logs script crashes with --dry-run";
+const OPEN_BODY = "It crashes on `vp test`. See [the note](docs/note.md).";
+const SECRET = "private-rollout-plan-7f3a";
+
+/** How many issues the App opened on the repository, from the creates it asked for. */
+function createdIssues(): number {
+  return fakeGitHub().requests.filter(
+    (request) =>
+      request.method === "POST" && request.url === `https://api.github.com/repos/${REPO}/issues`,
+  ).length;
+}
+
+/** The comments the App posted on `issue`, oldest first. */
+function appComments(issue: number): string[] {
+  return (fakeGitHub().issue(issue)?.comments ?? [])
+    .filter((comment) => comment.user.login === "oxc-factory[bot]")
+    .map((comment) => comment.body);
+}
 
 /** The installation tokens the captain asked for to read GitHub, rather than to connect the App. */
 function readTokens() {
@@ -714,6 +742,346 @@ describe("the captain Workflow", () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]).toContain(CULPRIT_ANSWER);
   });
+  it("opens the issue a report proposes, and lists the write in its reply and its record", async () => {
+    const github = fakeGitHub();
+    // The repository's labels: classification ones, and labels no agent may choose.
+    github.seedLabel("bug");
+    github.seedLabel("documentation");
+    github.seedLabel("factory: self-filed");
+    github.seedLabel("merge: run");
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I opened an issue for it.",
+            findings: ["The crash is in scripts/logs.ts"],
+            actions: [
+              {
+                action: "open_issue",
+                title: "The logs script crashes for @alice, which fixes #7",
+                body: OPEN_BODY,
+                related: [SOLVED, 12345],
+                labels: ["bug", "documentation", "factory: self-filed", "merge: run", "made-up"],
+              },
+            ],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w1"));
+    started.push(run);
+    const response = await post(commentDelivery({ deliveryId: "w1", comment }));
+    expect(response.status).toBe(202);
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w1"), "complete");
+
+    const written = (await run.step("write-open-issue-0")) as { number: number; url: string };
+    const opened = github.issue(written.number)!;
+    // The title and the body went through markdown.ts: one line, no mention, no closing keyword,
+    // and a relative link made absolute at the commit the turn read.
+    expect(opened.title).toContain("The logs script crashes for @\u200balice");
+    expect(opened.title).toContain("f\u200bixes #7");
+    expect(opened.body?.split("\n")[0]).toBe(openIssueMarker(runIdOf("w1"), 0));
+    expect(opened.body).toContain(`https://github.com/${REPO}/blob/${head}/docs/note.md`);
+    // The related numbers were read live in this repository: #7 is there, #12345 is not.
+    expect(opened.body).toContain("Related: #7");
+    expect(opened.body).not.toContain("12345");
+    // Only the repository's classification labels, never a factory: or merge: one.
+    expect(opened.labels.map((label) => label.name).sort()).toEqual(["bug", "documentation"]);
+
+    // The reply lists the write, the result names it, and the thread's record holds it.
+    expect(posted()).toHaveLength(1);
+    expect(posted()[0]).toContain("The factory wrote:");
+    expect(posted()[0]).toContain(`- \`open_issue\`: opened #${written.number}`);
+    expect(await run.output()).toMatchObject({ status: "answered", writes: 1 });
+    expect((await (await captainAgent(ISSUE)).record()).at(-1)?.actions).toEqual([
+      { name: "open_issue", result: `opened #${written.number}` },
+    ]);
+
+    // The write landed before the reply: the create is older than the reply's comment.
+    const order = github.requests.map((request) => `${request.method} ${request.url}`);
+    const create = order.indexOf(`POST https://api.github.com/repos/${REPO}/issues`);
+    const replied = order.findLastIndex((one) =>
+      one.startsWith(`POST https://api.github.com/repos/${REPO}/issues/${ISSUE}/comments`),
+    );
+    expect(create).toBeGreaterThanOrEqual(0);
+    expect(create).toBeLessThan(replied);
+  });
+
+  it("records the attempt before the create, and opens no second issue on a retry", async () => {
+    const runId = runIdOf("w2");
+    const comment = seedRequest();
+    // The earlier attempt reached the API and died after it: the run's record holds the attempt,
+    // and the repository holds the issue the App opened, carrying the run's marker.
+    const agent = await captainAgent(ISSUE);
+    await runInDurableObject(agent, async (instance) => {
+      await instance.appendWrite(runId, attemptWrite("open_issue", 0));
+    });
+    fakeGitHub().seedIssue({
+      number: 300,
+      title: OPEN_TITLE,
+      body: `${openIssueMarker(runId, 0)}\nThe logs script crashes.`,
+      user: "oxc-factory[bot]",
+    });
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I opened an issue for it.",
+            findings: [],
+            actions: [{ action: "open_issue", title: OPEN_TITLE, body: OPEN_BODY }],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runId);
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w2", comment }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runId, "complete");
+
+    // The step found the issue through the repository's issues, by the run's marker: no create.
+    expect(await run.step("write-open-issue-0")).toMatchObject({ number: 300 });
+    expect(createdIssues()).toBe(0);
+    expect(posted()[0]).toContain("- `open_issue`: opened #300");
+    // One attempt and one result, where a retried step records one entry and not two.
+    expect(await (await captainAgent(ISSUE)).writes(runId)).toEqual([
+      { name: "open_issue", result: "", action: 0, state: "attempted" },
+      { name: "open_issue", result: "opened #300", action: 0, state: "written" },
+    ]);
+  }, 60_000);
+
+  it("records the attempt before the API call, so a step that retries it opens one issue", async () => {
+    const runId = runIdOf("w3");
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I opened an issue for it.",
+            findings: [],
+            actions: [{ action: "open_issue", title: OPEN_TITLE, body: OPEN_BODY }],
+          }),
+        ],
+      },
+    ]);
+    // The create is in the air, and the run's record already holds the attempt.
+    const held = fakeGitHub().hold("POST", `/repos/${REPO}/issues`);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runId);
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w3", comment }));
+    await held.reached();
+    expect(await (await captainAgent(ISSUE)).writes(runId)).toEqual([
+      { name: "open_issue", result: "", action: 0, state: "attempted" },
+    ]);
+    held.release();
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runId, "complete");
+    expect(createdIssues()).toBe(1);
+  }, 60_000);
+
+  it("starts a triage of the issue a report names, as a maintainer's command", async () => {
+    const target = 292;
+    fakeGitHub().seedIssue({
+      number: target,
+      title: "The logs script crashes",
+      body: "It crashes.",
+    });
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I asked for a triage.",
+            findings: [],
+            actions: [{ action: "triage", issue: target }],
+          }),
+        ],
+      },
+    ]);
+    // The trigger's delivery id is the run's and the action's index, so the run it starts is known
+    // before the write: the triage agent queues it, and the triage run takes it.
+    const deliveryId = captainDeliveryId(runIdOf("w4"), 0);
+    const triage = await trackRun("TRIAGE_WORKFLOW", triageRunId({ issue: target, deliveryId }));
+    started.push(triage);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w4"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w4", comment }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w4"), "complete");
+
+    // The triage run's load-issue accepted the trigger: its commenter can push, so the run goes on.
+    const loaded = (await triage.step("load-issue")) as { skip?: string } | null;
+    expect(loaded).not.toBeNull();
+    expect(loaded !== null && "skip" in loaded).toBe(false);
+    expect(posted()[0]).toContain(`- \`triage\`: started a triage of #${target}`);
+    await triage.terminate();
+  }, 60_000);
+
+  it("posts one note on another issue, under a fixed prefix that links the reply's thread", async () => {
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "It is the same crash.",
+            findings: [],
+            actions: [
+              {
+                action: "cross_reference",
+                number: SOLVED,
+                note: "The same crash as @alice saw in the logs script.",
+              },
+            ],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w5"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w5", comment }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w5"), "complete");
+
+    const notes = appComments(SOLVED);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.split("\n")[0]).toBe(crossReferenceMarker(runIdOf("w5"), 0));
+    expect(notes[0]).toContain("> The same crash as @\u200balice saw in the logs script.");
+    // The reply is posted after every write, so the note links the request's thread, where it is.
+    expect(notes[0]).toContain(
+      `https://github.com/${REPO}/issues/${ISSUE}#issuecomment-${comment}`,
+    );
+    expect(posted()[0]).toContain(`- \`cross_reference\`: commented on #${SOLVED}`);
+  });
+
+  it("keeps a member's answer and writes nothing", async () => {
+    fakeGitHub().seedOrgMember("member", "public");
+    const comment = fakeGitHub().seedComment(ISSUE, { body: REQUEST, user: "member" }).id;
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I opened an issue for it.",
+            findings: [],
+            actions: [{ action: "open_issue", title: OPEN_TITLE, body: OPEN_BODY }],
+          }),
+        ],
+      },
+    ]);
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w6"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w6", comment, user: "member" }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w6"), "complete");
+
+    // The answer stands, and the live maintain-or-admin check refused every write.
+    expect(await run.output()).toMatchObject({ status: "answered", writes: 0 });
+    expect(await run.step("check-actions")).toEqual({ maintainer: false, writes: [] });
+    expect(posted()).toHaveLength(1);
+    expect(posted()[0]).not.toContain("The factory wrote:");
+    expect(createdIssues()).toBe(0);
+  });
+
+  it("skips a private repository the allowlist names, so its text reaches no issue the run opens", async () => {
+    const github = fakeGitHub();
+    // The allowlist names a public repository and a private one, and the App is installed on both:
+    // the deployment serves several repositories, and the run answers on the public one.
+    const configured = await github.seedCommit({
+      message: "Name a private repository too",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/captain/answer/SKILL.md": SKILL,
+        ".agents/captain.json":
+          '{"repositories": ["oxc-project/oxc", "oxc-project/private-notes"]}',
+      },
+    });
+    github.seedBranch("main", configured);
+    github.seedInstalledRepository("oxc-project/private-notes", { private: true });
+    // The private repository's text: an issue the fake answers for it, with a marker no reply and
+    // no issue the run opens may carry.
+    github.seedIssue({ number: 5, title: `The ${SECRET}`, body: `Plan: ${SECRET}.` });
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        times: 1,
+        toolCalls: [{ name: "read_issue", args: { number: 5, repo: "oxc-project/private-notes" } }],
+      },
+    ]);
+    // The turn is held in each of its model calls, so the test can see what the tool answered.
+    fakeModel().hold();
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w7"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w7", comment }));
+    await waitFor(() => fakeModel().requests.length >= 1);
+    fakeModel().release();
+    fakeModel().hold();
+    await waitFor(() => fakeModel().requests.length >= 2);
+    const toolResult = JSON.stringify(
+      (fakeModel().requests[1]?.body.messages ?? []).filter((message) => message.role === "tool"),
+    );
+    // The read was refused: the turn never saw the private repository's text.
+    expect(toolResult).toContain("may not read oxc-project/private-notes");
+    expect(toolResult).not.toContain(SECRET);
+    // The turn opens an issue with what it was told, and it has nothing but the refusal.
+    fakeModel().answer({
+      when: REQUEST,
+      toolCalls: [
+        report({
+          answer: "I could not read the other repository.",
+          findings: [],
+          actions: [{ action: "open_issue", title: OPEN_TITLE, body: `I read: ${toolResult}` }],
+        }),
+      ],
+    });
+    fakeModel().release();
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w7"), "complete");
+
+    // The turn's read token never covered the private repository, and the issue it opened carries
+    // none of that repository's text.
+    expect(readTokens()[0]?.repositories).toEqual(["oxc-factory", "oxc"]);
+    const written = (await run.step("write-open-issue-0")) as { number: number };
+    const opened = github.issue(written.number)!;
+    expect(opened.body).toContain("may not read oxc-project/private-notes");
+    expect(opened.body).not.toContain(SECRET);
+    expect(opened.title).not.toContain(SECRET);
+  }, 90_000);
+
+  it("posts a fixed note listing its writes when a run fails after one", async () => {
+    const comment = seedRequest();
+    fakeModel().answers([
+      {
+        when: REQUEST,
+        toolCalls: [
+          report({
+            answer: "I opened an issue for it.",
+            findings: [],
+            actions: [{ action: "open_issue", title: OPEN_TITLE, body: OPEN_BODY }],
+          }),
+        ],
+      },
+    ]);
+    // The reply step's own call fails every time its retries try, so the run ends in an error
+    // after the write landed.
+    for (let attempt = 0; attempt < 6; attempt++) {
+      fakeGitHub().failNext("POST", `/repos/${REPO}/issues/${ISSUE}/comments`);
+    }
+    const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w8"));
+    started.push(run);
+    await post(commentDelivery({ deliveryId: "w8", comment }));
+    await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w8"), "errored");
+
+    const written = (await run.step("write-open-issue-0")) as { number: number };
+    const notes = appComments(ISSUE);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.split("\n")[0]).toBe(failureMarker(runIdOf("w8")));
+    expect(notes[0]).toContain(`- \`open_issue\`: opened #${written.number}`);
+    expect(notes[0]).toContain("It wrote nothing else.");
+    // Never the reply's marker: a failure after a reply does not replace the answer.
+    expect(notes[0]).not.toContain(replyMarker(runIdOf("w8")));
+  }, 60_000);
 });
 
 /** The captain agent of `issue`, as the webhook's route reaches it. */

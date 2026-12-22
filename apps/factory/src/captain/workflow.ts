@@ -12,9 +12,12 @@
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
 import { App } from "octokit";
+import { triageAgent } from "../agents.ts";
 import {
   appCredentials,
   connectApp,
+  hasMaintainAccess,
+  httpStatus,
   parseRepo,
   upsertMarkedComment,
   type AppCredentials,
@@ -41,6 +44,7 @@ import {
   repositoryPublic,
 } from "./config.ts";
 import {
+  captainDeliveryId,
   captainRefusalReason,
   captainRequestText,
   readCaptainRequest,
@@ -63,25 +67,45 @@ import {
   type LinkedItem,
   type RecordEntry,
 } from "./prompt.ts";
-import { recordEntryOf } from "./record.ts";
+import { attemptWrite, recordEntryOf, writtenWrite, writtenWrites } from "./record.ts";
 import {
   answerReportSchema,
   findingsOf,
   needsOf,
+  crossReferenceMarker,
+  failureMarker,
+  openIssueMarker,
+  openIssueTitle,
   renderAnswer,
+  renderCrossReference,
+  renderFailedRun,
   renderNotTaken,
-  reportProblem,
+  renderOpenIssue,
   replyMarker,
+  reportProblem,
+  requestLink,
+  safeWrites,
   type AnswerReport,
   type CaptainNeeds,
+  type CaptainSafeAction,
   type ReportProblem,
 } from "./report.ts";
+import { selectClassificationLabels } from "../triage/labels.ts";
+import { TRIAGE_COMMAND, type Trigger as TriageTrigger } from "../triage/webhook.ts";
 import type { Trigger } from "./webhook.ts";
 
 /** What one captain run did. */
 export type CaptainResult =
   | { status: "refused"; reason: string }
-  | { status: "answered"; comment: number; reply: string; findings: number; notes: number }
+  | {
+      status: "answered";
+      comment: number;
+      reply: string;
+      findings: number;
+      notes: number;
+      /** How many writes the run's steps recorded, which its reply lists. */
+      writes: number;
+    }
   | { status: "no-report"; reason: string };
 
 /** The request as the run read it: the comment live, its author, and what it asks. */
@@ -100,6 +124,24 @@ interface TurnEnd {
   report: AnswerReport | null;
   /** Why it returned none, when it did not. */
   shortfall?: TurnShortfall;
+}
+
+/** What one safe write step wrote: the number it wrote on, and where. */
+interface Written {
+  number: number;
+  url: string;
+}
+
+/**
+ * What `check-actions` decides before any write runs (`docs/design/captain-agent.md` §3, §10 q1):
+ * whether the request's author is a maintainer now, read live, and which of the report's safe
+ * writes the run may do. A member's request keeps its answer and gets none of them.
+ */
+interface CheckedActions {
+  /** Whether the request's author is a `maintain` or an `admin` of the repository now. */
+  maintainer: boolean;
+  /** The safe writes to do, in the report's order, with each action's index in the report. */
+  writes: { index: number; action: CaptainSafeAction }[];
 }
 
 /** Whether a report can be posted, or what the turn must return instead. */
@@ -203,6 +245,66 @@ async function replyInThread(
   return data.html_url;
 }
 
+/** The repository's label names now, as `selectClassificationLabels()` takes them. */
+async function repositoryLabels(github: Octokit, ref: RepoRef): Promise<string[]> {
+  const labels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+    ...ref,
+    per_page: 100,
+  });
+  return labels.map((label) => label.name);
+}
+
+/**
+ * The numbers among `numbers` that are issues or pull requests in `ref` now, read live, in the
+ * order they were named and once each: a number that is not there is left out, so an issue a run
+ * opens never links something the repository no longer has.
+ */
+async function liveNumbers(
+  github: Octokit,
+  ref: RepoRef,
+  numbers: readonly number[],
+): Promise<number[]> {
+  const live: number[] = [];
+  for (const number of numbers) {
+    if (live.includes(number)) continue;
+    const there = await github.rest.issues.get({ ...ref, issue_number: number }).then(
+      () => true,
+      (error: unknown) => {
+        if (httpStatus(error) === 404) return false;
+        throw error;
+      },
+    );
+    if (there) live.push(number);
+  }
+  return live;
+}
+
+/**
+ * The App's own issue whose body holds `marker`, or null: the repository's issues, the App's own
+ * by `creator`, newest first, paginated (`issues.listForRepo`, as `filing/step.ts`'s
+ * `adoptedIssue()` finds the factory's own). Never a search, which lags behind a new issue, so a
+ * retried `open_issue` step always finds the issue an earlier attempt opened.
+ */
+async function markedIssue(
+  github: Octokit,
+  ref: RepoRef,
+  botLogin: string,
+  marker: string,
+): Promise<{ number: number; html_url: string } | null> {
+  const issues = await github.paginate(github.rest.issues.listForRepo, {
+    ...ref,
+    state: "all",
+    creator: botLogin,
+    sort: "created",
+    direction: "desc",
+    per_page: 100,
+  });
+  const found = issues.find(
+    (issue) => issue.user?.login === botLogin && issue.body?.includes(marker),
+  );
+  return found === undefined ? null : { number: found.number, html_url: found.html_url };
+}
+
 /**
  * One captain run: a request the run re-reads and checks live, one answer turn, one reply, and the
  * record of what it answered. A request that does not stand, or a turn that never returns a usable
@@ -235,7 +337,33 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     try {
       result = await this.#answer(trigger, runId, step);
     } catch (error) {
-      // Code outside steps reruns on every replay, and the steps below replay the run.
+      // Code outside steps reruns on every replay, and the steps below replay the run. A run that
+      // wrote something before it failed says so in fixed words, listing the writes its own record
+      // holds: its reply step never ran, so the writes would otherwise land silently. Best effort:
+      // the run's own error is the one to report.
+      await step
+        .do("reply-failure", GITHUB_RETRY, async () => {
+          const writes = writtenWrites(await this.agent.writes(runId));
+          if (writes.length === 0) return { writes: 0 };
+          const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+          const url = await upsertMarkedComment(
+            github,
+            this.#repo,
+            trigger.issue,
+            botLogin,
+            failureMarker(runId),
+            renderFailedRun({ runId, writes }),
+          );
+          log(
+            "captain-failed-after-write",
+            { runId, comment: trigger.comment, url, writes: writes.length },
+            "warn",
+          );
+          return { url, writes: writes.length };
+        })
+        .catch((note: unknown) => {
+          log("captain-failure-note-failed", { runId, ...describeError(note) }, "warn");
+        });
       await step
         .do("record-failure", async () => {
           log("run-end", { runId, status: "error", ...describeError(error) }, "error");
@@ -539,10 +667,84 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
     const report = turn.report;
     if (report === null) throw new Error("the answer loop ended without a report");
 
-    // The run's one reply, under its marker, so a retried step updates it. The fixed notes for the
+    // The writes the report proposes, checked live before any of them runs: the request's author
+    // must be a maintainer now, and each write is one of the three safe ones. A member's request
+    // keeps its answer and gets no write (`docs/design/captain-agent.md` §10 q1, and the board's
+    // feedback on this task). The approving actions write nothing here: their label step is t06's.
+    const checked = await step.do(
+      "check-actions",
+      GITHUB_RETRY,
+      async (): Promise<CheckedActions> => {
+        const { github } = await connectApp(this.#creds, this.#repo);
+        // The request is read live again: the write stands on the comment as it is now, and on
+        // its author's permission as it is now, never on what the earlier step saw.
+        const read = await readCaptainRequest(github, this.#repo, {
+          issue: trigger.issue,
+          kind: trigger.kind,
+          comment: trigger.comment,
+          bodyHash: trigger.bodyHash,
+        });
+        if ("problem" in read) {
+          log(
+            "captain-actions-refused",
+            { runId, comment: trigger.comment, why: read.problem },
+            "warn",
+          );
+          return { maintainer: false, writes: [] };
+        }
+        const maintainer = await hasMaintainAccess(github, this.#repo, read.author);
+        const proposed = report.actions ?? [];
+        const writes = maintainer ? safeWrites(proposed) : [];
+        log("captain-actions", {
+          runId,
+          comment: request.comment,
+          author: read.author,
+          maintainer,
+          proposed: proposed.length,
+          writes: writes.map((write) => write.action.action),
+        });
+        return { maintainer, writes };
+      },
+    );
+
+    // Each safe write in a step of its own, before the reply, standing on `check-actions`' live
+    // check: the reply and the thread's record list what the factory wrote, and a retried step
+    // finds its own earlier write by the run's marker, so it writes nothing twice. The approving
+    // actions' label step goes after these and before the reply (t06): a run's own comment on the
+    // target issue lands before its label.
+    for (const { index, action } of checked.writes) {
+      switch (action.action) {
+        case "open_issue":
+          await step.do(`write-open-issue-${index}`, GITHUB_RETRY, () =>
+            this.#openIssue({ runId, index, write: action, headSha: config.headSha }),
+          );
+          break;
+        case "triage":
+          await step.do(`write-triage-${index}`, GITHUB_RETRY, () =>
+            this.#triage({ runId, index, write: action, author: request.author }),
+          );
+          break;
+        case "cross_reference":
+          await step.do(`write-cross-reference-${index}`, GITHUB_RETRY, () =>
+            this.#crossReference({
+              runId,
+              index,
+              write: action,
+              headSha: config.headSha,
+              request,
+              anchor: trigger.kind === "review" ? "review-comment" : "comment",
+            }),
+          );
+          break;
+      }
+    }
+
+    // The run's one reply, under its marker, so a retried step updates it. It lists every write
+    // the run's steps recorded, so a maintainer sees what the factory did. The fixed notes for the
     // requests the queue could not take go out with it: the webhook never posts anything itself.
     const reply = await step.do("reply", GITHUB_RETRY, async () => {
       const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+      const writes = writtenWrites(await this.agent.writes(runId));
       const body = renderAnswer({
         runId,
         repo,
@@ -552,6 +754,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         subject: request.subject,
         request: request.text,
         answer: report.answer,
+        writes,
       });
       const url =
         trigger.kind === "review"
@@ -584,8 +787,14 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
         );
       }
       if (notes.length > 0) await this.agent.clearNotTaken();
-      log("captain-reply", { runId, comment: request.comment, url, notes: notes.length });
-      return { url, notes: notes.length };
+      log("captain-reply", {
+        runId,
+        comment: request.comment,
+        url,
+        notes: notes.length,
+        writes: writes.length,
+      });
+      return { url, notes: notes.length, writes: writes.length };
     });
 
     const findings = findingsOf(report);
@@ -598,6 +807,7 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           text: request.text,
           report,
           reply: reply.url,
+          writes: await this.agent.writes(runId),
         }),
       );
       log("captain-record", { runId, comment: request.comment, entries });
@@ -613,7 +823,189 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       reply: reply.url,
       findings: findings.length,
       notes: reply.notes,
+      writes: reply.writes,
     };
+  }
+
+  /**
+   * The `open_issue` write: one issue in this repository, whose title and body go through
+   * `markdown.ts`, whose related numbers are read live, and whose labels are only the repository's
+   * own classification labels. The attempt is recorded in the run's writes before the create, and
+   * a retry finds the issue an earlier attempt opened by the run's marker in the repository's
+   * issues — the App's own, newest first, never a search, which lags behind a new issue.
+   */
+  async #openIssue(input: {
+    runId: string;
+    index: number;
+    write: Extract<CaptainSafeAction, { action: "open_issue" }>;
+    headSha: string;
+  }): Promise<Written | null> {
+    const { runId, index, write, headSha } = input;
+    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    const marker = openIssueMarker(runId, index);
+    const writes = await this.agent.writes(runId);
+    const attempted = writes.some((one) => one.action === index && one.state === "attempted");
+    if (attempted) {
+      const found = await markedIssue(github, this.#repo, botLogin, marker);
+      if (found !== null) {
+        await this.agent.appendWrite(
+          runId,
+          writtenWrite("open_issue", index, `opened #${found.number}`),
+        );
+        log("captain-open-issue-found", { runId, index, issue: found.number });
+        return { number: found.number, url: found.html_url };
+      }
+    }
+    const title = openIssueTitle(write.title);
+    if (title === "") {
+      log("captain-write-skipped", { runId, index, name: "open_issue", why: "no-title" }, "warn");
+      return null;
+    }
+    const labels = selectClassificationLabels(
+      write.labels ?? [],
+      await repositoryLabels(github, this.#repo),
+    );
+    const related = await liveNumbers(github, this.#repo, write.related ?? []);
+    // Recorded before the call: a step that dies after the create leaves the attempt behind, and
+    // its retry finds the issue by its marker instead of opening a second one.
+    if (!attempted) await this.agent.appendWrite(runId, attemptWrite("open_issue", index));
+    const { data } = await github.rest.issues.create({
+      ...this.#repo,
+      title,
+      body: renderOpenIssue({
+        runId,
+        action: index,
+        repo: this.#repository,
+        headSha,
+        body: write.body,
+        related,
+      }),
+      labels,
+    });
+    await this.agent.appendWrite(
+      runId,
+      writtenWrite("open_issue", index, `opened #${data.number}`),
+    );
+    log("captain-write", {
+      runId,
+      index,
+      name: "open_issue",
+      issue: data.number,
+      related: related.length,
+      labels: labels.length,
+    });
+    return { number: data.number, url: data.html_url };
+  }
+
+  /**
+   * The `triage` write: a `command` trigger on the issue's triage agent, the trigger a writer's
+   * `/triage` makes, with the maintainer who asked as its commenter. Its delivery id is the run
+   * and the action's index (`captainDeliveryId()`), so a retried step starts the same run and
+   * never a second one, and `loadIssue()`'s write-access check accepts the maintainer.
+   */
+  async #triage(input: {
+    runId: string;
+    index: number;
+    write: Extract<CaptainSafeAction, { action: "triage" }>;
+    author: string;
+  }): Promise<string | null> {
+    const { runId, index, write, author } = input;
+    const { github } = await connectApp(this.#creds, this.#repo);
+    const { data: issue } = await github.rest.issues.get({
+      ...this.#repo,
+      issue_number: write.issue,
+    });
+    if (issue.pull_request !== undefined || issue.state !== "open") {
+      log(
+        "captain-write-skipped",
+        { runId, index, name: "triage", issue: write.issue, why: "not an open issue" },
+        "warn",
+      );
+      return null;
+    }
+    const trigger: TriageTrigger = {
+      issue: issue.number,
+      kind: "command",
+      deliveryId: captainDeliveryId(runId, index),
+      commenter: author,
+      command: TRIAGE_COMMAND.toLowerCase(),
+    };
+    const result = await (
+      await triageAgent(this.env, this.#repository, issue.number)
+    ).enqueue(trigger);
+    if (result.disposition === "dropped") {
+      log(
+        "captain-write-skipped",
+        { runId, index, name: "triage", issue: issue.number, why: "the queue dropped it" },
+        "warn",
+      );
+      return null;
+    }
+    await this.agent.appendWrite(
+      runId,
+      writtenWrite("triage", index, `started a triage of #${issue.number}`),
+    );
+    log("captain-write", { runId, index, name: "triage", issue: issue.number, ...result });
+    return result.id;
+  }
+
+  /**
+   * The `cross_reference` write: one comment on an issue or pull request in this repository, under
+   * the run's marker, so a retried step edits its own comment and posts no second one. The note
+   * goes through `markdown.ts`, and the fixed line below it links the request's thread, where the
+   * run's reply is: the reply is posted after every write, so its own permalink does not exist yet.
+   */
+  async #crossReference(input: {
+    runId: string;
+    index: number;
+    write: Extract<CaptainSafeAction, { action: "cross_reference" }>;
+    headSha: string;
+    request: CaptainRequest;
+    anchor: "comment" | "review-comment";
+  }): Promise<Written | null> {
+    const { runId, index, write, headSha, request, anchor } = input;
+    const { github, botLogin } = await connectApp(this.#creds, this.#repo);
+    const target = await github.rest.issues
+      .get({ ...this.#repo, issue_number: write.number })
+      .catch((error: unknown) => {
+        if (httpStatus(error) === 404) return null;
+        throw error;
+      });
+    if (target === null) {
+      log(
+        "captain-write-skipped",
+        { runId, index, name: "cross_reference", number: write.number, why: "not there" },
+        "warn",
+      );
+      return null;
+    }
+    const body = renderCrossReference({
+      runId,
+      action: index,
+      repo: this.#repository,
+      headSha,
+      note: write.note,
+      reply: requestLink({
+        repo: this.#repository,
+        subject: request.subject,
+        comment: request.comment,
+        anchor,
+      }),
+    });
+    const url = await upsertMarkedComment(
+      github,
+      this.#repo,
+      write.number,
+      botLogin,
+      crossReferenceMarker(runId, index),
+      body,
+    );
+    await this.agent.appendWrite(
+      runId,
+      writtenWrite("cross_reference", index, `commented on #${write.number}`),
+    );
+    log("captain-write", { runId, index, name: "cross_reference", number: write.number });
+    return { number: write.number, url };
   }
 
   /**

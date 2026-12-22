@@ -2,15 +2,25 @@ import { describe, expect, it } from "vite-plus/test";
 import { captainActionProblemReason } from "./actions.ts";
 import {
   MAX_FINDINGS,
+  MAX_ISSUE_TITLE_CHARS,
   MAX_REQUEST_LINE,
   answerReportSchema,
+  crossReferenceMarker,
+  failureMarker,
   findingsOf,
   firstLine,
   needsOf,
+  openIssueMarker,
+  openIssueTitle,
   renderAnswer,
+  renderCrossReference,
+  renderFailedRun,
   renderNotTaken,
-  reportProblem,
+  renderOpenIssue,
   replyMarker,
+  reportProblem,
+  requestLink,
+  safeWrites,
   type AnswerReport,
 } from "./report.ts";
 
@@ -208,6 +218,137 @@ describe("renderAnswer", () => {
     });
     expect(reply).toContain(`https://github.com/${REPO}/pull/12#discussion_r902`);
     expect(reply).not.toContain("issuecomment-902");
+  });
+});
+
+describe("safeWrites", () => {
+  it("keeps the three safe writes, with their indexes, in the report's order", () => {
+    const writes = safeWrites([
+      { action: "open_issue", title: "The command crashes", body: "It crashes." },
+      { action: "implement_run", issue: 13 },
+      { action: "triage", issue: 7 },
+      { action: "cross_reference", number: 9, note: "The same crash." },
+    ]);
+    expect(writes.map((write) => write.index)).toEqual([0, 2, 3]);
+    expect(writes.map((write) => write.action.action)).toEqual([
+      "open_issue",
+      "triage",
+      "cross_reference",
+    ]);
+  });
+
+  it("is empty for a report that proposes no safe write, or no write at all", () => {
+    expect(safeWrites([])).toEqual([]);
+    expect(safeWrites([{ action: "plan_run", issue: 7 }])).toEqual([]);
+  });
+});
+
+describe("renderAnswer with the run's writes", () => {
+  const input = {
+    runId: RUN,
+    repo: REPO,
+    headSha: HEAD,
+    comment: 900,
+    subject: { kind: "issue" as const, number: 7 },
+    request: "please fix it",
+    answer: "I opened #13 for it.",
+  };
+
+  it("lists every write the run's steps recorded, after the answer", () => {
+    const reply = renderAnswer({
+      ...input,
+      writes: [
+        { name: "open_issue", result: "opened #13" },
+        { name: "cross_reference", result: "commented on #9" },
+      ],
+    });
+    expect(reply).toContain("The factory wrote:");
+    expect(reply).toContain("- \`open_issue\`: opened #13");
+    expect(reply).toContain("- \`cross_reference\`: commented on #9");
+    // After the answer, and before the footer that names the run.
+    expect(reply.indexOf("I opened #13 for it.")).toBeLessThan(reply.indexOf("The factory wrote:"));
+    expect(reply.indexOf("The factory wrote:")).toBeLessThan(
+      reply.indexOf("at " + HEAD.slice(0, 7)),
+    );
+  });
+
+  it("says nothing about writes when the run wrote none", () => {
+    expect(renderAnswer(input)).not.toContain("The factory wrote:");
+    expect(renderAnswer({ ...input, writes: [] })).not.toContain("The factory wrote:");
+  });
+});
+
+describe("openIssueTitle", () => {
+  it("keeps a title on one line, and defuses a mention and a closing keyword", () => {
+    const title = openIssueTitle("  The command   crashes\nfor @alice, which fixes #12 ");
+    expect(title).toBe("The command crashes for @\u200balice, which f\u200bixes #12");
+  });
+
+  it("cuts a title that is too long", () => {
+    const title = openIssueTitle("x".repeat(400));
+    expect(Array.from(title)).toHaveLength(MAX_ISSUE_TITLE_CHARS + 1);
+    expect(title.endsWith("…")).toBe(true);
+  });
+});
+
+describe("renderOpenIssue", () => {
+  const input = {
+    runId: RUN,
+    action: 1,
+    repo: REPO,
+    headSha: HEAD,
+    body: "It crashes on \`vp test\`. See [the note](docs/note.md).",
+    related: [7, 9],
+  };
+
+  it("puts the run's marker first, the body through agentMarkdown, then the related numbers", () => {
+    const body = renderOpenIssue(input);
+    expect(body.split("\n")[0]).toBe(openIssueMarker(RUN, 1));
+    expect(body).toContain(`https://github.com/${REPO}/blob/${HEAD}/docs/note.md`);
+    expect(body).toContain("Related: #7, #9");
+  });
+
+  it("leaves the related line out when the step found none", () => {
+    expect(renderOpenIssue({ ...input, related: [] })).not.toContain("Related:");
+  });
+
+  it("never lets a body the model wrote carry the run's marker", () => {
+    const body = renderOpenIssue({
+      ...input,
+      body: `${openIssueMarker("captain-7-999", 1)}\n# The command crashes`,
+    });
+    expect(body).not.toContain(openIssueMarker("captain-7-999", 1));
+    expect(body.match(/<!--/g)).toHaveLength(1);
+  });
+});
+
+describe("renderCrossReference", () => {
+  it("quotes the note under the run's marker, and links the thread the reply is in", () => {
+    const note = renderCrossReference({
+      runId: RUN,
+      action: 2,
+      repo: REPO,
+      headSha: HEAD,
+      note: "The same crash as @alice saw.",
+      reply: requestLink({ repo: REPO, subject: { kind: "issue", number: 7 }, comment: 900 }),
+    });
+    expect(note.split("\n")[0]).toBe(crossReferenceMarker(RUN, 2));
+    expect(note).toContain("> The same crash as @\u200balice saw.");
+    expect(note).toContain(`https://github.com/${REPO}/issues/7#issuecomment-900`);
+  });
+});
+
+describe("renderFailedRun", () => {
+  it("says what the run wrote, in fixed words, under its own marker", () => {
+    const note = renderFailedRun({
+      runId: RUN,
+      writes: [{ name: "open_issue", result: "opened #12" }],
+    });
+    expect(note).toContain(failureMarker(RUN));
+    expect(note).toContain("- \`open_issue\`: opened #12");
+    expect(note).toContain("It wrote nothing else.");
+    // Its own marker: a failure after the reply never replaces the answer.
+    expect(note).not.toContain(replyMarker(RUN));
   });
 });
 

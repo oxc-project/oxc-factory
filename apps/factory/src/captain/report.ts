@@ -11,8 +11,9 @@
  * note a request the queue could not take gets is fixed text, never the model's.
  */
 import { z } from "zod";
-import { agentMarkdown, inlineCode } from "../markdown.ts";
-import { captainActionsSchema } from "./actions.ts";
+import { agentMarkdown, inlineCode, neutralizeTitle } from "../markdown.ts";
+import { captainActionsSchema, type CaptainAction } from "./actions.ts";
+import type { RecordedAction } from "./prompt.ts";
 
 /**
  * What the captain returns. Either an answer or what it needs first: a report with both, or with
@@ -80,6 +81,39 @@ export function reportProblem(report: AnswerReport): ReportProblem | null {
   return null;
 }
 
+/**
+ * The three actions that write without an approving label (`docs/design/captain-agent.md` §3):
+ * `open_issue`, `triage` and `cross_reference`. The Workflow does each one in a step of its own,
+ * after it has checked the request's author live; the approving actions are the label step's.
+ */
+export type CaptainSafeAction = Extract<
+  CaptainAction,
+  { action: "open_issue" | "triage" | "cross_reference" }
+>;
+
+/** Whether `action` is one the run writes without an approving label. */
+export function isSafeAction(action: CaptainAction): action is CaptainSafeAction {
+  return (
+    action.action === "open_issue" ||
+    action.action === "triage" ||
+    action.action === "cross_reference"
+  );
+}
+
+/**
+ * The report's safe writes, each with its index in `actions`, in the report's order: what the
+ * Workflow does in its own steps, and what its reply and record list.
+ */
+export function safeWrites(
+  actions: readonly CaptainAction[],
+): { index: number; action: CaptainSafeAction }[] {
+  const writes: { index: number; action: CaptainSafeAction }[] = [];
+  for (const [index, action] of actions.entries()) {
+    if (isSafeAction(action)) writes.push({ index, action });
+  }
+  return writes;
+}
+
 /** What `report` asks the factory for, or null when it answers instead. */
 export function needsOf(report: AnswerReport): CaptainNeeds | null {
   if (reportProblem(report) !== null) return null;
@@ -132,6 +166,25 @@ export function replyMarker(runId: string): string {
   return `<!-- oxc-factory:captain run=${runId} -->`;
 }
 
+/**
+ * Identifies the issue one run's `open_issue` action opened: a fixed line the factory adds to
+ * the issue's body, never the model's text (which `agentMarkdown()` would defuse). A retried
+ * step finds the issue by it in the repository's issues, so it never opens a second one.
+ */
+export function openIssueMarker(runId: string, action: number): string {
+  return `<!-- oxc-factory:captain-issue run=${runId} action=${action} -->`;
+}
+
+/** Identifies the comment one run's `cross_reference` action posted, so a retry edits it. */
+export function crossReferenceMarker(runId: string, action: number): string {
+  return `<!-- oxc-factory:captain-note run=${runId} action=${action} -->`;
+}
+
+/** Identifies the note a run that failed after a write posts, so a retry posts one note. */
+export function failureMarker(runId: string): string {
+  return `<!-- oxc-factory:captain-failure run=${runId} -->`;
+}
+
 /** What the reply needs to be rendered: the request it answers, and the answer. */
 export interface ReplyInput {
   runId: string;
@@ -153,6 +206,8 @@ export interface ReplyInput {
   request: string;
   /** The answer the report returned. */
   answer: string;
+  /** What the run's write steps wrote, which the reply lists: never the turn's text. */
+  writes?: readonly RecordedAction[];
 }
 
 /**
@@ -162,13 +217,10 @@ export interface ReplyInput {
  * nothing.
  */
 export function renderAnswer(input: ReplyInput): string {
-  const path = input.subject.kind === "pull_request" ? "pull" : "issues";
-  const fragment =
-    input.anchor === "review-comment"
-      ? `discussion_r${input.comment}`
-      : `issuecomment-${input.comment}`;
-  const link = `https://github.com/${input.repo}/${path}/${input.subject.number}#${fragment}`;
+  const link = requestLink(input);
   const quote = inlineCode(firstLine(input.request) || "(empty)", { comment: true });
+  const writes = input.writes ?? [];
+  const listed = writes.length === 0 ? [] : ["", "The factory wrote:", ...writeLines(writes)];
   return [
     replyMarker(input.runId),
     `Answering [${quote}](${link}):`,
@@ -177,8 +229,139 @@ export function renderAnswer(input: ReplyInput): string {
       comment: true,
       startsLine: true,
     }),
+    ...listed,
     "",
     `<sub>oxc-factory captain agent (a language model; it can be wrong) at ${input.headSha.slice(0, 7)} · run \`${input.runId}\`</sub>`,
+  ].join("\n");
+}
+
+/** What the request's comment is, for the link to the thread the reply is posted in. */
+export interface RequestLinkInput {
+  /** `owner/repo`, for absolute links. */
+  repo: string;
+  /** The issue or pull request the comment is on. */
+  subject: { kind: "issue" | "pull_request"; number: number };
+  /** The comment the request came from. */
+  comment: number;
+  /** Where that comment lives: `comment` by default. */
+  anchor?: "comment" | "review-comment";
+}
+
+/**
+ * The link to the request's comment, which is the thread the reply is posted in. A write that
+ * says where the reply is (a `cross_reference` note) links this: every write lands before the
+ * reply, so the reply's own permalink does not exist yet.
+ */
+export function requestLink(input: RequestLinkInput): string {
+  const path = input.subject.kind === "pull_request" ? "pull" : "issues";
+  const fragment =
+    input.anchor === "review-comment"
+      ? `discussion_r${input.comment}`
+      : `issuecomment-${input.comment}`;
+  return `https://github.com/${input.repo}/${path}/${input.subject.number}#${fragment}`;
+}
+
+/** The writes a reply, a record entry or a failed run's note lists: one fixed line each. */
+function writeLines(writes: readonly RecordedAction[]): string[] {
+  return writes.map((write) => `- \`${write.name}\`: ${write.result}`);
+}
+
+/** Most characters of a title the factory opens an issue with. */
+export const MAX_ISSUE_TITLE_CHARS = 200;
+
+/**
+ * The title of an issue a run opens: one line, cut to `MAX_ISSUE_TITLE_CHARS`, through
+ * `neutralizeTitle()`, so it mentions no one and closes nothing.
+ */
+export function openIssueTitle(title: string): string {
+  const points = Array.from(oneLine(title));
+  const cut =
+    points.length > MAX_ISSUE_TITLE_CHARS
+      ? `${points.slice(0, MAX_ISSUE_TITLE_CHARS).join("")}…`
+      : points.join("");
+  return neutralizeTitle(cut);
+}
+
+/** What `renderOpenIssue()` needs: the body the report wrote, and what the step read live. */
+export interface OpenIssueInput {
+  runId: string;
+  /** The action's index in the report. */
+  action: number;
+  /** `owner/repo`, for absolute links. */
+  repo: string;
+  /** The commit the turn read at. */
+  headSha: string;
+  /** The body the report wrote. */
+  body: string;
+  /** The related numbers the step read live in this repository. */
+  related: readonly number[];
+}
+
+/**
+ * The body of an issue a run opens: the run's marker as a fixed first line, then the report's
+ * body through `agentMarkdown()`, then the related numbers the step read live. The marker is
+ * the factory's, and `agentMarkdown()` defuses an `<!--` the model wrote, so a body can never
+ * pass for one the factory marked.
+ */
+export function renderOpenIssue(input: OpenIssueInput): string {
+  const lines = [
+    openIssueMarker(input.runId, input.action),
+    agentMarkdown(input.body.trim(), input.repo, input.headSha, {
+      comment: true,
+      startsLine: true,
+    }),
+  ];
+  if (input.related.length > 0) {
+    lines.push("", `Related: ${input.related.map((number) => `#${number}`).join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+/** What `renderCrossReference()` needs: the note the report wrote, and where the reply goes. */
+export interface CrossReferenceInput {
+  runId: string;
+  /** The action's index in the report. */
+  action: number;
+  /** `owner/repo`, for absolute links. */
+  repo: string;
+  /** The commit the turn read at. */
+  headSha: string;
+  /** The one-line note the report wrote. */
+  note: string;
+  /** The link to the request's comment, where the reply is posted (`requestLink()`). */
+  reply: string;
+}
+
+/**
+ * The comment a `cross_reference` action posts on another issue or pull request: the run's
+ * marker, the report's note on one line through `agentMarkdown()`, and a fixed line linking the
+ * request's thread, where the reply is. The note is a quote, so a reader sees it as the
+ * captain's finding and not as the thread's own text.
+ */
+export function renderCrossReference(input: CrossReferenceInput): string {
+  return [
+    crossReferenceMarker(input.runId, input.action),
+    `> ${agentMarkdown(oneLine(input.note), input.repo, input.headSha, { comment: true })}`,
+    "",
+    `<sub>oxc-factory captain agent, answering [a maintainer's request](${input.reply}): its reply is in that thread.</sub>`,
+  ].join("\n");
+}
+
+/**
+ * The note a run that failed after it wrote posts, in fixed words: what the run's own record of
+ * writes holds, so a maintainer sees what landed even though no answer came. It carries its own
+ * marker, so it never replaces the answer a run already posted.
+ */
+export function renderFailedRun(input: {
+  runId: string;
+  writes: readonly RecordedAction[];
+}): string {
+  return [
+    failureMarker(input.runId),
+    "The factory's captain run failed before it could post its answer. It had already written:",
+    ...writeLines(input.writes),
+    "",
+    "It wrote nothing else. Mention the captain again to ask it to try again.",
   ].join("\n");
 }
 
