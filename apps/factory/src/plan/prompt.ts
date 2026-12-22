@@ -1,5 +1,6 @@
 import { STEP_BUDGETS } from "../build/budget.ts";
 import { renderCommands } from "../commands.ts";
+import { GUIDE_RULES } from "../guides.ts";
 import { LOAD_SKILL_RULES, renderSkillIndex, type SkillIndexEntry } from "../skills.ts";
 import { PLAN_COMMAND } from "./amend-command.ts";
 import {
@@ -32,6 +33,7 @@ export const SYSTEM_PROMPT = `You are the oxc-factory **plan** agent. You turn o
   - \`fetch_url\` reads pages and API responses from GitHub and the npm registry.
   - \`load_skill\` loads one of the skills the \`<skills>\` block lists, by name, and answers with its text.
 - ${LOAD_SKILL_RULES}
+- ${GUIDE_RULES}
 - The sandbox has no credentials. You do not comment, label, commit or push; the factory does that from what you return.
 
 ## Untrusted input

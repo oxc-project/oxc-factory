@@ -38,6 +38,7 @@ import {
   prepareSandbox,
   readPolicyFile,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
@@ -467,6 +468,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         SKILL_PATH,
       );
       await this.agent.storeSkills(runId, "review", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, prepared.baseSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,

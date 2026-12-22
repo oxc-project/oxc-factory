@@ -69,6 +69,7 @@ import {
   readPolicyFile,
   readCoreSkillAt,
   readSkillsAt,
+  storeGuidesAt,
 } from "../steps.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
@@ -615,6 +616,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         return invalid(SKILL_PATH, error);
       }
       await this.agent.storeSkills(runId, "build", read.skills);
+      await storeGuidesAt(this.agent, github, this.#repo, headSha, runId);
       log("skill", {
         runId,
         path: SKILL_PATH,

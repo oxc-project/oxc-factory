@@ -16,6 +16,7 @@
  */
 import type { CompactionFunction, SessionMessage } from "agents/sessions";
 import { REPORT_TOOL } from "./build/prompt.ts";
+import { GUIDES_FIELD, guidePathsIn } from "./guides.ts";
 import { LOAD_SKILL_TOOL } from "./skills.ts";
 
 /**
@@ -221,6 +222,12 @@ export function summarizeRange(
   return end > start ? { start, end } : null;
 }
 
+/** A tool's output without the repository's guides the factory added to it (`GUIDES_FIELD`). */
+function withoutGuides(output: unknown): unknown {
+  if (typeof output !== "object" || output === null || !(GUIDES_FIELD in output)) return output;
+  return Object.fromEntries(Object.entries(output).filter(([field]) => field !== GUIDES_FIELD));
+}
+
 /** One message as the summarize prompt shows it: its text and tools, or a marker instead. */
 function renderMessage(message: SessionMessage): string {
   if (isProtectedMessage(message)) {
@@ -244,7 +251,12 @@ function renderMessage(message: SessionMessage): string {
       continue;
     }
     if (part.output !== undefined) {
-      lines.push(`Output: ${JSON.stringify(part.output).slice(0, TOOL_TEXT_CHARS)}`);
+      // The repository's guides come again when the next turn opens a file they cover, so the
+      // summary names them and holds none of their text.
+      const output = withoutGuides(part.output);
+      lines.push(`Output: ${JSON.stringify(output).slice(0, TOOL_TEXT_CHARS)}`);
+      const guides = guidePathsIn(part.output);
+      if (guides.length > 0) lines.push(`[repository guides omitted: ${guides.join(", ")}]`);
     }
   }
   return lines.join("\n");

@@ -20,7 +20,13 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BOARD_FILE } from "../src/plan/board.ts";
 import { NO_POLICY, POLICY_PATH, type ParsedPolicy, parsePolicy } from "../src/policy.ts";
-import { SHARED_SKILL_FOLDER, SKILLS_DIR, type SkillAgent, type SkillFile } from "../src/skills.ts";
+import {
+  extraSkillTarget,
+  SHARED_SKILL_FOLDER,
+  SKILLS_DIR,
+  type SkillAgent,
+  type SkillFile,
+} from "../src/skills.ts";
 import { assertFetchAllowed, truncateHead } from "../src/tools.ts";
 import type { CaseFile } from "../src/eval/case.ts";
 import {
@@ -246,13 +252,14 @@ export async function readSkill(root: string, path: string): Promise<string> {
  * own in the turn's index (`turnSkills()` in `src/eval/skills.ts`), so a case measures a turn
  * that meets the extras its commit has, and a folder with no `SKILL.md` is skipped, as the
  * factory's own read skips it. The agent's folder holds its core skill's own `SKILL.md` beside
- * its extras, so only a folder is a skill here. This is a different read from `readSkill()`:
- * that one takes the one path a prompt names, and this one walks the two folders an extra can
- * sit in.
+ * its extras, so only a folder is a skill here. The flat skills, `.agents/skills/<name>/SKILL.md`,
+ * follow by the factory's own rule (`extraSkillTarget()`). This is a different read from
+ * `readSkill()`: that one takes the one path a prompt names, and this one walks the folders an
+ * extra can sit in.
  */
 export async function readExtraSkills(root: string, agent: SkillAgent): Promise<SkillFile[]> {
   const files: SkillFile[] = [];
-  for (const folder of [agent, SHARED_SKILL_FOLDER]) {
+  for (const folder of [agent, SHARED_SKILL_FOLDER, ""]) {
     let names: string[];
     try {
       const entries = await readdir(join(root, SKILLS_DIR, folder), { withFileTypes: true });
@@ -262,7 +269,8 @@ export async function readExtraSkills(root: string, agent: SkillAgent): Promise<
       throw error;
     }
     for (const name of names.sort()) {
-      const path = `${SKILLS_DIR}/${folder}/${name}/SKILL.md`;
+      const path = [SKILLS_DIR, folder, name, "SKILL.md"].filter((part) => part !== "").join("/");
+      if (extraSkillTarget(path) === null) continue;
       const text = await readSkill(root, path);
       if (text.trim() === "") continue;
       files.push({ path, text, source: "repo" });

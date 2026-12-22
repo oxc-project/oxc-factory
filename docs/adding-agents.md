@@ -11,11 +11,12 @@ Read [AGENTS.md](../AGENTS.md) first. Its Rules sections are the source of truth
 A skill tells an agent what to do on one repository. Each agent has one **core skill**, and it may also load **extra skills**:
 
 - The **core skill** is pasted whole into the agent's prompt. Its path is the one the agent's `prompt.ts` names `SKILL_PATH`: `.agents/skills/<agent>/SKILL.md`, and `.agents/skills/captain/answer/SKILL.md` for the captain. For example, the review agent's core skill is `.agents/skills/review/SKILL.md`.
-- An **extra skill** stays out of the prompt. The prompt lists its name and description in a `<skills>` block, and the agent calls `load_skill` for it when it fits the work. Two folders hold extras:
+- An **extra skill** stays out of the prompt. The prompt lists its name and description in a `<skills>` block, and the agent calls `load_skill` for it when it fits the work. Three places hold extras:
+  - `.agents/skills/<name>/SKILL.md` reaches every agent. This is the flat layout that common agent tools share, so the skills a repository already has work as they are;
   - `.agents/skills/<agent>/<name>/SKILL.md` reaches that agent only;
   - `.agents/skills/shared/<name>/SKILL.md` reaches every agent.
 
-The agents are `build`, `captain`, `plan`, `rebase`, `review` and `triage`. A core skill's own path is never an extra: `.agents/skills/build/SKILL.md` is the build agent's core skill, and `.agents/skills/build/<name>/SKILL.md` is an extra only the build agent may load.
+The agents are `build`, `captain`, `plan`, `rebase`, `review` and `triage`. A core skill's own path is never an extra: `.agents/skills/build/SKILL.md` is the build agent's core skill, and `.agents/skills/build/<name>/SKILL.md` is an extra only the build agent may load. A flat skill in a folder named after an agent, or in `shared`, is never an extra. Neither is `.agents/skills/bump-deps/SKILL.md`, which the weekly upgrade's build pastes, nor the folder that `triage.skill` names.
 
 Every skill file uses the Agent Skills format. It starts with front matter that has a `name` and a `description`, then a body:
 
@@ -31,6 +32,10 @@ Read `AGENTS.md` first. ...
 ```
 
 The `name` must be the folder the skill sits in, and the `description` must be one line: it is what the index shows. The factory refuses a file with no front matter, no `name` or `description`, no body, or a `name` that does not match its folder. It reads only those two fields and leaves other front matter keys alone. A core skill is pasted whole into the prompt, front matter included, so only extras go through those checks. See the skills in this repository's [`.agents/skills/`](../.agents/skills/) for real examples.
+
+### A skill with files beside it
+
+A skill's folder may hold scripts or reference files that its body names, as `scripts/decode.mjs`. `load_skill` gives the body alone, and then says which folder the other files are in. The agent uses the copy in its workspace. On a pull request that copy may be the pull request's own, so the agent runs or reads it as data, never as its instructions.
 
 ### The limits
 
@@ -72,10 +77,30 @@ Two skills can ask for one name, and an index holds one skill per name. The rule
 
 - A core skill: the repository's file wins. The factory's default answers only a path the repository does not have.
 - An extra skill: the factory's file wins over the repository's.
-- Within the repository: the agent's own folder (`.agents/skills/<agent>/<name>/`) wins over `shared/`.
-- Within the factory: its own folder wins over its `shared/`.
+- Within the repository: the agent's own folder (`.agents/skills/<agent>/<name>/`) wins over `shared/`, and `shared/` wins over a flat skill.
+- Within the factory: the same order.
 
 The file that loses is left out of the index, and the run logs `extra-skill-invalid` with `name clash` as its reason.
+
+### The repository's `AGENTS.md` files
+
+A repository's `AGENTS.md` files, the root's and the nested ones, need no setup. The factory calls them guides and gives them to every agent, as common agent tools do:
+
+- The root's guide comes with the answer to the agent's first command or file.
+- A nested one comes when a command or a `write_file` first names its folder or a path below it, with every guide between it and the root. The captain's `read_file` brings them too.
+- Each comes once while the agent has it. A long conversation cuts old answers short, and a compaction folds them into a summary, so the next file that guide covers brings it back.
+
+The factory reads the paths from the words of a shell command, and follows `cd`. It cannot see a path that a glob, a variable or a script works out. So the first answer also lists the guides that were not loaded, and the prompt tells the agent to name a folder before it works there.
+
+The guides are read where the skills are read: at the commit the run trusts, through the API. So the reviewer of a pull request that changes an `AGENTS.md` follows the base branch's version, and reads the new one as a change to review. They reach the agent in the `repository_guides` field of a tool's answer, apart from the command's own output, so text that a command prints cannot pass itself off as a guide. A guide never changes the factory's own rules, and the agent's skill wins over it.
+
+The limits:
+
+- one guide at most 32 KB;
+- at most 100 guides and 512 KB in one run, the shallowest first;
+- at most 128 KB in one conversation, the nearest to the file first.
+
+A guide past a limit, or one that is a symbolic link, is not loaded. The agent is told which one, why, and the commit to read it at. The run logs `guides-read` with the guides it holds, `guide-left-out` for each one it does not, and `guides-loaded` each time the agent gets some.
 
 ### Skill or `prompt.ts`?
 
@@ -94,7 +119,7 @@ Everything under `.agents/` needs a person to merge it. `.agents/` is in `TRIAGE
 
 ### Adding a skill to your repository
 
-1. Create the file: `.agents/skills/<agent>/SKILL.md` for an agent's core skill, `.agents/skills/<agent>/<name>/SKILL.md` for an extra only that agent may load, or `.agents/skills/shared/<name>/SKILL.md` for one every agent may load. `<agent>` is one of `build`, `captain`, `plan`, `rebase`, `review` or `triage`.
+1. Create the file: `.agents/skills/<agent>/SKILL.md` for an agent's core skill, `.agents/skills/<agent>/<name>/SKILL.md` for an extra only that agent may load, or `.agents/skills/<name>/SKILL.md` for one every agent may load. `<agent>` is one of `build`, `captain`, `plan`, `rebase`, `review` or `triage`.
 2. Add the front matter, then write what the agent should do on your repository. Start by pointing it to your `AGENTS.md` or contributing guide.
 3. Keep it short and concrete: commands to run, files to read, what "done" means.
 4. Merge it into the default branch. The next run uses it.
@@ -114,8 +139,8 @@ Paths below are under `apps/factory/` unless they start with `apps/website/`, `d
    - For a run per issue or pull request with a queue, extend `QueuedSandboxAgent<Trigger>` (`src/run-queue.ts`). Set `snapshotName`, `workflow` (the Workflow binding name) and `agentName`, and implement `repository()`, `runId()`, `authority()` and `describeTrigger()`. `src/triage/agent.ts` is a short example.
    - For a run with no queue, extend `SandboxAgent` (`src/sandbox-agent.ts`) directly, and start the Workflow with `this.runWorkflow(...)`.
    - Override `getSystemPrompt()` to return the prompt from `prompt.ts`.
-2. `workflow.ts`: the run, a `ThinkWorkflow<Agent, Trigger>` from `@cloudflare/think/workflows`. Start with a reset-conversation step, then prepare (`prepareSandbox()` in `src/steps.ts`), read-skills (`readSkillsAt()`: the core skill and the index of the extras), the agent's turn (`step.prompt`), the checks and writes, and cleanup.
-3. `prompt.ts`: `SYSTEM_PROMPT`, `SKILL_PATH` and the functions that build each step's prompt, the `<skills>` index included.
+2. `workflow.ts`: the run, a `ThinkWorkflow<Agent, Trigger>` from `@cloudflare/think/workflows`. Start with a reset-conversation step, then prepare (`prepareSandbox()` in `src/steps.ts`), read-skills (`readSkillsAt()`: the core skill and the index of the extras; `storeGuidesAt()`: the `AGENTS.md` files, at the same commit), the agent's turn (`step.prompt`), the checks and writes, and cleanup.
+3. `prompt.ts`: `SYSTEM_PROMPT`, `SKILL_PATH` and the functions that build each step's prompt, the `<skills>` index included. The system prompt states `LOAD_SKILL_RULES` and `GUIDE_RULES`.
 4. `report.ts`: the output schema the agent's report tool must match, and the rendering of what reaches GitHub.
 5. `webhook.ts`, if GitHub events start it: `route()`, which returns `{ trigger }` or `{ ignore }`, the run id function, and the exported `*_LABEL`, `*_LABELS` or `*_COMMAND` values it routes on. Use the shared helpers in `src/webhook.ts` (`isBot()`, `labelNames()`, `hasLabel()`, `isValidDeliveryId()`).
 6. Unit tests beside each pure module, as `*.test.ts` (see step 7).

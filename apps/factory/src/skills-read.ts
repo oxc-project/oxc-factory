@@ -13,6 +13,9 @@
  * `FACTORY_SKILL_FILES`, a test passes a stub), so this file never imports the
  * `import.meta.glob` that loads it, and plain Node runs it.
  *
+ * A repository's config may name a flat folder as the triage agent's core skill (`triage.skill`),
+ * which is then no extra.
+ *
  * The log events come from here, all carrying `runId` (the run page keeps only those): at info,
  * `core-skill-default` when the bundle's default answers a missing core skill, and `skills-indexed`
  * with the index's names, sizes, sources and hashes; at warn, `extra-skill-invalid` for each skill
@@ -23,6 +26,7 @@ import { log } from "./log.ts";
 import {
   buildSkills,
   coreSkillKey,
+  extraSkillFolder,
   extraSkillTarget,
   MAX_SKILL_BYTES,
   SKILLS_DIR,
@@ -85,6 +89,11 @@ export interface SkillsReadInput {
   corePath: string;
   /** The factory's bundled skills, as `FACTORY_SKILL_FILES` loads them. */
   factory: readonly SkillFile[];
+  /**
+   * The core skill paths the repository's config names in place of a default one (`triage.skill`).
+   * They are an agent's own, so the flat layout offers them to no agent as an extra.
+   */
+  corePaths?: readonly string[];
 }
 
 /** One entry of a tree listing, as the Git Data API gives it. */
@@ -181,13 +190,14 @@ async function extraTree(github: Octokit, ref: RepoRef, sha: string): Promise<Ex
  * The repository's extras for `agent`, each read as a blob and decoded from base64, and the skills
  * whose tree entry is over `MAX_SKILL_BYTES` left out without a fetch: the tree states the size,
  * so a blob that no index could hold is never downloaded. A path the folder rule does not give
- * `agent` is skipped without a reason, as `buildSkills()` does.
+ * `agent` is skipped without a reason, as `buildSkills()` does, and so is one of `corePaths`.
  */
 async function repoExtras(
   github: Octokit,
   ref: RepoRef,
   entries: readonly TreeEntry[],
   agent: SkillAgent,
+  corePaths: readonly string[],
 ): Promise<{ files: SkillFile[]; skipped: LeftOutSkill[] }> {
   const files: SkillFile[] = [];
   const skipped: LeftOutSkill[] = [];
@@ -195,13 +205,19 @@ async function repoExtras(
     if (entry.type !== "blob" || entry.path === undefined || entry.sha === undefined) continue;
     const path = `${SKILLS_DIR}/${entry.path}`;
     if (!(extraSkillTarget(path)?.includes(agent) ?? false)) continue;
-    const name = entry.path.split("/")[1] ?? null;
+    if (corePaths.includes(path)) continue;
+    const name = extraSkillFolder(path);
     if ((entry.size ?? 0) > MAX_SKILL_BYTES) {
       skipped.push({ path, name, source: "repo", reason: "over the 32 KB body limit" });
       continue;
     }
     const { data } = await github.rest.git.getBlob({ ...ref, file_sha: entry.sha });
-    files.push({ path, text: decodeBase64Utf8(data.content), source: "repo" });
+    const folder = entry.path.slice(0, -"SKILL.md".length);
+    const hasFiles = entries.some(
+      (other) =>
+        other.type === "blob" && other.path !== entry.path && other.path?.startsWith(folder),
+    );
+    files.push({ path, text: decodeBase64Utf8(data.content), source: "repo", hasFiles });
   }
   return { files, skipped };
 }
@@ -215,6 +231,7 @@ async function repoExtras(
  */
 export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
   const { github, ref, sha, runId, agent, factory } = input;
+  const corePaths = [input.corePath, ...(input.corePaths ?? [])];
 
   const core = await readCoreSkill(input);
 
@@ -229,7 +246,7 @@ export async function readSkills(input: SkillsReadInput): Promise<SkillsRead> {
       "warn",
     );
   } else if (tree.kind === "listed") {
-    extras = await repoExtras(github, ref, tree.entries, agent);
+    extras = await repoExtras(github, ref, tree.entries, agent, corePaths);
   }
 
   const built = buildSkills({ agent, factory, repo: extras.files });
