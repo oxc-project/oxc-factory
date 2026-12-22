@@ -85,11 +85,12 @@
         "apps/factory/src/plan/fit.ts",
         "apps/factory/src/plan/fit.test.ts"
       ],
-      "brief": "## Problem\n\nThe picks must be readable where questions are: one section of the status comment, one quotable line per open pick, counted by the byte budget. The published board holds the planner's picks and the answered picks it carries — on a tasks revision and on a questions revision — so the bound must count both, and a reused id must be caught in the planner's turn, where a fix round can correct it.\n\nRead `apps/factory/src/plan/report.ts` first: `questionLines()` and `answeredLines()`, `settledLines()` and its room logic, `renderStatus()` (the order: Task feedback, Questions, Settled, Out of scope) and the what-plans-again text in the Questions section, `writerText()`, `collapsed()`. Then `apps/factory/src/plan/fit.ts`: `worstBoard()` and `worstStatusBytes()`, `checkPlan()` and `PreviousQuestions`, `planParts()` and `statusSizeErrors()`.\n\n## Build\n\n- A `#### Picks` section after the settled answers and before Out of scope, only when the board holds picks. One line per open pick, `pickLine()` first (from `answers.ts`, t02): `Pick p1: <task> — <value> (from <follows>): <reason>`, every part escaped as the comment's helpers escape it.\n- An answered pick shows its answer — the writer, when, a link to the comment — as an answered question does, outside the open pick lines: a pick a writer answered leaves the open list, as the issue asks. Only an answer written after the board's `planned_at` — the answer run just recorded it, and a re-plan is coming — gets the line saying the factory is planning again; the Questions section's what-plans-again list gains a pick's answer. A questions revision shows only the answered picks carried onto it (t04), never an open pick.\n- The section's how-to text: quote-reply the `Pick pN:` line and write the value below the quote; the factory records it and plans again, never a patch (q1).\n- `PreviousQuestions` gains the previous board's `picks` beside its settled list — `previousAnswers()` from t02 returns them, the workflow from t04 passes them, and absent reads as none. `checkPlan()` refuses a planner pick whose id is on `PreviousQuestions.picks` — a reused id — naming the next free id, worded as `droppedAnswerErrors()` in `carry.ts` words its own, so the fix turn can correct it before publish.\n- `worstBoard()` gains the picks: the plan's own picks and the previous board's answered picks (the ones the new board carries), every pick counted as answered, with answer text at `SHOWN_TEXT_CHARS` and the longest comment link, each field at its cap — value 100, follows 200, reason 200 characters (q2) — within `STATUS_BUDGET`; there is no count cap (q3), the byte budget is the only bound. `planParts()` names the picks among the parts, and `statusSizeErrors()`'s `shows` text names them.\n\n`report.test.ts` renders the section each way; `fit.test.ts` bounds a plan with picks, names the picks in the refusal, and covers the reused id.",
+      "brief": "## Problem\n\nThe picks must be readable where questions are: one section of the status comment, one quotable line per open pick, counted by the byte budget. The published board holds the planner's picks and the answered picks it carries — on a tasks revision and on a questions revision — so the bound must count both, and a reused id must be caught in the planner's turn, where a fix round can correct it. A board that carries many answered picks must still fit: the answered ones render in the room the rest of the comment leaves, as the settled answers do, so only their floor counts against the budget.\n\nRead `apps/factory/src/plan/report.ts` first: `questionLines()` and `answeredLines()`, `settledLines()` and its room logic (`settledMoreLine()`, and the floor `renderStatus()` measures), `renderStatus()` (the order: Task feedback, Questions, Settled, Out of scope) and the what-plans-again text in the Questions section, `writerText()`, `collapsed()`. Then `apps/factory/src/plan/fit.ts`: `worstBoard()` and `worstStatusBytes()`, `worstQuestionsBytes()`, `checkPlan()` and `PreviousQuestions`, `planParts()` and `statusSizeErrors()`.\n\n## Build\n\n- A `#### Picks` section after the settled answers and before Out of scope, only when the board holds picks. One line per open pick, `pickLine()` first (from `answers.ts`, t02): `Pick p1: <task> — <value> (from <follows>): <reason>`, every part escaped as the comment's helpers escape it. Open pick lines always show whole.\n- An answered pick shows its answer — the writer, when, a link to the comment, its text cut as `writerText()` cuts a writer's — outside the open pick lines: a pick a writer answered leaves the open list, as the issue asks. The answered picks render in the room the rest of the comment leaves, as `settledLines()` does: newest first, as many as fit whole, then one count line that says how many more are answered and links the board page, on `settledMoreLine()`'s pattern; the floor `renderStatus()` measures for the settled section measures their room too. Only an answer written after the board's `planned_at` — the answer run just recorded it, and a re-plan is coming — gets the line saying the factory is planning again; the Questions section's what-plans-again list gains a pick's answer. A questions revision shows only the answered picks carried onto it (t04), never an open pick.\n- The section's how-to text: quote-reply the `Pick pN:` line and write the value below the quote; the factory records it and plans again, never a patch (q1).\n- `PreviousQuestions` gains the previous board's `picks` beside its settled list — `previousAnswers()` from t02 returns them, the workflow from t04 passes them, and absent reads as none. `checkPlan()` refuses a planner pick whose id is on `PreviousQuestions.picks` — a reused id — naming the next free id, worded as `droppedAnswerErrors()` in `carry.ts` words its own, so the fix turn can correct it before publish.\n- `worstBoard()` gains the picks: the plan's own picks and the previous board's answered picks (the ones the new board carries). The bound counts the open picks whole, each field at its cap — value 100, follows 200, reason 200 characters (my fix comment of Dec 22) — plus that floor, the answered picks' one count line, never every answered pick whole, so answered picks never stop a re-plan from fitting `STATUS_BUDGET`. There is no count cap (my fix comment of Dec 22): the byte budget is the only bound. `worstQuestionsBytes()` counts the answered picks a questions revision carries the same way, at their floor. `planParts()` names the plan's picks among the parts, and `statusSizeErrors()`'s `shows` text names them.\n\n`report.test.ts` renders the section each way; `fit.test.ts` bounds a plan with open picks and with carried answered picks, names the picks in the refusal, and covers the reused id.",
       "done": [
         "`vp run ready` passes.",
-        "`report.test.ts` shows the Picks section after the settled answers, before Out of scope: one quotable `Pick pN:` line per open pick; a pick answered after `planned_at` gets the planning-again line; an older answer shows as answered, outside the open lines; a questions revision shows no open pick.",
-        "`fit.test.ts` shows `worstStatusBytes()` counts every pick as answered, with text at `SHOWN_TEXT_CHARS` and the longest comment link, `statusSizeErrors()` names the picks when the comment would not fit, and `checkPlan()` refuses a reused pick id, naming the next free id."
+        "`report.test.ts` shows the Picks section after the settled answers, before Out of scope, with one quotable `Pick pN:` line per open pick, and no open pick on a questions revision.",
+        "`report.test.ts` shows the answered picks render in the room left, newest first, as many as fit, then one count line linking the board page; a pick answered after `planned_at` gets the planning-again line; an older answer shows as answered, outside the open lines.",
+        "`fit.test.ts` shows `worstStatusBytes()` counts the open picks plus the answered picks' floor, so a plan that carries many answered picks fits `STATUS_BUDGET`; `statusSizeErrors()` names the picks when the comment would not fit; `checkPlan()` refuses a reused pick id, naming the next free id."
       ],
       "size": "M",
       "build": "factory",
@@ -200,7 +201,6 @@
       "merge": "person"
     }
   ],
-  "questions_round": 1,
   "answers": [],
   "settled": [
     {
@@ -226,6 +226,23 @@
   ],
   "replan": false,
   "answers_read_through": 7899986186,
+  "questions_round": 1,
+  "amend": [
+    {
+      "comment": 7935540912,
+      "by": "Dunqing",
+      "run": "amend-276-actions-50962044394",
+      "record": {
+        "named": [
+          "t03"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
+    }
+  ],
+  "plans_read_through": 7935540912,
   "what_changed": {
     "previous_sha": "6b68b2f11be1f761f2f0e6b124439c0a3485384e",
     "summary": true,
