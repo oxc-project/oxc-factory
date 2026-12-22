@@ -2,7 +2,7 @@
 
 The factory files issues for itself. Each one is a self-filed issue: it carries the label `factory: self-filed`, and a person decides what to do with it. A self-filed issue starts no run.
 
-The hourly sweep is the run that finds what only a clock finds: a red default branch, a stuck run, an idle pull request, a command nobody answered. It files those, and it keeps the red-main record that holds new builds while the default branch is red.
+The hourly sweep is the run that finds what only a clock finds: a red default branch, a broken environment, a stuck run, an idle pull request, a command nobody answered. It files those, and it keeps the red-main record that holds new builds while the default branch is red.
 
 Filing is off until a repository asks for it with `agents.self_filing`, and the sweep files nothing for a repository that leaves it off. See [Turning it on](#turning-it-on).
 
@@ -59,7 +59,7 @@ A red default branch makes every build fail the same way. So while it is red, th
 - **What waits.** Nothing new starts on a board: no build and no fix round (`BoardFacts.hold` in `src/plan/schedule.ts`). A run the scheduler started but cannot find is still triggered again, running runs finish, and their sandbox time still counts. A writer's granted `/fix` waits in the task's status for the release.
 - **No retry, no round.** A build that failed because the base was red goes back to `waiting` and spends no retry. A fix round that failed the same way gives its round back and goes back to `in-review`.
 - **What starts it.** A red read of the default branch's current head, by either reader: the sweep, or a run's advance judging a failed gate by the base's CI (`recordMainRead()` in `src/filing/main.ts`).
-- **What ends it.** Two sweeps in a row that read the head green (`RELEASE_GREEN_SWEEPS`). Only the sweep's green reads count: a green read by an advance never releases it. A pending or unknown read, or a read of a commit that is not the head, starts the count over and leaves the hold as it is.
+- **What ends it.** Two sweeps in a row that read the head green (`RELEASE_GREEN_SWEEPS`). Only the sweep's green reads count: a green read by an advance never releases it. A pending or unknown read of the head starts the count over and leaves the hold as it is. A read of a commit that is not the head, or one that could not read the branch at all, leaves the record as it was, count included.
 - **The release.** It sends an advance to every board in the filing object's registry, since no CI or push event reaches the factory for the default branch. A board whose queue is busy keeps to its own next advance. A board approved before the registry existed is registered by its next advance. The release also closes the `main:red` issue.
 - **A red read while the hold is off** starts it again.
 
