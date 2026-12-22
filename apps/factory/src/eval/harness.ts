@@ -294,6 +294,7 @@ export interface ChangeTurn {
 export async function runChangeTurn(options: ChangeTurnOptions): Promise<ChangeTurn> {
   const budget = options.limit ?? options.entry.caps.steps;
   const output = CHANGE_REPORT_TOOLS[options.entry.agent];
+  const system = options.skills ? withCatalog(options.system, options.skills) : options.system;
   const state: TurnSkills = { catalog: options.skills ?? null, loaded: [] };
   const messages: EvalMessage[] = [{ role: "user", text: options.prompt }];
   // The loads the turn had before its first write: the work read them, and the change started
@@ -305,7 +306,7 @@ export async function runChangeTurn(options: ChangeTurnOptions): Promise<ChangeT
     steps += 1;
     const last = steps === budget;
     const step = await options.model.call({
-      system: options.system,
+      system,
       messages,
       tools: last ? [output.name] : CHANGE_TOOLS,
       output,
