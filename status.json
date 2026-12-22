@@ -15,11 +15,11 @@
       "tasks": 4
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 10
     }
   },
-  "sandbox_ms": 14518728,
+  "sandbox_ms": 14834850,
   "state": "building",
   "stopped": null,
   "tasks": [
@@ -58,16 +58,15 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": "writer",
-      "fix_comment": 7942085895,
+      "fix_cause": null,
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
       "head": "41cc4cfeab62d3de27ff40d93dfbea9b98da786f",
       "id": "t03",
       "pr": 374,
-      "reason": null,
+      "reason": "fix round 1 failed",
       "review_counted": "41cc4cfeab62d3de27ff40d93dfbea9b98da786f",
-      "state": "fixing"
+      "state": "needs-person"
     },
     {
       "attempt": 0,
