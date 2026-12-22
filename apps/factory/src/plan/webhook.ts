@@ -581,8 +581,9 @@ export function routeBuildClosed(
   const pr = payload.pull_request;
   if (!pr) return { ignore: `${event} has no pull request` };
   // The App's own closing or merging of a build pull request is handed back by the run that did
-  // it (review's `hand-back-merge`, after a direct merge or the merge queue's), so its delivery
-  // would only start a second advance. A merge queue's merge is a bot's too.
+  // it (review's `hand-back-merge`, after a direct merge or a merge queue entry review made), so
+  // its delivery would only start a second advance. A merge queue's merge is a bot's too: one a
+  // person queued by hand waits for the board's next trigger.
   if (isBot(payload.sender)) return { ignore: `sender ${payload.sender?.login} is a bot` };
   const head = pr.head as { ref?: string; repo?: { full_name?: string } | null } | undefined;
   if (head?.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) {

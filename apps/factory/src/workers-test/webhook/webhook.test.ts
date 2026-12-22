@@ -748,7 +748,7 @@ describe("POST /webhook with every event the App delivers", () => {
     expect(fakeGitHub().requests).toEqual([]);
   });
 
-  it("reviews a fork's pull request on a writer's /review", async () => {
+  it("reviews a pull request on a writer's /review", async () => {
     const github = fakeGitHub();
     github.seedBranch(
       "main",
