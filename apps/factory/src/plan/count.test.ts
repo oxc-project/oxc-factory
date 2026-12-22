@@ -144,15 +144,24 @@ describe("changesOutsideArea", () => {
 });
 
 describe("the plan run's counting steps", () => {
-  /** Where `text` first appears in `workflow.ts`. */
-  function at(text: string): number {
-    const index = WORKFLOW.indexOf(text);
-    expect(index, `${text} is in workflow.ts`).toBeGreaterThan(-1);
+  /** Where `text` first appears in `workflow.ts`, or where `pattern` first matches. */
+  function at(text: string | RegExp): number {
+    const index = typeof text === "string" ? WORKFLOW.indexOf(text) : WORKFLOW.search(text);
+    expect(index, `${String(text)} is in workflow.ts`).toBeGreaterThan(-1);
     return index;
   }
 
+  /**
+   * The helper's call for the turn `name`: every turn of the plan's Workflow goes through
+   * `promptTurn()` (`../turn-prompt.ts`), which the formatter may break over several lines
+   * between the arguments, so the expression reads them across a line break.
+   */
+  function turn(name: string): RegExp {
+    return new RegExp(`promptTurn\\(\\s*step,\\s*this\\.agent,\\s*"${name}",`);
+  }
+
   it("counts the plan's areas in its own step, between the prompt and the check", () => {
-    expect(at('step.do("count-files"')).toBeGreaterThan(at('step.prompt("plan"'));
+    expect(at('step.do("count-files"')).toBeGreaterThan(at(turn("plan")));
     expect(at('step.do("count-files"')).toBeLessThan(at('step.do("validate-plan"'));
     // At the commit the planner read: the step returns every file's path beside the counts, and
     // both reach the check that refuses a task. The check's other arguments (the carry and the
@@ -164,7 +173,7 @@ describe("the plan run's counting steps", () => {
   });
 
   it("counts the fix round's plan again", () => {
-    expect(at('step.do("count-fixed-files"')).toBeGreaterThan(at('step.prompt("fix-plan"'));
+    expect(at('step.do("count-fixed-files"')).toBeGreaterThan(at(turn("fix-plan")));
     expect(at('step.do("count-fixed-files"')).toBeLessThan(at('step.do("validate-fixed-plan"'));
     expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, fixed.tasks)");
     expect(WORKFLOW).toMatch(

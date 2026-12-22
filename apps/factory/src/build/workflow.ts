@@ -74,6 +74,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
+import { promptTurn } from "../turn-prompt.ts";
 import type { BuildAgent } from "./agent.ts";
 import { areaViolations, implementForbidden } from "./area.ts";
 import {
@@ -1632,7 +1633,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
     for (let resume = 1; ; resume++) {
       try {
-        const report = await step.prompt(current.name, {
+        const report = await promptTurn(step, this.agent, current.name, {
           prompt: current.prompt,
           output: buildSchema,
           timeout: current.timeout,
