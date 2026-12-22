@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 4,
-      "tasks": 10
+      "rounds": 5,
+      "tasks": 11
     },
     "needs_person": {
       "tasks": 0,
@@ -175,12 +175,12 @@
       "fix_cause": null,
       "fix_rounds": 1,
       "fix_rounds_given_back": 0,
-      "head": "6fa2b1fa5861ab4056439fd3a9d18a62dce698f4",
+      "head": "d4de37ea9ad436d6a772c9389125ee0f445792b3",
       "id": "t12",
       "pr": 338,
       "reason": null,
       "review_counted": "6fa2b1fa5861ab4056439fd3a9d18a62dce698f4",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -198,7 +198,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -209,26 +209,7 @@
       "id": "t11",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "AGENTS.md",
-          "docs/agents/README.md",
-          "docs/agents/build.md",
-          "docs/agents/bump-deps.md",
-          "docs/agents/captain.md",
-          "docs/agents/environments.md",
-          "docs/agents/eval.md",
-          "docs/agents/models.md",
-          "docs/agents/plan.md",
-          "docs/agents/policy.md",
-          "docs/agents/rebase.md",
-          "docs/agents/review.md",
-          "docs/agents/triage.md",
-          "docs/design/captain-agent.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     }
   ],
   "version": 1
