@@ -454,6 +454,56 @@ describe("POST /webhook in the Workers runtime", () => {
     );
   });
 
+  it("keeps the log's own event name, with GitHub's event under `githubEvent`", async () => {
+    const github = fakeGitHub();
+    github.seedBranch(
+      "main",
+      await github.seedCommit({ message: "Seed the repository", files: { "README.md": "" } }),
+    );
+    github.seedIssue({ number: ISSUE, title: "Plan this direction", labels: ["plan: run"] });
+    const trigger: PlanTrigger = {
+      issue: ISSUE,
+      kind: "plan",
+      deliveryId: PLAN_DELIVERY,
+      labeler: "maintainer",
+    };
+    const run = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(trigger));
+    const logs: Record<string, unknown>[] = [];
+    vi.spyOn(console, "log").mockImplementation((entry?: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+
+    // A routed delivery: the line is `webhook-routed`, and GitHub's event is a field of its own.
+    const routed = await post({
+      event: "issues",
+      deliveryId: PLAN_DELIVERY,
+      payload: planLabeled(),
+    });
+    expect(routed.status).toBe(202);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "webhook-routed", githubEvent: "issues", agent: "plan" }),
+    );
+
+    // A delivery a route ignores keeps its own event name the same way.
+    const ignored = await post({
+      event: "issues",
+      deliveryId: IGNORED_DELIVERY,
+      payload: {
+        ...planLabeled(),
+        action: "assigned",
+        label: undefined,
+        issue: { number: ISSUE, state: "open", user: MAINTAINER, labels: [] },
+      },
+    });
+    expect(ignored.status).toBe(202);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ event: "webhook-ignored", githubEvent: "issues" }),
+    );
+
+    await run.terminate();
+    await run.dispose();
+  });
+
   it("serves no repository whose config is missing or invalid, and says why", async () => {
     const github = fakeGitHub().seedNoConfig();
     github.seedBranch(

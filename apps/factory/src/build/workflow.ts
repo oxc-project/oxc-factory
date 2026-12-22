@@ -33,7 +33,7 @@ import {
 } from "../github.ts";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import type { RepositoryConfig } from "../environment.ts";
-import { describeError, log } from "../log.ts";
+import { describeError, log, logRefusal } from "../log.ts";
 import { agentServes } from "../served.ts";
 import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
@@ -1108,7 +1108,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           files = await readChanges(this.agent, base);
         } catch (error) {
           if (!isUnsupportedModeError(error)) throw error;
-          log("unsupported-change-rejected", { runId, error: (error as Error).message }, "error");
+          logRefusal("unsupported-change-rejected", { runId, error: (error as Error).message });
           return failed("it changed something that is not a file or a symbolic link", false, {
             kind: "unsupported",
           });
@@ -1758,7 +1758,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     const unsupported = unsupportedPaths(entries);
     if (unsupported.length > 0) {
-      log("unsupported-change-rejected", { runId, paths: unsupported }, "error");
+      logRefusal("unsupported-change-rejected", { runId, paths: unsupported });
       return {
         ok: false,
         ended: failed("it changed something that is not a file or a symbolic link", false, {
@@ -1901,7 +1901,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     if (changes.length === 0) return failed("it changed no files", true, { kind: "no-changes" });
     const unsupported = unsupportedPaths(entries);
     if (unsupported.length > 0) {
-      log("unsupported-change-rejected", { runId, paths: unsupported }, "error");
+      logRefusal("unsupported-change-rejected", { runId, paths: unsupported });
       return failed("it changed something that is not a file or a symbolic link", false, {
         kind: "unsupported",
       });
@@ -1911,7 +1911,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // A decoded patch with U+FFFD held bytes that are not UTF-8, which would not apply as shown.
     const binary = patch.includes("\uFFFD") ? changes.map((change) => change.path) : drafted.binary;
     if (binary.length > 0) {
-      log("draft-binary-rejected", { runId, paths: binary }, "error");
+      logRefusal("draft-binary-rejected", { runId, paths: binary });
       return failed("it changed files that are not text, which a draft cannot carry", false, {
         kind: "draft-binary",
         paths: pathList(binary),
@@ -1919,7 +1919,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     }
     // Shown verbatim, so it must not pass for one of the factory's own comments.
     if (hasFactoryMarker(patch)) {
-      log("draft-marker-rejected", { runId }, "error");
+      logRefusal("draft-marker-rejected", { runId });
       return failed("its diff holds the factory's comment markers", false, {
         kind: "draft-markers",
       });
@@ -2253,7 +2253,7 @@ function refusedChange(
 ): Ended | null {
   const area = areaViolations(changes, task.files);
   if (area) {
-    log("area-violation", { runId, task: task.id, ...area }, "error");
+    logRefusal("area-violation", { runId, task: task.id, ...area });
     return failed("it changed paths outside the task's area, or a symbolic link", false, {
       kind: "area",
       outside: pathList(area.outside),
@@ -2274,14 +2274,14 @@ function refusedChange(
           : plannedForbidden(policy);
   const forbidden = changes.filter(bar).map((change) => change.path);
   if (forbidden.length > 0 && task.build === "draft") {
-    log("protected-change-rejected", { runId, paths: forbidden }, "error");
+    logRefusal("protected-change-rejected", { runId, paths: forbidden });
     return failed("it changed paths a draft may not change", false, {
       kind: "draft-outside",
       paths: pathList(forbidden),
     });
   }
   if (forbidden.length > 0) {
-    log("protected-change-rejected", { runId, paths: forbidden }, "error");
+    logRefusal("protected-change-rejected", { runId, paths: forbidden });
     return failed("it changed paths the factory never commits", false, {
       kind: "forbidden",
       paths: pathList(forbidden),
@@ -2291,7 +2291,7 @@ function refusedChange(
   // check them (bumpChange()).
   const sensitive = wide && source !== "bump" ? implementForbidden(changes) : [];
   if (sensitive.length > 0) {
-    log("sensitive-change-rejected", { runId, paths: sensitive }, "error");
+    logRefusal("sensitive-change-rejected", { runId, paths: sensitive });
     return failed(
       "it changed files that run in CI or at deploy time, which a board without a planner's area never commits",
       false,
@@ -2345,11 +2345,12 @@ async function bumpChange(
     resolveTag: (action, tag) => resolveTagCommit(github, action, tag),
   });
   if (!refusal) return null;
-  log(
-    "bump-change-rejected",
-    { runId, rule: refusal.rule, paths: pathList(refusal.paths), problems: refusal.problems },
-    "error",
-  );
+  logRefusal("bump-change-rejected", {
+    runId,
+    rule: refusal.rule,
+    paths: pathList(refusal.paths),
+    problems: refusal.problems,
+  });
   return failed("it changed what a bump task may not change", false, {
     kind: "bump",
     rule: refusal.rule,
@@ -2381,7 +2382,7 @@ async function settingsChange(
     problems.push(...found);
   }
   if (problems.length === 0) return null;
-  log("package-manager-change-rejected", { runId, problems }, "error");
+  logRefusal("package-manager-change-rejected", { runId, problems });
   return failed("it changed the package manager's settings", false, {
     kind: "package-manager",
     paths: pathList(paths),

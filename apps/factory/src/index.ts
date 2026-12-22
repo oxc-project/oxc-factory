@@ -344,13 +344,13 @@ async function webhook(request: Request, env: Env): Promise<Response> {
   const fullName = payload.repository?.full_name;
   if (fullName === undefined) {
     const reason = "repository (none)";
-    log("webhook-ignored", { event, action: payload.action, deliveryId, reason });
+    log("webhook-ignored", { githubEvent: event, action: payload.action, deliveryId, reason });
     return Response.json({ disposition: "ignored", reason }, { status: 202 });
   }
   // A repository of another owner is never served, so it costs no GitHub read.
   if (!ownedByFactory(env, fullName)) {
     log("webhook-not-served", {
-      // Not `event`, which would replace the log's own name.
+      // GitHub's event, under a name of its own: `event` is the log's own.
       githubEvent: event,
       action: payload.action,
       deliveryId,
@@ -414,7 +414,7 @@ async function routeDelivery(
   };
   const notServed = (agent: AgentName, reason: NotServedReason): Response => {
     log("webhook-not-served", {
-      // Not `event`, which would replace the log's own name.
+      // GitHub's event, under a name of its own: `event` is the log's own.
       githubEvent: event,
       action: payload.action,
       deliveryId,
@@ -461,7 +461,7 @@ async function routeDelivery(
     if (gated instanceof Response) return gated;
     const result = await (await captainAgent(env, repository, trigger.issue)).enqueue(trigger);
     log("webhook-routed", {
-      event,
+      githubEvent: event,
       action: payload.action,
       agent: "captain",
       trigger,
@@ -528,7 +528,7 @@ async function routeDelivery(
           : routeTriage(event, payload, repository, deliveryId, rerun);
   if ("ignore" in routed) {
     log("webhook-ignored", {
-      event,
+      githubEvent: event,
       action: payload.action,
       deliveryId,
       agent,
@@ -561,7 +561,7 @@ async function routeDelivery(
           : await (
               await triageAgent(env, repository, (trigger as Trigger).issue)
             ).enqueue(trigger as Trigger);
-  log("webhook-routed", { event, action: payload.action, agent, trigger, ...result });
+  log("webhook-routed", { githubEvent: event, action: payload.action, agent, trigger, ...result });
   // After the primary enqueue, so the board whose own pull request merged is not started beside
   // its own advance.
   await wakeBoards(env, event, payload, repository, deliveryId, planOn);
