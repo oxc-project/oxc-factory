@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 1,
       "question": 1,
-      "reviews": 2,
+      "reviews": 3,
       "suggestion": 1,
       "unknown": 0
     },
@@ -66,6 +66,13 @@
       "pr": null,
       "reason": null,
       "run_key": "89d51df84226566a8c494c94a2a2f4350e621fec",
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/fit.test.ts",
+          "apps/factory/src/plan/fit.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -101,6 +108,13 @@
       "id": "t05",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/plan/carry.test.ts",
+          "apps/factory/src/plan/carry.ts"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     },
     {
@@ -115,8 +129,8 @@
       "id": "t06",
       "pr": 357,
       "reason": null,
-      "review_counted": "19e38ed74b907d188644308255e5804d33b1bba9",
-      "state": "in-review"
+      "review_counted": "24a3f88d701f5e136fd6c5ef8bce37addaef1c44",
+      "state": "ready"
     },
     {
       "attempt": 0,
