@@ -5,12 +5,12 @@
   "direction": {
     "title": "Overhaul: one status comment per issue and pull request, a missing review is asked again, and a writer can hold a task",
     "sha256": "3311196577df0eba23654b33d50dee8dc4c704eca9df9b24ee081c095fe97123",
-    "updated_at": "2026-12-22T11:45:23Z"
+    "updated_at": "2026-12-22T12:19:17Z"
   },
-  "base_sha": "f263566adfb940ce3c305257547d1d1b5e0e28ba",
-  "plan_run": "plan-256-actions-51049157632",
-  "planned_at": "2026-12-22T12:06:19.647Z",
-  "summary": "One status comment per issue and pull request, owned by one agent — the plan agent on an issue, the review agent on a factory pull request — edited as runs start, end and change phase, each line linking its run page and each task its brief. Old report comments stop and are minimized. Missing reviews are re-asked, pull requests say what they wait on, stop drafts open pull requests, re-plans keep pull request continuity, and the merge wait moves to its own workflow.",
+  "base_sha": "2069f4721b858bafb0b78788f2bdd1513ab78901",
+  "plan_run": "plan-256-actions-51055687746",
+  "planned_at": "2026-12-22T12:35:06.592Z",
+  "summary": "One status comment per issue and pull request, owned by one agent — the plan agent on an issue, the review agent on a factory pull request — edited as runs start, end and change phase, each line linking its run page and each task its brief. Old report comments stop and are minimized by the task that kills them; asks still notify. Missing reviews are recorded and re-asked, pull requests say what they wait on, stop drafts open pull requests, re-plans keep pull request continuity, and the merge wait moves to its own workflow.",
   "questions": [],
   "out_of_scope": [
     "Reading plain comments for brief changes, and changing a running attempt's brief.",
@@ -33,7 +33,7 @@
       "done": [
         "vp run ready passes.",
         "A written check lists every field the public run pages and their logs render (the run route, run-log.ts, run-view.ts, plan-board.ts) and shows none is private; anything private is served only by the API behind Cloudflare Access.",
-        "A test renders a run page and a board page for a fake run of another served repository; its run, board and brief links resolve in the `/plans/<owner>/<repository>/<n>` form (#351).",
+        "A test renders a run page and a board page for a fake run of another served repository; its run, board and brief links resolve in the /plans/<owner>/<repository>/<n> form (#351).",
         "After deploy, a maintainer opens one run page and one board page signed out and confirms nothing private shows."
       ],
       "size": "M",
@@ -52,20 +52,19 @@
         "apps/factory/src/agents.ts",
         "apps/factory/src/index.ts",
         "apps/factory/cloudflare.config.ts",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/fit.test.ts",
-        "apps/factory/src/github.ts",
-        "apps/factory/src/github.test.ts",
+        "apps/factory/src/plan/fit*.ts",
+        "apps/factory/src/github*.ts",
         "apps/factory/src/plan/agent.ts",
         "apps/factory/src/review/agent.ts"
       ],
-      "brief": "Part A, 'How it is written' items 1, 3-6 and 8, and Part B item 3. Build the status module in a new `apps/factory/src/status/`.\n\nOne owner per comment: the plan agent on an issue, the review agent on a pull request — `agents.ts` keys both (`planAgent` :114, `reviewAgent` :67, each `${repository}#${issue}` or `${repository}#${pr}`), and both classes extend `QueuedSandboxAgent` (`run-queue.ts:72`), so the owner's write loop can live in the module the agents' Workflow steps call; the class files are in the area. Other agents send the owner their run events; only the owner renders and writes. Events reach the owner through the run queue or a direct call, whichever the existing design supports (`run-queue.ts`, `agents.ts`, `index.ts`, `cloudflare.config.ts` are in the area).\n\nA write loop: the owner renders the latest state, writes it, and writes again if the state changed while its fetch to GitHub was out (a Durable Object takes other events meanwhile). Edited at run boundaries only: a line changes when a run starts, ends, or changes phase. Every line holds the factory's fixed phrases, links, ids, counts and titles through `neutralize()` (`markdown.ts`), as the Builds comment does; links name the repository (`/plans/<owner>/<repository>/<n>#tNN`, `/agents/<agent>/runs/<run-id>`).\n\nThe owner renders the board through `renderStatus()` (`plan/report.ts`) plus its own sections, which hold no boxes, no revision or status markers and no `Task tNN:` line; a planner's reason is escaped like the board's own outline items. Sections are bounded: each history keeps its last 5 lines and a count (Q10 a), each task its latest run and a count. Charge the worst case in `worstStatusBytes()` and `worstQuestionsBytes()` (`plan/fit.ts`) within STATUS_BUDGET, beside what main holds at this clone: #270's `TaskStatus.held` fields and #276's picks are both in; re-read main when the task builds.\n\nProvide what the later tasks need: the event record, the owner's write step (which fails the caller's step on an error), the section render, and the pull-request comment setup.\n\nAlso: on its next write, the owner minimizes the factory's own old report comments by marker (Builds `buildsMarker`, per-task progress `progressMarker`, run notes `runMarker`, on-hold `problemMarker`, triage failed, `review-incomplete`, rebase result) as outdated, at most `MAX_MINIMIZED` (20, `plan/asks.ts:13`), through the `minimizeComment` mutation `plan/asks.ts:93` already uses — add the by-marker helper to `github.ts`; import `plan/asks.ts`, change none of it. Use main's `ownLogins`/`findOwn()` (`app-logins.ts`) and `liveStatus()` (`plan/webhook.ts`) rather than a new check; the current App cannot edit a former App's comment, so when the old status comment is a former App's, the owner posts its own beside it. Open issues and pull requests move on their next event, no backfill (Q2 a); closed ones stay untouched. Asks still post new comments and stay (`plan/asks.ts`); their text is the Now line.",
+      "brief": "Part A, 'How it is written' items 1, 3-6 and 8, and Part B item 3. Build the status module in a new `apps/factory/src/status/`.\n\nOne owner per comment: the plan agent on an issue, the review agent on a pull request — `agents.ts` keys both (`planAgent`, `reviewAgent`), and both classes extend `QueuedSandboxAgent` (`run-queue.ts`), so the owner's write loop can live in the module the agents' Workflow steps call; the class files are in the area. Other agents send the owner their run events; only the owner renders and writes. Events reach the owner through the run queue or a direct call, whichever the existing design supports (`run-queue.ts`, `agents.ts`, `index.ts`, `cloudflare.config.ts` are in the area).\n\nA write loop: the owner renders the latest state, writes it, and writes again if the state changed while its fetch to GitHub was out. Edited at run boundaries only: a line changes when a run starts, ends, or changes phase. Every line holds the factory's fixed phrases, links, ids, counts and titles through `neutralize()` (`markdown.ts`), as the Builds comment does; links name the repository (`/plans/<owner>/<repository>/<n>#tNN`, `/agents/<agent>/runs/<run-id>`).\n\nThe owner renders the board through `renderStatus()` (`plan/report.ts`) plus its own sections, which hold no boxes, no revision or status markers and no `Task tNN:` line; a planner's reason is escaped like the board's own outline items. Sections are bounded: each history keeps its last 5 lines and a count (Q10 a), each task its latest run and a count. Charge the worst case in `worstStatusBytes()` and `worstQuestionsBytes()` (`plan/fit.ts`) within STATUS_BUDGET, beside what main holds at this clone: #270's `TaskStatus.held` fields and #276's picks are both in; re-read main when the task builds.\n\nMinimizing: add the by-marker helper to `github.ts` (beside `upsertMarkedComment`) and give the owner a minimize list the later tasks extend — each dead marker joins the list in the task that stops writing it (t03, t04, t05), so this task ships the list empty. The owner never minimizes an ask: it skips every comment whose `askKind()` is not null, and `minimizeSupersededAsks()` (`plan/asks.ts`) keeps handling those — import the file, change none of it. At most `MAX_MINIMIZED` (20) per write, only the factory's own comments, found through `ownLogins`/`findOwn()` (`app-logins.ts`) and `liveStatus()` (`plan/webhook.ts`), not a new check: the current App cannot edit a former App's comment, so when the old status comment is a former App's, the owner posts its own beside it. Open issues and pull requests move on their next event, no backfill (Q2 a); closed ones stay untouched. Asks still post new comments and stay; their text is the Now line.\n\nProvide what the later tasks need: the event record, the owner's write step (which fails the caller's step on an error), the section render, the extendable minimize list, and the pull-request comment setup.",
       "done": [
         "vp run ready passes.",
         "Unit tests beside the module cover the event state, the section render with 5-line histories and counts, the neutralized fixed phrases, and the write loop's re-render when an event lands mid-write.",
         "worstStatusBytes() and worstQuestionsBytes() charge the owner's worst case within STATUS_BUDGET, beside #270's held fields and #276's picks on main (fit.test.ts).",
         "A fake-owner test shows two events landing during one write both appear, and a write error fails the caller's step.",
-        "A test shows the owner minimizes only the factory's own old report comments by marker, at most 20 per write, leaves closed issues untouched, and posts its own comment beside a former App's.",
+        "The owner never minimizes an ask: a comment whose askKind() is not null is skipped even when a marker in the list matches it; the mechanism minimizes at most 20 per write, only the factory's own comments (any of ownLogins), and leaves closed issues untouched (unit tests).",
+        "A test shows the owner posts its own status comment beside a former App's.",
         "After deploy, a maintainer checks one open issue and one open factory pull request: one status comment with its sections."
       ],
       "size": "L",
@@ -80,27 +79,27 @@
       ],
       "files": [
         "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
-        "apps/factory/src/plan/carry.ts",
-        "apps/factory/src/plan/carry.test.ts",
-        "apps/factory/src/plan/asks.ts",
-        "apps/factory/src/plan/asks.test.ts",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/report*.ts",
+        "apps/factory/src/plan/carry*.ts",
+        "apps/factory/src/plan/asks*.ts",
+        "apps/factory/src/plan/fit*.ts",
+        "apps/factory/src/commands*.ts",
         "apps/factory/src/status/",
         "apps/factory/src/workers-test/workflows/plan.test.ts",
         "apps/factory/src/workers-test/workflows/amend.test.ts",
-        "apps/factory/src/workers-test/workflows/closing.test.ts"
+        "apps/factory/src/workers-test/workflows/closing.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-retry.test.ts"
       ],
-      "brief": "Part A, 'How it is written' item 2, and Part B item 1 on the issue side. Plan runs write the whole status comment today at every `renderStatus(` site in `plan/workflow.ts` (12 at this clone), and the approval check reads the live boxes and the shown revision against `renderStatus()`.\n\nMove every site to the owner module t02 provides: hand the board over, wait for the write, and fail the step on an error. Move whatever is on main when this task builds — another board's tasks (#270's outcome lines) may have merged meanwhile; no brief may assume they have or have not. The approval keeps checking the live boxes and the shown revision. The status comment keeps its marker (`statusMarker`, `plan/webhook.ts:78`), so old links and the tick route that requires it keep working, and a board can still be answered and approved while it moves.\n\nPlan runs feed their own lines: the Planning section (a line per plan, answer or tasks run: its run-page link, the board revision it wrote, and what it did in one line) and Plan changes (every re-plan lists the tasks added, dropped or changed with the planner's reason — extend the record feedback re-plans already write, `plan/carry.ts`, to every re-plan; a reason is escaped like the board's own outline items).\n\nThe run-note comments stop (failure notices `renderStatusFailed`, answers not recorded `renderAnswerNotes`, tasks not started), and so does the 'Building is on hold' comment (`problemMarker`); a notice that needs a writer posts a short ask instead (`plan/asks.ts`), and the same text is the Now line. Asks stay. The one-line closing comment stays (`closingMarker`).",
+      "brief": "Part A, 'How it is written' item 2, and Part B item 1 on the issue side. Plan runs write the whole status comment today at every `renderStatus(` site in `plan/workflow.ts` (12 at this clone), and the approval check reads the live boxes and the shown revision against `renderStatus()`.\n\nMove every site to the owner module t02 provides: hand the board over, wait for the write, and fail the step on an error. Move whatever is on main when this task builds — another board's tasks (#270's outcome lines) may have merged meanwhile; no brief may assume they have or have not. The approval keeps checking the live boxes and the shown revision. The status comment keeps its marker (`statusMarker`, `plan/webhook.ts`), so old links and the tick route that requires it keep working, and a board can still be answered and approved while it moves.\n\nPlan runs feed their own lines: the Planning section (a line per plan, answer or tasks run: its run-page link, the board revision it wrote, and what it did in one line) and Plan changes (every re-plan lists the tasks added, dropped or changed with the planner's reason — extend the record feedback re-plans already write, `plan/carry.ts`, to every re-plan; a reason is escaped like the board's own outline items).\n\nThe run-note comments stop: the failure notice's own-comment branches (`failureNotice()`), the answer notes (`renderAnswerNotes()`) and the tasks-not-started note (`renderTasksNotStarted()`); so does the on-hold comment (`renderProblem()`, `problemMarker`). `renderStatusFailed()` is the status comment itself and stays, written through the owner; with no board, the owner writes nothing. A notice that needs a writer posts a short ask (`plan/asks.ts`), and the same text is the Now line. The refusal comments that tell a writer what to do (`renderRefused()`, `renderCarryRefused()`, `renderPlanInvalid()`) stay, as does the one-line closing comment (`closingMarker`).\n\nKeep the reference true: `commands.ts` promises a notes comment from `renderAnswerNotes()` in its answer and feedback texts — add it (with `commands.test.ts`, `commands-drift.test.ts`) and update the text to what this ships.\n\nThe markers this task stops writing (the run-note marker, `problemMarker`) join the owner's minimize list t02 ships — as prefixes where the marker carries a run id. Asks start with the run marker too; the owner skips them (t02). `workers-test/workflows/fix-retry.test.ts` mocks steps by name and counts the bot's comments; keep it true.",
       "done": [
         "vp run ready passes.",
         "Every renderStatus() call site in plan/workflow.ts writes through the owner and waits; the write step fails on an error (fake-GitHub test).",
-        "The approval still checks the live boxes and the shown revision; the owner's sections hold no boxes, no markers and no `Task tNN:` line (tests assert).",
-        "The run-note, answer-note, tasks-not-started and on-hold comments stop; a notice that needs a writer posts a short ask, and its text is the Now line.",
+        "The approval still checks the live boxes and the shown revision; the owner's sections hold no boxes, no markers and no Task tNN: line (tests assert).",
+        "The run-note, answer-note, tasks-not-started and on-hold comments stop; renderStatusFailed() stays the status comment through the owner, and with no board the owner writes nothing; a notice that needs a writer posts a short ask, and its text is the Now line.",
+        "commands.ts's answer and feedback texts promise what ships, not a notes comment (commands.test.ts, commands-drift.test.ts).",
         "Ticking a box and approving still work on the moved status comment (plan.test.ts).",
-        "Every re-plan's line lists the tasks it added, dropped and changed, with the planner's reason (amend.test.ts); worstStatusBytes() covers the new sections (fit.test.ts)."
+        "Every re-plan's line lists the tasks it added, dropped and changed, with the planner's reason (amend.test.ts); the run-note and on-hold markers join the minimize list and no ask is minimized (fix-retry.test.ts counts the bot's comments).",
+        "worstStatusBytes() covers the new sections (fit.test.ts)."
       ],
       "size": "L",
       "build": "factory",
@@ -116,18 +115,22 @@
       ],
       "files": [
         "apps/factory/src/build/",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/fit*.ts",
+        "apps/factory/src/plan/report*.ts",
+        "apps/factory/src/plan/workflow.ts",
         "apps/factory/src/status/",
-        "apps/factory/src/workers-test/workflows/build.test.ts"
+        "apps/factory/src/workers-test/workflows/build.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-retry.test.ts"
       ],
-      "brief": "The Builds comment (`build/progress.ts`, `buildsMarker`, written by several converging writers up to `BUILDS_WRITES`, `build/workflow.ts:275`) folds into the owner's Building rows and Rebuilds lines: a build run sends start, end and stage events to the issue's owner (t02's module), and a line still starts at 'preparing' (`#progress` stage calls), so a resent or superseded dispatch adds none. A Rebuilds line says why: the review's findings, a writer's `/fix` (linking the comment and its author through `inlineCode()`), a conflict, or a retry. Brief links name the repository: `/plans/<owner>/<repository>/<n>#tNN`.\n\nLong phases stop looking stuck (the Dec 18 11:02 comment): the implement phase runs the implement turn and its `implement-continue-N` turns under BUILD_STEP_MS (two hours, `plan/schedule.ts:56`; FIX_STEP_MS one hour for a fix round), and today only a stage or an end sets `updatedAt` (`build/progress.ts`). Send an event on each continuation turn (up to `MAX_CONTINUATIONS`, `build/budget.ts:153`) and on each verify and self-review round, and name the phase's limit in the line: 'implementing since 09:23 UTC (turn 2 of 3); limit 11:23 UTC'. The PR's and the board's Now use the same text, through the module t02 provides and the PR comment t06 sets up.\n\nRecord the request-review step's result — a start, retries run out, or another answer, today dropped as 'Best effort' (`#requestReview`, `build/workflow.ts:2116`) — with the build's hand-back (`#handBack`, `:2211`), so t07 can re-ask on it. Charge the longer line in `worstStatusBytes()` (`plan/fit.ts`).",
+      "brief": "The Builds comment (`build/progress.ts`, `buildsMarker`, written by several converging writers up to `BUILDS_WRITES`, `build/workflow.ts`) folds into the owner's Building rows and Rebuilds lines: a build run sends start, end and stage events to the issue's owner (t02's module), and a line still starts at 'preparing' (`#progress` stage calls), so a resent or superseded dispatch adds none. A Rebuilds line says why: the review's findings, a writer's `/fix` (linking the comment and its author through `inlineCode()`), a conflict, or a retry. Brief links name the repository: `/plans/<owner>/<repository>/<n>#tNN`.\n\nDrop the progress link: today a task's cell ends with a link to its per-task progress comment or the Builds comment (`stateCell()` in `plan/report.ts`; `StatusLinks.progress`, built in `plan/workflow.ts` from `progressComments()`). The row now shows the build's state and links its run page, so that link goes; `plan/report.ts`, `plan/report.test.ts` and `plan/workflow.ts` are in the area.\n\nLong phases stop looking stuck (the Dec 18 11:02 comment): the implement phase runs the implement turn and its `implement-continue-N` turns under `BUILD_STEP_MS` (two hours, `plan/schedule.ts`; `FIX_STEP_MS` one hour for a fix round), and today only a stage or an end sets `updatedAt` (`build/progress.ts`). Send an event on each continuation turn (up to `MAX_CONTINUATIONS`, `build/budget.ts`) and on each verify and self-review round, and name the phase's limit in the line: 'implementing since 09:23 UTC (turn 2 of 3); limit 11:23 UTC'. The PR's and the board's Now use the same text, through the module t02 provides and the PR comment t06 sets up.\n\nRecord the request-review step's result — a start, retries run out, or another answer, today dropped as 'Best effort' (`#requestReview` in `build/workflow.ts`) — with the build's hand-back (`#handBack`), through its `outcome()` (`build/outcome.ts`, `Builder.outcome()`), so t07 can re-ask on it. Charge the longer line in `worstStatusBytes()` (`plan/fit.ts`).\n\nThe markers this task stops writing (`buildsMarker`, the per-task `progressMarker`) join the owner's minimize list, as prefixes where the marker carries an id. `workers-test/workflows/fix-retry.test.ts` mocks steps by name and counts the bot's comments; keep it true.",
       "done": [
         "vp run ready passes.",
         "A fake run with two continuation turns shows each turn and the phase's limit in the build's line (unit test), and the same text is the board's and the PR's Now.",
         "The Builds comment is no longer written; its rows and fix-round lines render in the issue's status comment, and a writer's /fix line links the comment and its author through inlineCode() (build.test.ts).",
+        "The task cell no longer links the progress comment or the Builds comment; it links the run page (report.test.ts).",
         "A build's line still starts at preparing, and a resent or superseded dispatch adds no line (test).",
-        "The request-review step's result — a start, retries run out, or another answer — is recorded with the build's hand-back (test).",
+        "The request-review step's result — a start, retries run out, or another answer — is recorded with the build's hand-back through Builder.outcome() (test).",
+        "The builds and progress markers join the minimize list; no ask is minimized; fix-retry.test.ts's comment counts stay true.",
         "worstStatusBytes() covers the longer line (fit.test.ts)."
       ],
       "size": "L",
@@ -143,33 +146,30 @@
       ],
       "files": [
         "apps/factory/src/triage/workflow.ts",
-        "apps/factory/src/triage/report.ts",
-        "apps/factory/src/triage/report.test.ts",
+        "apps/factory/src/triage/report*.ts",
         "apps/factory/src/rebase/workflow.ts",
-        "apps/factory/src/rebase/report.ts",
-        "apps/factory/src/rebase/report.test.ts",
+        "apps/factory/src/rebase/report*.ts",
         "apps/factory/src/captain/workflow.ts",
         "apps/factory/src/review/workflow.ts",
-        "apps/factory/src/review/report.ts",
-        "apps/factory/src/review/report.test.ts",
+        "apps/factory/src/review/report*.ts",
         "apps/factory/src/run-queue.ts",
-        "apps/factory/src/run-queue-decision.ts",
-        "apps/factory/src/run-queue-decision.test.ts",
+        "apps/factory/src/run-queue-decision*.ts",
         "apps/factory/src/sweep/",
         "apps/factory/src/workers-test/workflows/triage.test.ts",
         "apps/factory/src/workers-test/workflows/rebase.test.ts",
         "apps/factory/src/workers-test/workflows/captain.test.ts",
         "apps/factory/src/workers-test/workflows/sweep-stuck.test.ts",
+        "apps/factory/src/workers-test/workflows/re-review.test.ts",
         "apps/factory/src/workers-test/queues/run-queue.test.ts"
       ],
-      "brief": "Part A item 7 (every start and end shows, including the silent cases) and Part B items 1-3, for every agent except plan and build. Triage, review, rebase and captain runs send start, end and phase events to the owner (t02's module, t06's PR comment): a review crash (the failure path that logs and rethrows), a rebase crash, and captain refusals, turns with no report and crashes each get their line.\n\nThe old comments stop and their content becomes lines: the triage failure comment (`triage/report.ts:380`), and the PR's incomplete-review (`review-incomplete`) and rebase-result comments. A triage-only issue keeps its triage report (Q8 a), and a failure posts a short ask. The Triage line always links the run page, and links the report only when there is one (#378 lets a repository turn the comment off on a writer's own feature request). A refusal for someone who is neither a maintainer nor an org member (the captain's `no-maintain`, `captain/command.ts:29`), or for anyone who cannot push, stays silent, so no one can make the App write on any issue.\n\nThe queue records the trusted triggers it drops (today log-only), and the run that took their place gives each a 'dropped' line; `onWorkflowError` (`run-queue.ts:320`) sets a crashed run's line to 'failed' even when the run's own catch step never ran. A run that vanishes gets a 'lost' line from the stuck-run finder — `sweep/stuck.ts` exists on main; wire its report through `sweep/workflow.ts`, do not rebuild it. The bump-deps agent is gone with its Workflow (#208), so there is no bump-deps run to wire. Nothing polls: every line changes on an event the run itself produces.\n\nFinding the factory's own old comments accepts every login in `ownLogins` (`app-logins.ts`) — main's helpers, not a new check; t02's owner does the minimizing.",
+      "brief": "Part A item 7 (every start and end shows, including the silent cases) and Part B items 1-3, for every agent except plan and build. Triage, review, rebase and captain runs send start, end and phase events to the owner (t02's module, t06's PR comment): a review crash (the failure path that logs and rethrows), a rebase crash, and captain refusals, turns with no report and crashes each get their line.\n\nThe old comments stop and their content becomes lines: the PR's incomplete-review (`review-incomplete`, `review/report.ts`) and rebase-result comments. For triage, keep today's one-line failure comment (`failureComment()`, `failureMarker()`, `triage/report.ts`) on an issue with no board, and post no new ask for a triage failure; where the issue has a status comment, the failure shows in the Triage line and the marker joins the minimize list. `workers-test/workflows/re-review.test.ts` expects the incomplete-review comment this task stops; update it. A refusal for someone who is neither a maintainer nor an org member (the captain's `no-maintain`, `captain/command.ts`), or for anyone who cannot push, stays silent, so no one can make the App write on any issue.\n\nA triage-only issue keeps its triage report (Q8 a), and #378 lets a repository turn that comment off on a writer's own feature request: the Triage line always links the run page, and links the report only when there is one.\n\nThe queue records the trusted triggers it drops (today log-only), and the run that took their place gives each a 'dropped' line; `onWorkflowError` (`run-queue.ts`) sets a crashed run's line to 'failed' even when the run's own catch step never ran. A run that vanishes gets a 'lost' line from the stuck-run finder — `sweep/stuck.ts` exists on main; wire its report through `sweep/workflow.ts`, do not rebuild it. The bump-deps agent is gone with its Workflow (#208), so there is no bump-deps run to wire. Nothing polls: every line changes on an event the run itself produces.\n\nThe markers this task stops writing (triage failed, `review-incomplete`, the rebase result) join the owner's minimize list t02 ships, as prefixes where the marker carries a run id; finding the factory's own comments accepts every login in `ownLogins` (`app-logins.ts`) — main's helpers, not a new check.",
       "done": [
         "vp run ready passes.",
         "A test per agent drives a crash and shows the run's failed line; a captain refusal or empty turn gets its line; the no-maintain refusal for someone who cannot push stays silent (triage, rebase, captain tests).",
         "onWorkflowError sets a crashed run's line to failed even when its catch step never ran; a vanished run gets a lost line from sweep/stuck.ts (sweep-stuck.test.ts).",
         "A trusted trigger the queue drops gets a dropped line from the run that took its place; a refusal for anyone who cannot push posts nothing (run-queue tests).",
-        "The triage failure comment and the PR's incomplete-review and rebase comments stop; a triage-only issue keeps its triage report (Q8 a); a failure posts a short ask; the Triage line links the report only when one was posted.",
-        "The factory's own old comments with the dead markers (any of ownLogins) are minimized as outdated on the next event, at most 20 per run (fake-GitHub test)."
+        "The PR's incomplete-review and rebase comments stop and re-review.test.ts expects their lines instead; the triage failure comment stays as today on an issue with no board and no ask posts for it; where the issue has a status comment the failure shows in the Triage line.",
+        "The Triage line always links the run page and links the report only when one was posted; the markers this task stops writing join the minimize list, and the factory's own old comments with them (any of ownLogins) are minimized as outdated, at most 20 per run (fake-GitHub test)."
       ],
       "size": "L",
       "build": "factory",
@@ -185,8 +185,7 @@
       "files": [
         "apps/factory/src/review/",
         "apps/factory/src/status/",
-        "apps/factory/src/changes.ts",
-        "apps/factory/src/changes.test.ts",
+        "apps/factory/src/changes*.ts",
         "apps/factory/src/workers-test/workflows/re-review.test.ts",
         "apps/factory/src/workers-test/workflows/person-pr.test.ts"
       ],
@@ -212,32 +211,34 @@
         "t06"
       ],
       "files": [
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/schedule.test.ts",
+        "apps/factory/src/plan/schedule*.ts",
+        "apps/factory/src/plan/status*.ts",
+        "apps/factory/src/plan/fit*.ts",
+        "apps/factory/src/plan/report*.ts",
         "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
         "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/builder*.ts",
+        "apps/factory/src/build/agent.ts",
+        "apps/factory/src/build/outcome*.ts",
         "apps/factory/src/review/workflow.ts",
-        "apps/factory/src/review/webhook.ts",
-        "apps/factory/src/review/webhook.test.ts",
-        "apps/factory/src/review/planned.ts",
-        "apps/factory/src/review/planned.test.ts",
-        "apps/factory/src/commands.ts",
-        "apps/factory/src/commands.test.ts",
-        "apps/factory/src/commands-drift.test.ts",
+        "apps/factory/src/review/agent.ts",
+        "apps/factory/src/review/webhook*.ts",
+        "apps/factory/src/review/planned*.ts",
+        "apps/factory/src/commands*.ts",
         "apps/factory/src/status/",
         "apps/factory/src/workers-test/workflows/build.test.ts",
-        "apps/factory/src/workers-test/workflows/re-review.test.ts"
+        "apps/factory/src/workers-test/workflows/re-review.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "Part D. Four changes, each ending in an event the factory produces itself.\n\n(1) A failed hand-over: the request-review step's retries run out, or the enqueue answers something other than a start — the build records it (t04) and always hands back. The advance shows the task as 'review hand-over failed' in the rows and re-asks once with a new delivery id (`build-<head12>-r<n>`), so a finished run with the old id does not make it a no-op (the queue answers `duplicate` for an id that already ran, `run-queue-decision.ts:88`).\n\n(2) A review that ends without a verdict hands back and is asked again: the failure path and the done paths for `skipped` and `incomplete` hand back with the outcome; if the head still has no verdict and the run failed or was incomplete, the plan re-asks with a new id. A `superseded` run starts nothing (a newer head's run follows). A `skipped` run is never re-asked (Q12 a); its reason goes on the board. The re-ask caps at 2 per head (Q11 a); then the task needs a person, with the reason, which posts an ask, and a verdict for the head clears it.\n\n(3) A failed review says so: the review's catch sends its line to the PR's status comment — the review did not finish, the run's link, and that `/review` starts it again; a second failure on the same head updates the same line; nothing is sent for a `/fix` trigger, and a rebase run says 'rebase'; the ask comment comes only when the cap is reached.\n\n(4) `/review` counts when it is the first line: today the whole comment must be `/review` (`review/webhook.ts`: `payload.comment?.body?.trim().toLowerCase() === REVIEW_COMMAND`). Take a comment whose first line, trimmed and lowercased, is `/review`, ignore the rest, and keep `/fix` and `/merge` parsing consistent; update the reference in `commands.ts` (its `Written` kinds already know 'first-line'). Cases with no event (a run that dies before its catch, a pending start never attempted) keep a writer's `/review` as the way back — nothing polls.",
+      "brief": "Part D. Four changes, each ending in an event the factory produces itself.\n\nWhere the record lives: the review agent keeps each head's outcome beside its verdict (`review/agent.ts`), `builder.review()` returns it (`build/builder.ts`), and `status.json` counts the re-asks per head in an optional field (`plan/status.ts`: the schema is strict, so the field ships before any board writes it, and `taskErrors()` allows it). The build's hand-over result goes through its `outcome()` (`build/outcome.ts`) — t04 records it.\n\n(1) A failed hand-over: the request-review step's retries run out, or the enqueue answers something other than a start — the build records it (t04) and always hands back. The advance shows the task as 'review hand-over failed' in the rows and re-asks once with a new delivery id (`build-<head12>-r<n>`), so a finished run with the old id does not make it a no-op (the queue answers `duplicate` for an id that already ran, `run-queue-decision.ts`).\n\n(2) A review that ends without a verdict hands back and is asked again: the failure path and the done paths for `skipped` and `incomplete` hand back with the outcome; if the head still has no verdict and the run failed or was incomplete, the plan re-asks with a new id. A `superseded` run starts nothing (a newer head's run follows). A `skipped` run is never re-asked (Q12 a); its reason goes on the board. The re-ask caps at 2 per head (Q11 a); then the task needs a person, with the reason, which posts an ask, and a verdict for the head clears it.\n\n(3) A failed review says so: the review's catch sends its line to the PR's status comment — the review did not finish, the run's link, and that `/review` starts it again; a second failure on the same head updates the same line; nothing is sent for a `/fix` trigger, and a rebase run says 'rebase'; the ask comment comes only when the cap is reached.\n\n(4) `/review` counts when it is the first line: today the whole comment must be `/review` (`review/webhook.ts`: `payload.comment?.body?.trim().toLowerCase() === REVIEW_COMMAND`). Take a comment whose first line, trimmed and lowercased, is `/review`, ignore the rest, and keep `/fix` parsing consistent; change no `/merge` parsing; update the reference in `commands.ts` (its `Written` kinds already know 'first-line'). Cases with no event (a run that dies before its catch, a pending start never attempted) keep a writer's `/review` as the way back — nothing polls.",
       "done": [
         "vp run ready passes.",
-        "A build whose hand-over fails after its retries records it; the advance shows review hand-over failed and re-asks with a new delivery id, so a finished old run makes it no no-op (build.test.ts).",
+        "The review agent keeps each head's outcome beside its verdict, builder.review() returns it, and status.json counts the re-asks per head in an optional field the strict schema allows (status.test.ts, builder.test.ts).",
+        "A build whose hand-over fails after its retries records it through Builder.outcome(); the advance shows review hand-over failed and re-asks with a new delivery id, so a finished old run makes it no no-op (build.test.ts).",
         "A review run that fails or ends incomplete hands back with the outcome and is re-asked with a new id; a superseded run starts nothing; a skipped run puts its reason on the board (Q12 a) (re-review.test.ts).",
         "The re-ask stops at 2 per head (Q11 a); the task then needs a person, with the reason, an ask posts, and a verdict for the head clears it.",
         "A failed review sets its line on the pull request's status comment once; a second failure on the same head updates it; nothing is sent for a /fix trigger, and a rebase run says rebase.",
-        "/review followed by more lines starts a review; a comment whose first line is not /review is still ignored (review/webhook.test.ts), and commands.ts says first-line."
+        "/review followed by more lines starts a review; a comment whose first line is not /review is still ignored (review/webhook.test.ts); commands.ts says first-line; /merge parsing is unchanged."
       ],
       "size": "L",
       "build": "factory",
@@ -253,23 +254,24 @@
         "t11"
       ],
       "files": [
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/status.test.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
-        "apps/factory/src/plan/schedule.ts",
-        "apps/factory/src/plan/schedule.test.ts",
-        "apps/factory/src/plan/fit.ts",
-        "apps/factory/src/plan/fit.test.ts",
+        "apps/factory/src/plan/status*.ts",
+        "apps/factory/src/plan/report*.ts",
+        "apps/factory/src/plan/schedule*.ts",
+        "apps/factory/src/plan/fit*.ts",
+        "apps/factory/src/plan/advance*.ts",
+        "apps/factory/src/plan/asks*.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/build/builder*.ts",
         "apps/factory/src/status/",
         "apps/factory/src/workers-test/workflows/plan.test.ts"
       ],
-      "brief": "The Dec 18 comment's items 1 and 4, and the Dec 22 feedback's item 2: every factory pull request and every row says what it waits on, edited in place, on board events only.\n\nOne exported function in `plan/schedule.ts` or `plan/report.ts` returns a task's waiting cause; a unit test covers each cause. The task's row and its pull request's Now both use it, and nothing else names a cause: #270's t8 later adds the hold as one more cause and #359 adds its wait for another board's task, without changing `src/status/`. If #270's hold text is already on main when this task builds, move that text into the function and keep its words. This board shows no hold and has no done item about one.\n\nCauses, from the Dec 18 comment: board stopped ('Board #237 is stopped; `plan: approved` resumes it.'); fix round wanted but not started ('Changes requested; fix round waits for a free slot (3 of 3 running)' or '… while #237 is stopped' — `MAX_RUNNING_TASKS` is 3, `plan/schedule.ts:29`, and the scheduler starts no round on a stopped board); waiting on a dependency ('Waiting on t02 (building)'); waiting for a free slot; rebuild running; review pending on a new head; needs a person, with the board's reason and the next step; a merge that gave up on a failed check (t11 hands the not-merged result back).\n\nEach row lists its task's open pull request with that pull request's state. New `TaskStatus` fields (the waiting cause) are optional and ship before any board writes them: the schema is strict and `taskErrors()` (`plan/status.ts:348`) must allow them — check what main holds (`fix_request`, `stale`, `held`) before choosing names. Charge the new row and Now text in `worstStatusBytes()`.",
+      "brief": "The Dec 18 comment's items 1 and 4, and the Dec 22 feedback's item 2: every factory pull request and every row says what it waits on, edited in place, on board events only.\n\nOne exported function in `plan/schedule.ts` or `plan/report.ts` returns a task's waiting cause; a unit test covers each cause. The task's row and its pull request's Now both use it, and nothing else names a cause: #270's t8 later adds the hold as one more cause and #359 adds its wait for another board's task, without changing `src/status/`. If #270's hold text is already on main when this task builds, move that text into the function and keep its words. This board shows no hold and has no done item about one.\n\nCauses: board stopped ('Board #237 is stopped; `plan: approved` resumes it.'); fix round wanted but not started ('Changes requested; fix round waits for a free slot (3 of 3 running)' or '… while #237 is stopped' — `MAX_RUNNING_TASKS` is 3, `plan/schedule.ts`, and the scheduler starts no round on a stopped board); waiting on a dependency ('Waiting on t02 (building)'); waiting for a free slot; rebuild running; review pending on a new head; needs a person, with the board's reason and the next step; a merge that gave up on a failed check; and the default branch red: 'Waiting for the default branch's checks to pass' — the scheduler already reads that hold as `BoardFacts.hold`.\n\nThe merge that gave up is this task's ask: t11 only records the not-merged result, with the check's name, beside the verdict; this task reads it through `builder.review()` (`build/builder.ts`) and words the row, the 'Now' and the ask ('Merge #N: check `X` failed; the factory starts no fix for CI.'). The advance's facts are in `plan/advance.ts`, and the ask posts through `plan/asks.ts`; both are in the area.\n\nEach row lists its task's open pull request with that pull request's state. New `TaskStatus` fields (the waiting cause) are optional and ship before any board writes them: the schema is strict and `taskErrors()` (`plan/status.ts`) must allow them — check what main holds (`fix_request`, `stale`, `held`) before choosing names. Charge the new row and Now text in `worstStatusBytes()`.",
       "done": [
         "vp run ready passes.",
         "One exported function names each waiting cause, with a unit test per cause; the row and the PR's Now both use it (plan.test.ts).",
         "A stopped board and full slots each show their waiting cause in the row and the PR's Now (fake-GitHub test): stopped board, fix round with no free slot, dependency, free slot, needs a person with the reason.",
-        "A merge that gave up on a failed check shows in the row and the PR's Now, with the check named; each row lists its task's open pull request with that pull request's state.",
+        "A task waiting on the red default branch says 'Waiting for the default branch's checks to pass' (BoardFacts.hold) (schedule.test.ts).",
+        "A merge that gave up on a failed check shows in the row and the PR's Now with the check named, and this task's ask says it; t11 only records the result beside the verdict (advance.test.ts, asks.test.ts).",
         "The waiting-cause fields are optional in the strict status schema and taskErrors() allows them; worstStatusBytes() covers the new row and Now text (fit.test.ts)."
       ],
       "size": "L",
@@ -284,29 +286,23 @@
       ],
       "files": [
         "apps/factory/src/plan/workflow.ts",
-        "apps/factory/src/plan/webhook.ts",
-        "apps/factory/src/plan/webhook.test.ts",
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/status.test.ts",
-        "apps/factory/src/review/planned.ts",
-        "apps/factory/src/review/planned.test.ts",
-        "apps/factory/src/github.ts",
-        "apps/factory/src/github.test.ts",
+        "apps/factory/src/plan/webhook*.ts",
+        "apps/factory/src/plan/status*.ts",
+        "apps/factory/src/plan/schedule*.ts",
+        "apps/factory/src/review/planned*.ts",
+        "apps/factory/src/github*.ts",
         "apps/factory/src/merge/",
-        "apps/factory/src/commands.ts",
-        "apps/factory/src/commands.test.ts",
-        "apps/factory/src/commands-drift.test.ts",
+        "apps/factory/src/commands*.ts",
         "apps/factory/src/status/",
         "apps/factory/src/workers-test/workflows/plan.test.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/fakes/github.test.ts"
+        "apps/factory/src/workers-test/fakes/github*.ts"
       ],
-      "brief": "The Dec 18 comment's item 2 and Q4 a. `plan: stop` converts each open factory pull request of the board to a draft — one already in a merge queue is left alone — records which in status.json, sets their Now to the stop line, and the issue carries a `plan: stopped` label while it is stopped, which `plan: approved` takes off when it resumes. Add the label where the plan labels live (`PLAN_LABELS`, `plan/webhook.ts`) and to the reference in `commands.ts`.\n\n`plan: approved` marks only the pull requests the stop drafted as ready (one a person made a draft stays one), and the approval's advance hands each to the review with a new delivery id, as in Part D — the App's own `ready_for_review` starts nothing, because bots are skipped.\n\nFirst prove the permission (the Dec 22 comment's item 7): check against GitHub that the App may convert a pull request to a draft and mark it ready for review — both GraphQL mutations (`convertPullRequestToDraft`, `markPullRequestReadyForReview`) in a Workflow step, under the `pull_requests: write` the App already uses; neither mutation is in the code today, and the fake gains them. If it may not, the task stops there and asks.\n\nClose the gap the comment names: today the merge step can merge an approved pull request on a stopped board, because `plannedTaskOf()` (`review/planned.ts:137`) checks the task's state, not the board's — it must also refuse on a stopped board, in case a conversion failed, and `readPlannedTask()` must run right before every merge or queue (the merge workflow t11 moved to `merge/`). A draft is skipped by the review (`review/pr.ts:69`) and the merge wait stops on it (`review/merge.ts:118`).",
+      "brief": "The Dec 18 comment's item 2 and Q4 a. `plan: stop` converts each open factory pull request of the board to a draft — one already in a merge queue is left alone — records which in status.json, sets their Now to the stop line, and the issue carries a `plan: stopped` label while it is stopped, which `plan: approved` takes off when it resumes. Add the label where the plan labels live (`PLAN_LABELS`, `plan/webhook.ts`) and to the reference in `commands.ts`.\n\n`plan: approved` marks only the pull requests the stop drafted as ready (one a person made a draft stays one), and the approval's advance hands each to the review with a new delivery id, as in Part D — the App's own `ready_for_review` starts nothing, because bots are skipped.\n\nNo permission check: a build cannot check GitHub's permissions, since the sandbox holds no App token. Both conversions are GraphQL mutations (`convertPullRequestToDraft`, `markPullRequestReadyForReview`) in a Workflow step, under the `pull_requests: write` the App already uses; neither mutation is in the code today, and the fake gains them. When GitHub refuses a conversion, the step logs it, leaves the pull request as it was, and the board says so.\n\nClose the gap the comment names: today the merge step can merge an approved pull request on a stopped board, because `plannedTaskOf()` (`review/planned.ts`) checks the task's state, not the board's — it must also refuse on a stopped board, in case a conversion failed, and `readPlannedTask()` must run right before every merge or queue (the merge workflow t11 moved to `merge/`). Stop and resume are decided in `plan/schedule.ts` (`nextActions()`), so the drafting, the label and the refusal line read the same decision. A draft is skipped by the review (`review/pr.ts`) and the merge wait stops on it (`review/merge.ts`).",
       "done": [
         "vp run ready passes.",
-        "A check against GitHub records that the App may convert a pull request to a draft and mark it ready; if it may not, the task stops there and asks.",
         "plan: stop drafts the board's open pull requests except one in a merge queue, records them in status.json, and sets plan: stopped (Q4 a); plan: approved takes the label off (plan.test.ts).",
         "plan: approved readies only the pull requests the stop drafted and hands each to the review with a new delivery id; one a person made a draft stays one.",
+        "When GitHub refuses a conversion, the step logs it, leaves the pull request as it was, and the board says so (fake-GitHub test).",
         "plannedTaskOf() refuses a stopped board, and readPlannedTask() runs right before every merge or queue, so nothing merges on a stopped board (fake-GitHub test)."
       ],
       "size": "L",
@@ -321,33 +317,29 @@
         "t09"
       ],
       "files": [
-        "apps/factory/src/plan/status.ts",
-        "apps/factory/src/plan/status.test.ts",
-        "apps/factory/src/plan/carry.ts",
-        "apps/factory/src/plan/carry.test.ts",
-        "apps/factory/src/plan/report.ts",
-        "apps/factory/src/plan/report.test.ts",
+        "apps/factory/src/plan/status*.ts",
+        "apps/factory/src/plan/carry*.ts",
+        "apps/factory/src/plan/report*.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/fit*.ts",
         "apps/factory/src/build/workflow.ts",
-        "apps/factory/src/build/covered.ts",
-        "apps/factory/src/build/covered.test.ts",
-        "apps/factory/src/changes.ts",
-        "apps/factory/src/changes.test.ts",
-        "apps/factory/src/github.ts",
-        "apps/factory/src/github.test.ts",
+        "apps/factory/src/build/covered*.ts",
+        "apps/factory/src/build/progress*.ts",
+        "apps/factory/src/build/outcome*.ts",
+        "apps/factory/src/changes*.ts",
+        "apps/factory/src/github*.ts",
         "apps/factory/src/status/",
         "apps/factory/src/workers-test/workflows/plan.test.ts",
         "apps/factory/src/workers-test/workflows/closing.test.ts",
-        "apps/factory/src/workers-test/fakes/github.ts",
-        "apps/factory/src/workers-test/fakes/github.test.ts"
+        "apps/factory/src/workers-test/fakes/github*.ts"
       ],
-      "brief": "The Dec 18 comment's items 3 and 5, and the Dec 22 feedback's item 4: a re-plan says what happened to each open pull request.\n\n`carryStatus()` (`plan/status.ts`) keeps the open pull request as `previous_pr` on a task the new board keeps; `carryStatus()` keeps `held` as it is. `previous_pr` never counts as `pr`, so `plannedTaskOf()` still refuses to merge it. A kept open pull request becomes a draft if it is not one (#270's t9 will allow a re-plan of a board that is not stopped); it stays a draft until the task's next build, which marks it ready before handing it to the review. Its Now says the new board supersedes it, that the next build force-pushes the branch and updates it, and names the head the last review is of.\n\nThe build's line then says 'Updated #N in place (old head → new head)', not 'Opened' — `openOrUpdatePullRequest()` already reports `updated` (`changes.ts:718`), but the build returns `pr-opened` either way.\n\nA task the new board drops or renames: at the approval, its pull request closes with 't03 is not on board `805ac8c`; closing.' and the board link — only the pull request the old status recorded, on the task's `factory/build-<n>-<id>` branch, opened by the App (any of `ownLogins`), with no one else's commits and not in a merge queue; the branch stays, so it can be reopened. Otherwise the Now says nothing will push to it again, and it stays open. The closing comment lists pull requests closed unmerged, with their reason.\n\nNothing time-based closes anything; a pull request whose change is already on main closes through `build/covered.ts` as it already does (`coveredMarker`) — reuse it, do not rebuild it.",
+      "brief": "The Dec 18 comment's items 3 and 5, and the Dec 22 feedback's item 4: a re-plan says what happened to each open pull request.\n\n`carryStatus()` (`plan/status.ts`) keeps the open pull request as `previous_pr` on a task the new board keeps; `carryStatus()` keeps `held` as it is. `previous_pr` never counts as `pr`, so `plannedTaskOf()` still refuses to merge it. A kept open pull request becomes a draft if it is not one (#270's t9 will allow a re-plan of a board that is not stopped); it stays a draft until the task's next build, which marks it ready before handing it to the review. Its Now says the new board supersedes it, that the next build force-pushes the branch and updates it, and names the head the last review is of.\n\nThe build's line then says 'Updated #N in place (old head → new head)', not 'Opened' — `openOrUpdatePullRequest()` already reports `updated` (`changes.ts`), but the build returns `pr-opened` either way, and the outcome the advance reads goes through `Builder.outcome()` (`build/outcome.ts`). The approval, the status write and the closing comment live in `plan/workflow.ts`; the line and its bound in `build/progress.ts` and `plan/fit.ts` — all in the area.\n\nA task the new board drops or renames: at the approval, its pull request closes with 't03 is not on board `805ac8c`; closing.' and the board link — only the pull request the old status recorded, on the task's `factory/build-<n>-<id>` branch, opened by the App (any of `ownLogins`), with no one else's commits and not in a merge queue; the branch stays, so it can be reopened. Otherwise the Now says nothing will push to it again, and it stays open. The closing comment lists pull requests closed unmerged, with their reason.\n\nNothing time-based closes anything; a pull request whose change is already on main closes through `build/covered.ts` as it already does (`coveredMarker`) — reuse it, do not rebuild it.",
       "done": [
         "vp run ready passes.",
         "A kept in-review task keeps its open pull request as previous_pr, drafted if it is not a draft, which never counts as pr: the row links it, its Now names the superseding board and the head the last review is of, and the merge refuses it (plan.test.ts).",
         "The next build updates that pull request in place — force-pushes the branch, marks it ready — and its line says Updated with both heads, not Opened.",
         "A dropped task's factory-only pull request closes at the approval with the board link; one with others' commits or in a merge queue stays open (closing.test.ts).",
-        "The closing comment lists pull requests closed unmerged, with their reason.",
-        "Nothing time-based closes anything; a pull request whose change is on main still closes through build/covered.ts (covered.test.ts)."
+        "The closing comment lists pull requests closed unmerged, with their reason; nothing time-based closes anything, and a pull request whose change is on main still closes through build/covered.ts (covered.test.ts)."
       ],
       "size": "L",
       "build": "factory",
@@ -363,23 +355,28 @@
       "files": [
         "apps/factory/src/merge/",
         "apps/factory/src/review/workflow.ts",
-        "apps/factory/src/review/merge.ts",
-        "apps/factory/src/review/merge.test.ts",
+        "apps/factory/src/review/merge*.ts",
+        "apps/factory/src/review/agent.ts",
+        "apps/factory/src/rebase/queue.ts",
         "apps/factory/src/status/",
         "apps/factory/src/run-queue.ts",
         "apps/factory/src/index.ts",
         "apps/factory/cloudflare.config.ts",
         "apps/factory/src/workers-test/cloudflare.config.ts",
+        "apps/factory/src/workers-test/worker.ts",
         "apps/factory/src/workers-test/workflows/re-review.test.ts",
         "apps/factory/src/workers-test/workflows/sibling-merge.test.ts",
-        "apps/factory/src/workers-test/workflows/person-pr.test.ts"
+        "apps/factory/src/workers-test/workflows/person-pr.test.ts",
+        "apps/factory/src/workers-test/workflows/weekly-loop.test.ts",
+        "apps/factory/src/workers-test/queues/rebase-queue.test.ts"
       ],
-      "brief": "q1 a, settled: end the review run at its verdict. A small separate merge Workflow owns the checks wait (`MERGE_WAIT_MINUTES` is 30, `review/workflow.ts:144`, plus the merge queue's 60), the merge-queue wait, the merge and the merge hand-back, so the review frees its slot however the concurrency limit counts a sleeping run — `ReviewWorkflow` allows 2 at once for the whole deployment (`cloudflare.config.ts`). This is what held back the reviews of #267 and #268 (the Dec 18 11:47 comment).\n\nNew Workflow: a new `apps/factory/src/merge/` directory with the Workflow class, a binding in `cloudflare.config.ts`, the export in `index.ts`, and the test config in `workers-test/cloudflare.config.ts`; the review hands over at its verdict (`#handBack`, `#handBackQueue` at `review/workflow.ts:309-373`), and the merge steps move out of `review/workflow.ts` and `review/merge.ts`. The merge wait stops on a draft (`review/merge.ts:118`), and the stop task (t09) leaves a merge-queued pull request alone.\n\nThe merge workflow calls `readPlannedTask()` right before it merges or queues, as `review/workflow.ts` does today (the Dec 22 feedback's item 3), so every merge keeps the board check.\n\nA merge that gives up on a failed check ends not merged and hands back a not-merged result too — today the review hands back only before merging and after a merge — and the ask says 'Merge #N: check `X` failed; the factory starts no fix for CI.' The merge result, the checks wait and the merge-queue wait show as lines on the PR's status comment (the module t02 provides, set up by t06).",
+      "brief": "q1 a, settled: end the review run at its verdict. A small separate merge Workflow owns the checks wait (`MERGE_WAIT_MINUTES` is 30, `review/workflow.ts`, plus the merge queue's 60), the merge-queue wait, the merge and the merge hand-back, so the review frees its slot however the concurrency limit counts a sleeping run — `ReviewWorkflow` allows 2 at once for the whole deployment (`cloudflare.config.ts`). This is what held back the reviews of #267 and #268 (the Dec 18 11:47 comment).\n\nNew Workflow: a new `apps/factory/src/merge/` directory with the Workflow class, a binding in `cloudflare.config.ts`, the export in `index.ts` and in `workers-test/worker.ts` (it exports each Workflow by name), and the test config in `workers-test/cloudflare.config.ts`; the review hands over at its verdict (`#handBack`, `#handBackQueue` in `review/workflow.ts`), and the merge steps move out of `review/workflow.ts` and `review/merge.ts`. The merge wait stops on a draft (`review/merge.ts`), and the stop task (t09) leaves a merge-queued pull request alone.\n\nThe rebase queue waits on the review run (`rebase/queue.ts`, `withReview()`): it reads that run's state, so a review that ends at its verdict would read as an entry whose run ended without reporting — failed — and the queue would start the next one. For a queued merge, the review hands the queue's wait to the merge run before it ends, so a queued merge keeps its place until the merge run ends. `workers-test/workflows/weekly-loop.test.ts` expects the merge in the review run's output; move that expectation.\n\nThe merge workflow calls `readPlannedTask()` right before it merges or queues, as `review/workflow.ts` does today (the Dec 22 feedback's item 3), so every merge keeps the board check.\n\nA merge that gives up on a failed check ends not merged and hands back a not-merged result too — today the review hands back only before merging and after a merge — with the check's name, beside the verdict; t08 words the row, the Now and the ask. The merge result, the checks wait and the merge-queue wait show as lines on the PR's status comment (the module t02 provides, set up by t06).",
       "done": [
         "vp run ready passes.",
         "A workers-test shows the review run ending at its verdict and a new merge Workflow owning the checks wait, the merge-queue wait, the merge and the hand-back, with its new bindings (re-review, sibling-merge tests).",
+        "A queued merge keeps its place until the merge run ends: the rebase queue's entry is not failed when the review ends at its verdict (rebase-queue.test.ts), and weekly-loop.test.ts expects the merge in the merge run's output.",
         "The merge workflow calls readPlannedTask() right before it merges or queues, so every merge keeps the board check.",
-        "A merge that gives up on a failed check hands back a not-merged result, and the ask names the check; the factory starts no fix for CI.",
+        "A merge that gives up on a failed check hands back a not-merged result with the check named, beside the verdict; the factory starts no fix for CI.",
         "The merge result, the checks wait and the merge-queue wait show as lines on the pull request's status comment.",
         "After deploy, a maintainer checks one approved pull request merging through the new Workflow."
       ],
@@ -449,7 +446,7 @@
   ],
   "replan": false,
   "answers_read_through": 7935691428,
-  "comments_read_through": 7942127924,
+  "comments_read_through": 7950582597,
   "comments": [
     {
       "id": 7836620162,
@@ -550,24 +547,41 @@
         ],
         "direction": false
       }
+    },
+    {
+      "id": 7950582597,
+      "by": "Dunqing",
+      "sha256": "0d3b0cbeafec8e4f4d0aa25d118401aba9efc98de41816936b90fa3b027a5d60",
+      "outcome": {
+        "kind": "applied",
+        "tasks": [
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11"
+        ],
+        "direction": false
+      }
     }
   ],
   "what_changed": {
-    "previous_sha": "8ce81a42d6f4a9c6ca0b6793412cd0e50e356a1b",
+    "previous_sha": "cd37e99e4d60c0476d5221a3be8284d92cec1357",
     "summary": true,
     "tasks": [
       {
         "id": "t01",
         "fields": [
-          "title",
-          "brief",
           "done"
         ]
       },
       {
         "id": "t02",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -576,7 +590,6 @@
       {
         "id": "t03",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -585,17 +598,14 @@
       {
         "id": "t04",
         "fields": [
-          "title",
           "files",
           "brief",
-          "done",
-          "depends_on"
+          "done"
         ]
       },
       {
         "id": "t05",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -604,17 +614,12 @@
       {
         "id": "t06",
         "fields": [
-          "title",
-          "files",
-          "brief",
-          "done",
-          "depends_on"
+          "files"
         ]
       },
       {
         "id": "t07",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -623,7 +628,6 @@
       {
         "id": "t08",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -632,7 +636,6 @@
       {
         "id": "t09",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -641,7 +644,6 @@
       {
         "id": "t10",
         "fields": [
-          "title",
           "files",
           "brief",
           "done"
@@ -650,16 +652,7 @@
       {
         "id": "t11",
         "fields": [
-          "title",
           "files",
-          "brief",
-          "done"
-        ]
-      },
-      {
-        "id": "t12",
-        "fields": [
-          "title",
           "brief",
           "done"
         ]
