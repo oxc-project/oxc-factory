@@ -81,8 +81,8 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts"
         ],
         "pr": null
       },
@@ -131,9 +131,9 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/plan/workflow.ts",
-          "apps/factory/src/workers-test/fakes/github.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
+          "apps/factory/src/plan/webhook.test.ts",
+          "apps/factory/src/plan/webhook.ts",
+          "apps/factory/src/workers-test/fakes/github.ts"
         ],
         "pr": null
       },
@@ -153,8 +153,11 @@
       "reason": null,
       "stale": {
         "paths": [
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts",
           "apps/factory/src/review/planned.test.ts",
-          "apps/factory/src/workers-test/workflows/plan.test.ts"
+          "apps/factory/src/review/planned.ts",
+          "apps/factory/src/workers-test/workflows/fix-command.test.ts"
         ],
         "pr": null
       },
@@ -174,7 +177,8 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/plan/workflow.ts"
+          "apps/factory/src/plan/report.test.ts",
+          "apps/factory/src/plan/report.ts"
         ],
         "pr": 352
       },
