@@ -16,6 +16,7 @@
 import { z } from "zod";
 import { fileAt, httpStatus, parseRepo, type Octokit, type RepoRef } from "./github.ts";
 import { log } from "./log.ts";
+import { patternError } from "./policy.ts";
 import { chooseSandboxSource, type SandboxSource } from "./sandbox-start.ts";
 import { SHARED_SKILL_FOLDER, SKILL_AGENTS, SKILLS_DIR } from "./skills.ts";
 import type { StoredSnapshot } from "./snapshots.ts";
@@ -206,6 +207,21 @@ const cachePath = z
 function oneLine(value: string): boolean {
   return value === value.trim() && /^[\x20-\x7e]+$/.test(value);
 }
+
+/**
+ * One of `triage.fast_path_paths`: a path pattern, as a board task's area holds one, such as
+ * `crates/oxc_linter/**`. A directory ends in `/`; `*` and `?` match within one segment, and
+ * `**` (a whole segment) any number of segments (`patternError()` in `src/policy.ts`).
+ */
+const areaPattern = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(oneLine, "must be one line of printable ASCII, without leading or trailing spaces")
+  .superRefine((value, ctx) => {
+    const error = patternError(value);
+    if (error !== null) ctx.addIssue({ code: "custom", message: error });
+  });
 
 /**
  * A command the sandbox runs: one line of printable ASCII. It comes from the default branch, like
@@ -448,8 +464,19 @@ const configFields = {
        * `plan: approved`. A person still merges the pull request. It never builds an issue the
        * App wrote, nor one carrying a `factory:` label (`fastPathAllowed()` in
        * `src/triage/labels.ts`): the factory's own reports wait for a person, as any other does.
+       * `fast_path_paths` narrows it to the bugs whose files lie in those patterns, and
+       * `fast_path_max_open` caps the unfinished fast-path boards; absent, every path counts and
+       * no cap applies.
        */
       fast_path: z.boolean().default(false),
+      /**
+       * The path patterns a fast-path bug may touch, as a board task's area holds them, such as
+       * `crates/oxc_linter/**`. Absent, every path counts. Set, it needs at least one entry: an
+       * empty list is refused, so it cannot silently mean "no limit".
+       */
+      fast_path_paths: z.array(areaPattern).min(1).max(MAX_LIST).nullable().default(null),
+      /** How many unfinished fast-path boards may be open at once; absent, no cap. */
+      fast_path_max_open: z.number().int().min(1).max(20).nullable().default(null),
       /** Triage and record on the website, writing nothing to GitHub. */
       shadow: z.boolean().default(false),
       /**
@@ -463,6 +490,8 @@ const configFields = {
     .default(() => ({
       rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
       fast_path: false,
+      fast_path_paths: null,
+      fast_path_max_open: null,
       shadow: false,
       skill: TRIAGE_SKILL_FOLDER,
     })),
