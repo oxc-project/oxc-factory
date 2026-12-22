@@ -634,6 +634,25 @@ describe("POST /webhook in the Workers runtime", () => {
     }
     expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
   });
+
+  it("ignores a delivery from a private repository of its own owner and reads nothing", async () => {
+    introspectors = await trackEveryWorkflow();
+    const labeled = planLabeled();
+    const payload: WebhookPayload = {
+      ...labeled,
+      repository: { ...labeled.repository, private: true },
+    };
+
+    const response = await post({ event: "issues", deliveryId: IGNORED_DELIVERY, payload });
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({
+      disposition: "ignored",
+      reason: "the factory serves only public repositories",
+    });
+    expect(await runsSeen(introspectors)).toEqual([0, 0, 0, 0]);
+    expect(fakeGitHub().requests).toEqual([]);
+  });
 });
 
 describe("POST /webhook with every event the App delivers", () => {

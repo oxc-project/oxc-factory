@@ -1,10 +1,11 @@
 /**
- * Which repositories the factory serves. A repository is served when all three hold:
+ * Which repositories the factory serves. A repository is served when all four hold:
  *
  * 1. its owner is the owner of the factory's own repository (`FACTORY_REPO`), whatever the case:
  *    an outsider who installs the App spends none of the deployment's model or sandbox time;
- * 2. the GitHub App is installed on it;
- * 3. its default branch has a valid `.agents/environment.json`.
+ * 2. it is public: its runs' reports and logs show on the public website;
+ * 3. the GitHub App is installed on it;
+ * 4. its default branch has a valid `.agents/environment.json`.
  *
  * Then each agent runs only where that file's `agents` switches leave it on (`agentEnabled()` in
  * `./agents.ts`).
