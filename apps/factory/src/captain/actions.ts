@@ -9,6 +9,7 @@
  * and the turn continues once with the schema error.
  */
 import { z } from "zod";
+import { IMPLEMENT_LABEL, PLAN_LABELS } from "../plan/webhook.ts";
 import { CAPTAIN_COMMAND } from "./webhook.ts";
 
 /** The actions a report may propose, in the order a prompt lists them. */
@@ -45,6 +46,15 @@ export const CAPTAIN_ACTION_TIERS: Readonly<Record<CaptainActionName, CaptainAct
 export const CAPTAIN_APPROVING_ACTIONS = ["implement_run", "plan_run"] as const;
 
 export type CaptainApprovingAction = (typeof CAPTAIN_APPROVING_ACTIONS)[number];
+
+/**
+ * The label an approving action adds, as GitHub spells it: `implement: run` for a build, `plan:
+ * run` for a plan. The plan agent's own labels, so the run it starts reads the trigger the captain
+ * hands on.
+ */
+export function captainLabel(action: CaptainApprovingAction): string {
+  return action === "implement_run" ? IMPLEMENT_LABEL.name : PLAN_LABELS.run.name;
+}
 
 /** The tier `name` keeps. */
 export function captainActionTier(name: CaptainActionName): CaptainActionTier {
@@ -200,7 +210,7 @@ export const captainActionSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("plan_run"),
       issue: issueNumber.describe(
-        "The number of an open issue in this repository to plan, with no board under build",
+        "The number of an open issue in this repository to plan, with no board under build: the issue you open in this report, or the one the request is on",
       ),
     })
     .strict(),

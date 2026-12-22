@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Octokit } from "../github.ts";
 import {
+  appLabelEvent,
   captainCommandProblem,
   captainCommentProblem,
   captainProof,
@@ -373,5 +374,64 @@ describe("captainProof", () => {
       action: 0,
     });
     expect(handOff.captain.request).toMatchObject({ issue: 15, kind: "review", comment: 901 });
+  });
+});
+
+describe("appLabelEvent", () => {
+  const BOT = "oxc-factory[bot]";
+
+  /** A `labeled` or `unlabeled` event for `label`, as `listEvents` lists it. */
+  function event(
+    id: number,
+    kind: "labeled" | "unlabeled",
+    label: string,
+    actor = BOT,
+  ): { id: number; event: string; label: { name: string }; actor: { login: string } } {
+    return { id, event: kind, label: { name: label }, actor: { login: actor } };
+  }
+
+  it("finds the App's own label event, and says the label is still on the issue", () => {
+    const events = [
+      event(1, "labeled", "implement: run", "maintainer"),
+      event(2, "unlabeled", "implement: run", "maintainer"),
+      event(3, "labeled", "implement: run"),
+    ];
+    expect(appLabelEvent(events, "implement: run", BOT)).toEqual({ eventId: 3, removed: false });
+  });
+
+  it("reads the newest addition, so a label added twice is read at its last event", () => {
+    const events = [
+      event(1, "labeled", "plan: run"),
+      event(2, "unlabeled", "plan: run", "maintainer"),
+      event(3, "labeled", "plan: run"),
+    ];
+    expect(appLabelEvent(events, "plan: run", BOT)).toEqual({ eventId: 3, removed: false });
+  });
+
+  it("says the label was removed when an unlabel follows the App's event", () => {
+    const events = [
+      event(1, "labeled", "implement: run"),
+      event(2, "unlabeled", "implement: run", "maintainer"),
+    ];
+    expect(appLabelEvent(events, "implement: run", BOT)).toEqual({ eventId: 1, removed: true });
+  });
+
+  it("is no proof for a person's event, another label, or another bot", () => {
+    expect(
+      appLabelEvent([event(1, "labeled", "implement: run", "maintainer")], "implement: run", BOT),
+    ).toBeNull();
+    expect(appLabelEvent([event(1, "labeled", "plan: run")], "implement: run", BOT)).toBeNull();
+    expect(
+      appLabelEvent([event(1, "labeled", "implement: run", "other[bot]")], "implement: run", BOT),
+    ).toBeNull();
+    expect(appLabelEvent([], "implement: run", BOT)).toBeNull();
+  });
+
+  it("compares the label and the App's login without regard to case or spacing", () => {
+    const events = [event(1, "labeled", " Implement: Run ")];
+    expect(appLabelEvent(events, "implement: run", "OXC-FACTORY[BOT]")).toEqual({
+      eventId: 1,
+      removed: false,
+    });
   });
 });

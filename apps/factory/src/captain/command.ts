@@ -45,6 +45,8 @@ export function captainRefusalReason(refusal: CaptainRefusal): string {
 /** The comment as the API lists it: what `captainCommentProblem()` reads. */
 export interface ListedComment {
   body?: string | null;
+  /** When it was written: the time an edit of the issue's title or body is compared with. */
+  created_at?: string;
   /** `…/issues/<n>`: the issue or pull request a conversation comment is on. */
   issue_url?: string;
   /** `…/pulls/<n>`: the pull request a review comment is on. */
@@ -210,6 +212,45 @@ export interface CaptainHandOff {
    * author again before it acts.
    */
   labeler: string;
+}
+
+/** An issue event as `listEvents` returns it, reduced to what the proof's label event reads. */
+export interface ListedLabelEvent {
+  id?: number;
+  event?: string;
+  label?: { name?: string } | null;
+  actor?: { login?: string } | null;
+}
+
+/**
+ * The App's own `labeled` event for `label` on the issue, and whether a later `unlabeled` took
+ * the label off again: what the captain's proof rests on (`CaptainProofRecord`). The newest event
+ * the App itself added counts, so a label the App added twice is read at its last addition; a
+ * person's event, and a bot's other than the App's, is no proof of the captain's write. Null when
+ * the issue's events show no such event yet: GitHub's events can lag the App's own write.
+ */
+export function appLabelEvent(
+  events: readonly ListedLabelEvent[],
+  label: string,
+  botLogin: string,
+): { eventId: number; removed: boolean } | null {
+  const wanted = label.trim().toLowerCase();
+  const bot = botLogin.trim().toLowerCase();
+  let added: { at: number; eventId: number } | null = null;
+  for (const [at, event] of events.entries()) {
+    if (event.event !== "labeled") continue;
+    if (event.label?.name?.trim().toLowerCase() !== wanted) continue;
+    if (event.actor?.login?.trim().toLowerCase() !== bot) continue;
+    if (typeof event.id !== "number") continue;
+    added = { at, eventId: event.id };
+  }
+  if (added === null) return null;
+  const removed = events
+    .slice(added.at + 1)
+    .some(
+      (event) => event.event === "unlabeled" && event.label?.name?.trim().toLowerCase() === wanted,
+    );
+  return { eventId: added.eventId, removed };
 }
 
 /**
