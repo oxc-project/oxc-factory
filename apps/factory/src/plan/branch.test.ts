@@ -21,7 +21,7 @@ import {
 } from "./branch.ts";
 import { initialStatus, type BuildStatus } from "./status.ts";
 
-const BOT = "oxc-captain[bot]";
+const BOT = "oxc-factory[bot]";
 
 function commit(
   sha: string,

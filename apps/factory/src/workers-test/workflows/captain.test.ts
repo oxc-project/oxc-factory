@@ -1,5 +1,5 @@
 /**
- * The captain Workflow in workerd: a maintainer's `@oxc-captain` mention, from the signed webhook
+ * The captain Workflow in workerd: a maintainer's `@oxc-factory` mention, from the signed webhook
  * delivery to the one reply it gets (`docs/design/captain-agent.md` §1, §5).
  *
  * The fakes answer GitHub and the model, and the run reads GitHub with its own per-turn read-only
@@ -37,7 +37,7 @@ const ISSUE = 191;
 const MEMBER_ISSUE = 291;
 /** The issue the request asks about, which the read tools then read. */
 const SOLVED = 7;
-const REQUEST = "@oxc-captain is #7 already solved?";
+const REQUEST = "@oxc-factory is #7 already solved?";
 const ANSWER = `Yes: #${SOLVED} was solved by pull request #12 (commit abc1234).`;
 const FINDINGS = [`#12 solved it at abc1234`];
 const SKILL = "---\nname: answer\ndescription: answer a maintainer's request\n---\nAnswer it.\n";
@@ -46,7 +46,7 @@ const EXTRA_SKILL =
   "---\nname: triage-history\ndescription: Find the commit that broke a command.\n---\nBisect the range the report names.\n";
 
 /** The request that reports a regression, and the commit a bisect finds for it. */
-const REGRESSION = "@oxc-captain the logs script regressed with --dry-run: find the commit";
+const REGRESSION = "@oxc-factory the logs script regressed with --dry-run: find the commit";
 const CULPRIT = "d".repeat(40);
 const CULPRIT_ANSWER = `The regression came in with ${CULPRIT}: it changed the dry-run branch of the logs script.`;
 /** The line a continuation prompt opens with once the factory has given the turn a sandbox. */
@@ -283,7 +283,7 @@ describe("the captain Workflow", () => {
       },
     });
     fakeGitHub().seedBranch("main", withSkill);
-    const ask = "@oxc-captain how do I bisect a regression?";
+    const ask = "@oxc-factory how do I bisect a regression?";
     const question = "how do I bisect a regression?";
     // The turn loads the extra, then answers: the first turn has no sandbox at all.
     fakeModel().answers([
@@ -340,7 +340,7 @@ describe("the captain Workflow", () => {
     });
     fakeGitHub().seedBranch("main", guided);
     const question = "what does the docs guide say?";
-    const ask = `@oxc-captain ${question}`;
+    const ask = `@oxc-factory ${question}`;
     const readA = (id: string, repo?: string) => ({
       when: question,
       times: 1,
@@ -399,7 +399,7 @@ describe("the captain Workflow", () => {
   });
 
   it("still reads when the App lacks Actions, and its job-log read says why it cannot", async () => {
-    const ask = "@oxc-captain did #7's CI fail?";
+    const ask = "@oxc-factory did #7's CI fail?";
     fakeModel().answer(
       { when: ask, times: 1, toolCalls: [{ name: "read_issue", args: { number: SOLVED } }] },
       { when: ask, times: 1, toolCalls: [{ name: "read_job_log", args: { job_id: 42 } }] },
@@ -593,7 +593,7 @@ describe("the captain Workflow", () => {
     await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("e1"), "complete");
     expect(await run.output()).toEqual({
       status: "refused",
-      reason: "the @oxc-captain comment was edited after it was delivered",
+      reason: "the @oxc-factory comment was edited after it was delivered",
     });
 
     // No reply, no turn, and nothing added to the thread's record for the next request.
@@ -614,13 +614,13 @@ describe("the captain Workflow", () => {
 
     // One request waits, then a third replaces it in the one pending slot.
     const second = fakeGitHub().seedComment(ISSUE, {
-      body: "@oxc-captain and #12?",
+      body: "@oxc-factory and #12?",
       user: "maintainer",
     }).id;
     const queued = await post(commentDelivery({ deliveryId: "d7", comment: second }));
     expect(await queued.json()).toEqual({ disposition: "queued", id: runIdOf("d7") });
     const third = fakeGitHub().seedComment(ISSUE, {
-      body: "@oxc-captain and #13?",
+      body: "@oxc-factory and #13?",
       user: "maintainer",
     }).id;
     const replacing = await post(commentDelivery({ deliveryId: "d8", comment: third }));

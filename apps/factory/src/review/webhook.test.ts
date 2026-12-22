@@ -106,7 +106,7 @@ describe("route", () => {
   });
 
   it("ignores bots, the factory included", () => {
-    const factory = prPayload("opened", {}, { login: "oxc-captain[bot]", type: "Bot" });
+    const factory = prPayload("opened", {}, { login: "oxc-factory[bot]", type: "Bot" });
     expect(route("pull_request", factory, REPO, DELIVERY)).toHaveProperty("ignore");
     const other = prPayload("synchronize", {}, { login: "renovate[bot]", type: "User" });
     expect(route("pull_request", other, REPO, DELIVERY)).toHaveProperty("ignore");
@@ -161,7 +161,7 @@ describe("route", () => {
     expect(route("issue_comment", edited, REPO, DELIVERY)).toHaveProperty("ignore");
     const bot = {
       ...commentPayload("/fix rename it"),
-      sender: { login: "oxc-captain[bot]", type: "Bot" },
+      sender: { login: "oxc-factory[bot]", type: "Bot" },
     };
     expect(route("issue_comment", bot, REPO, DELIVERY)).toHaveProperty("ignore");
     for (const payload of [

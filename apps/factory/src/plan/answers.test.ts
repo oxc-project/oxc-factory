@@ -827,8 +827,8 @@ describe("quoteReplies", () => {
     const result = await run(
       [
         quote(2, "w"),
-        quote(3, "x", "@oxc-captain is this still needed?\n\n> Question q1: Which way?\n\nthis"),
-        quote(4, "x", "  @oxc-captain please look at #12"),
+        quote(3, "x", "@oxc-factory is this still needed?\n\n> Question q1: Which way?\n\nthis"),
+        quote(4, "x", "  @oxc-factory please look at #12"),
       ],
       () => true,
     );
@@ -1218,9 +1218,9 @@ describe("carriesOnlyFeedback", () => {
   });
 
   it("carries past a captain command, which is no amendment", () => {
-    expect(carries({ comments: [said("@oxc-captain what is left here?")] })).toBe(true);
+    expect(carries({ comments: [said("@oxc-factory what is left here?")] })).toBe(true);
     // A mention later in a comment is a conversation between people, not a command.
-    expect(carries({ comments: [said("I asked @oxc-captain about this.")] })).toBe(false);
+    expect(carries({ comments: [said("I asked @oxc-factory about this.")] })).toBe(false);
   });
 });
 

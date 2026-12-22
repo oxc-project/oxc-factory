@@ -41,8 +41,8 @@ describe("isCaptainCommand", () => {
   it("reads the mention as the comment's first word, without case", () => {
     expect(isCaptainCommand(`${CAPTAIN_COMMAND} is #7 solved?`)).toBe(true);
     expect(isCaptainCommand(` ${CAPTAIN_COMMAND}`)).toBe(true);
-    expect(isCaptainCommand(`@OXC-CAPTAIN\nis #7 solved?`)).toBe(true);
-    expect(isCaptainCommand("@Oxc-Captain")).toBe(true);
+    expect(isCaptainCommand(`@OXC-FACTORY\nis #7 solved?`)).toBe(true);
+    expect(isCaptainCommand("@Oxc-Factory")).toBe(true);
   });
 
   it("is false for a mention later in the comment, and for anything else", () => {
@@ -88,7 +88,7 @@ describe("route", () => {
     // The trigger carries the hash of the body the delivery brought, and nothing else of it.
     expect(routed).toHaveProperty("trigger.bodyHash", REQUEST_HASH);
     expect(JSON.stringify(routed)).not.toContain("solved");
-    expect(JSON.stringify(routed)).not.toContain("oxc-captain is");
+    expect(JSON.stringify(routed)).not.toContain("oxc-factory is");
     // The same body hashes the same, so a redelivery stands; one word more hashes differently.
     expect(route("issue_comment", commentPayload(REQUEST), REPO, DELIVERY, REQUEST_HASH)).toEqual(
       routed,

@@ -65,7 +65,7 @@ describe("labels and bots", () => {
   });
 
   it("tells bots from people", () => {
-    expect(isBot({ login: "oxc-captain[bot]", type: "Bot" })).toBe(true);
+    expect(isBot({ login: "oxc-factory[bot]", type: "Bot" })).toBe(true);
     expect(isBot({ login: "renovate[bot]" })).toBe(true);
     expect(isBot({ login: "alice", type: "User" })).toBe(false);
   });

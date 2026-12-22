@@ -77,7 +77,7 @@ describe("route", () => {
 
   it("ignores bots, the factory included", () => {
     for (const sender of [
-      { login: "oxc-captain[bot]", type: "Bot" },
+      { login: "oxc-factory[bot]", type: "Bot" },
       { login: "renovate[bot]", type: "User" },
     ]) {
       expect(
@@ -172,7 +172,7 @@ describe("route, for the /merge command", () => {
       commentPayload("/merge", {}, { pull_request: undefined }),
       commentPayload("/merge", {}, { state: "closed" }),
       commentPayload("/merge", {}, { labels: [{ name: "Rebase: Skip" }] }),
-      commentPayload("/merge", { sender: { login: "oxc-captain[bot]", type: "Bot" } }),
+      commentPayload("/merge", { sender: { login: "oxc-factory[bot]", type: "Bot" } }),
       commentPayload("/merge", { repository: { full_name: "elsewhere/oxc-factory" } }),
       commentPayload("/merge", { comment: { body: "/merge", user: { login: "alice" } } }),
     ];

@@ -58,7 +58,7 @@ name: Factory relay
 # `plan:` label, the `if` drops it. The sender is filtered as every other event's is, and the run
 # checks the comment's author live.
 #
-# A mention of `@oxc-captain` reaches the factory the same way: `issue_comment` `created` on an
+# A mention of `@oxc-factory` reaches the factory the same way: `issue_comment` `created` on an
 # issue or a pull request, and `pull_request_review_comment` `created` for a reply under a review
 # thread. The `if` only looks for the mention; the captain's route decides which comments start a
 # run.
@@ -108,9 +108,9 @@ jobs:
       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
       !github.event.issue.pull_request) ||
       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
-      contains(github.event.comment.body, '@oxc-captain')) ||
+      contains(github.event.comment.body, '@oxc-factory')) ||
       (github.event_name == 'pull_request_review_comment' && github.event.action == 'created' &&
-      contains(github.event.comment.body, '@oxc-captain')))
+      contains(github.event.comment.body, '@oxc-factory')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

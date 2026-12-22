@@ -238,7 +238,7 @@ export const CAPTAIN_VERBS: Readonly<Record<string, CaptainApprovingAction>> = {
 
 /**
  * A leading mention, for a caller that hands this the whole comment rather than its request. It
- * ends where `isCaptainCommand()` says the mention ends, so `@oxc-captainfix` is no mention and
+ * ends where `isCaptainCommand()` says the mention ends, so `@oxc-factoryfix` is no mention and
  * asks for no verb.
  */
 const LEADING_MENTION = new RegExp(`^\\s*${CAPTAIN_COMMAND}(?=\\s|$)`, "i");

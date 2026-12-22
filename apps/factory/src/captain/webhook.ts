@@ -8,7 +8,7 @@ import { isBot, type WebhookPayload } from "../webhook.ts";
  * The mention that asks the captain: the comment's first word (`isCaptainCommand()`). There is no
  * `/captain` command, and a mention later in a comment is a conversation between people.
  */
-export const CAPTAIN_COMMAND = "@oxc-captain";
+export const CAPTAIN_COMMAND = "@oxc-factory";
 
 /**
  * Where the comment lives: an issue's or pull request's conversation (`issues.getComment`), or a
@@ -67,7 +67,7 @@ export async function sha256Hex(text: string | null | undefined): Promise<string
  * one in an issue's or pull request's body, which is not a comment at all.
  */
 export function isCaptainCommand(body: string | undefined): boolean {
-  return /^\s*@oxc-captain(?=\s|$)/i.test(body ?? "");
+  return /^\s*@oxc-factory(?=\s|$)/i.test(body ?? "");
 }
 
 /**

@@ -1,5 +1,5 @@
 /**
- * The commands a queue records: a writer's `/fix`, `/review`, `/merge` or `@oxc-captain`, taken
+ * The commands a queue records: a writer's `/fix`, `/review`, `/merge` or `@oxc-factory`, taken
  * by one of the three queues that opt in — review, captain and rebase — and kept in the filing
  * object until the run that answers it ends (`t12`, the plan's §10).
  *

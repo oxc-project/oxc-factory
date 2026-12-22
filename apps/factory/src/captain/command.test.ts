@@ -316,14 +316,14 @@ describe("readCaptainRequest", () => {
 describe("captainRequestText", () => {
   it("is the comment's text after the mention", () => {
     expect(captainRequestText(`${CAPTAIN_COMMAND} is #7 solved?`)).toBe("is #7 solved?");
-    expect(captainRequestText(`  @Oxc-Captain\n\nlook at #12`)).toBe("look at #12");
+    expect(captainRequestText(`  @Oxc-Factory\n\nlook at #12`)).toBe("look at #12");
     expect(captainRequestText(`${CAPTAIN_COMMAND}`)).toBe("");
     expect(captainRequestText(null)).toBe("");
   });
 
   it("keeps a mention that is not the first word, since it is the request's own text", () => {
-    expect(captainRequestText("why does @oxc-captain answer?")).toBe(
-      "why does @oxc-captain answer?",
+    expect(captainRequestText("why does @oxc-factory answer?")).toBe(
+      "why does @oxc-factory answer?",
     );
   });
 });

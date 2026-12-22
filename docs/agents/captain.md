@@ -5,10 +5,10 @@ The captain answers one question from a maintainer on one issue or pull request.
 A maintainer asks by commenting, and the comment's first word must be the mention:
 
 ```
-@oxc-captain is #N already solved?
+@oxc-factory is #N already solved?
 ```
 
-The mention is `@oxc-captain`, the App's own login. It is the comment's first word, in any case. A mention later in a comment is a conversation between people, and an issue's or pull request's body is not a comment at all. A reply under a pull request's review thread counts too. Bots start nothing, the factory's own replies included.
+The mention is `@oxc-factory`, the App's own login. It is the comment's first word, in any case. A mention later in a comment is a conversation between people, and an issue's or pull request's body is not a comment at all. A reply under a pull request's review thread counts too. Bots start nothing, the factory's own replies included.
 
 1. **The queue checks who asks, live.** The comment's author must have `maintain` or `admin` on the repository, or be a member of the organization that owns it. Write access alone is not enough. The check runs before a request takes the queue's waiting slot, and the sender's login comes from the delivery, never from the comment's text. Anyone else gets nothing: no reply, no run. A failed check fails the delivery, and it never counts as a yes.
 2. **The run reads the comment again, by its id.** It never reads the webhook payload's text. The comment must still be on that issue or pull request, still start with the mention, still be written by a person, and its author must still pass the check. A request that no longer stands ends the run with no reply at all.
@@ -46,4 +46,4 @@ So when a request needs a write, the reply says in one line what a maintainer wo
 
    The factory reads it at that repository's default branch head through the API. A listed repository's own copy of the file is never read, so it cannot widen the list. The file allows at most 20 repositories and 16 KB, and no other key. Each one must be public and have the App installed; the run checks both live and logs the ones it skips. An absent file allows nothing more. An invalid file allows nothing more either, and logs `captain-config-invalid`.
 
-The mention is fixed in the code (`CAPTAIN_COMMAND` in `apps/factory/src/captain/webhook.ts`), so it must be the App's login. It is `@oxc-captain` for this repository's App.
+The mention is fixed in the code (`CAPTAIN_COMMAND` in `apps/factory/src/captain/webhook.ts`), so it must be the App's login. It is `@oxc-factory` for this repository's App.

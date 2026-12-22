@@ -56,7 +56,7 @@ files.
    `https://oxc-factory.void.app/plans/oxc-project/oxc/<issue>`, works with no website change.
    The build cache needs a `BUILD_CACHE` R2 bucket on the deployment. Today's deployment binds
    none, so a warm logs `status: "unbound"` and nothing is cached until someone binds one.
-5. **The App's permissions on oxc.** Install the `oxc-captain` App on oxc with the permissions it
+5. **The App's permissions on oxc.** Install the `oxc-factory` App on oxc with the permissions it
    has on oxc-factory, and check the ones the factory relies on:
    - **Workflows**: write, so the App may push a branch that touches `.github/workflows/`; the
      factory's own pull requests leave that path alone;

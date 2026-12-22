@@ -2856,7 +2856,7 @@ describe("the plan Workflow", () => {
   /** The captain run whose proof the implement runs below stand on. */
   const CAPTAIN_RUN = "captain-7-run-1";
   /** The maintainer's request, as the captain's trigger delivered it. */
-  const CAPTAIN_REQUEST = "@oxc-captain please fix this";
+  const CAPTAIN_REQUEST = "@oxc-factory please fix this";
   /** When the App added `implement: run` on the captain's write, and when the captain replied. */
   const CAPTAIN_LABEL_AT = "2026-12-10T10:00:00Z";
   const CAPTAIN_REPLY_AT = "2026-12-10T10:05:00Z";

@@ -74,7 +74,7 @@ describe("route", () => {
     expect(
       route(
         "issues",
-        issuePayload({ sender: { login: "oxc-captain[bot]", type: "Bot" } }),
+        issuePayload({ sender: { login: "oxc-factory[bot]", type: "Bot" } }),
         REPO,
         DELIVERY,
       ),
@@ -269,8 +269,8 @@ describe("route", () => {
   });
 
   it("ignores the factory's own comments", () => {
-    const own = commentPayload("/triage", "oxc-captain[bot]", ["triage: needs info"]);
-    own.sender = { login: "oxc-captain[bot]", type: "Bot" };
+    const own = commentPayload("/triage", "oxc-factory[bot]", ["triage: needs info"]);
+    own.sender = { login: "oxc-factory[bot]", type: "Bot" };
     expect(route("issue_comment", own, REPO, DELIVERY)).toHaveProperty("ignore");
   });
 });

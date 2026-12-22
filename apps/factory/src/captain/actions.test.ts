@@ -196,7 +196,7 @@ describe("the verb gate", () => {
     expect(captainVerbAction("Fix: the crash in #12")).toBe("implement_run");
     expect(captainVerbAction("IMPLEMENT it")).toBe("implement_run");
     // A mention a caller did not cut off is not the first word of the request.
-    expect(captainVerbAction("@oxc-captain please fix it")).toBe("implement_run");
+    expect(captainVerbAction("@oxc-factory please fix it")).toBe("implement_run");
   });
 
   it("allows no approving action for any other first word", () => {
@@ -211,8 +211,8 @@ describe("the verb gate", () => {
       "the fix is in #12, is it not?",
       "constructor is broken",
       // A mention that runs into the word is no mention, as `isCaptainCommand()` reads it.
-      "@oxc-captainfix it",
-      "@oxc-captain, fix it",
+      "@oxc-factoryfix it",
+      "@oxc-factory, fix it",
       "please tell me",
       "please",
       "",
