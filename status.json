@@ -1,0 +1,139 @@
+{
+  "board_sha": "cf244103547e16ef73d6821177d03c2cc43d182f",
+  "budget_ms": 43200000,
+  "handled_resume": 40206509673,
+  "measures": {
+    "findings": {
+      "blocking": 0,
+      "question": 0,
+      "reviews": 0,
+      "suggestion": 0,
+      "unknown": 0
+    },
+    "merged_fix_rounds": {
+      "rounds": 0,
+      "tasks": 0
+    },
+    "needs_person": {
+      "tasks": 0,
+      "total": 7
+    }
+  },
+  "sandbox_ms": 0,
+  "state": "building",
+  "stopped": null,
+  "tasks": [
+    {
+      "attempt": 1,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t01",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t02",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t03",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t04",
+      "pr": null,
+      "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/workers-test/workflows/plan.test.ts"
+        ],
+        "pr": null
+      },
+      "state": "waiting"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t05",
+      "pr": null,
+      "reason": null,
+      "state": "waiting"
+    },
+    {
+      "attempt": 1,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t06",
+      "pr": null,
+      "reason": null,
+      "state": "building"
+    },
+    {
+      "attempt": 0,
+      "conflict_rounds": 0,
+      "conflict_rounds_given_back": 0,
+      "failures": 0,
+      "fix_cause": null,
+      "fix_rounds": 0,
+      "fix_rounds_given_back": 0,
+      "head": null,
+      "id": "t07",
+      "pr": null,
+      "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
+      "state": "waiting"
+    }
+  ],
+  "version": 1
+}
