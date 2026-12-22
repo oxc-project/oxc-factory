@@ -11,8 +11,8 @@
       "unknown": 0
     },
     "merged_fix_rounds": {
-      "rounds": 0,
-      "tasks": 0
+      "rounds": 1,
+      "tasks": 1
     },
     "needs_person": {
       "tasks": 0,
@@ -20,7 +20,7 @@
     }
   },
   "sandbox_ms": 5207653,
-  "state": "building",
+  "state": "done",
   "stopped": null,
   "tasks": [
     {
@@ -36,7 +36,7 @@
       "pr": 371,
       "reason": null,
       "review_counted": "97a9f986ab6128fc0b54821b83982e7a9775ddde",
-      "state": "ready"
+      "state": "merged"
     }
   ],
   "version": 1
