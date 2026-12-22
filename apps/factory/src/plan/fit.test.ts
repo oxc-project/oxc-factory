@@ -2,6 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY } from "../policy.ts";
 import {
   MAX_ANSWER_CHARS,
+  MAX_PICK_FOLLOWS_CHARS,
+  MAX_PICK_REASON_CHARS,
+  MAX_PICK_VALUE_CHARS,
   MAX_QUESTIONS,
   MAX_SETTLED,
   MAX_TASKS,
@@ -16,6 +19,7 @@ import {
   type BoardFeedback,
   type BoardQuestion,
   type PlanOutput,
+  type PlanPick,
   type QuestionsOutput,
   type ReadComment,
   type SettledEntry,
@@ -33,7 +37,13 @@ import {
   worstStatusBytes,
   type CommentHistory,
 } from "./fit.ts";
-import { MAX_AMEND_IDS, MAX_CHANGED_ROWS, MAX_SHOWN_AMENDS, renderStatus } from "./report.ts";
+import {
+  MAX_AMEND_IDS,
+  MAX_CHANGED_ROWS,
+  MAX_SHOWN_AMENDS,
+  SHOWN_TEXT_CHARS,
+  renderStatus,
+} from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
 import { initialStatus } from "./status.ts";
 
@@ -105,7 +115,7 @@ describe("checkPlan", () => {
     expect(result.ok).toBe(false);
     const [error] = result.ok ? [] : result.errors;
     expect(error).toMatch(
-      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
+      /^the plan is too long for its status comment, which shows the summary, the task titles, the done items, the questions, the settled answers, the picks, the out-of-scope list and a re-plan's what-changed list \(not the briefs\): it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the out-of-scope list is 3,000 bytes; q1 and its options are 2,200 bytes; q2 and its options are 2,200 bytes$/,
     );
   });
 
@@ -590,6 +600,45 @@ function settledList(count: number): SettledEntry[] {
   return Array.from({ length: count }, (_, index) => settledEntry(`q${index + 1}`));
 }
 
+/** A pick as the plan returns one: `value`, `follows` and `reason` each at their cap. */
+type PickOut = NonNullable<PlanOutput["picks"]>[number];
+
+function pickOutput(id: string, task = "t01", fields: Partial<PickOut> = {}): PickOut {
+  return {
+    id,
+    task,
+    value: "v".repeat(MAX_PICK_VALUE_CHARS),
+    follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
+    reason: "r".repeat(MAX_PICK_REASON_CHARS),
+    ...fields,
+  };
+}
+
+/** A pick a writer answered, as a board holds it: the plan's fields, when it was asked, its answer. */
+function answeredPick(id: string, task = "t01"): PlanPick {
+  return {
+    ...pickOutput(id, task),
+    asked_at: "2026-12-04T00:00:00Z",
+    answer: {
+      text: "x".repeat(MAX_ANSWER_CHARS),
+      by: "u".repeat(39),
+      at: "2026-12-05T00:00:00Z",
+      comment: 999_999_999_999,
+    },
+  };
+}
+
+/** A plan whose tasks are each at their caps: twelve of them, eight 300-character done items each. */
+function atCapsPlan(): PlanOutput {
+  return plan([], {
+    tasks: Array.from({ length: 12 }, (_, index) => ({
+      ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+      title: "T".repeat(100),
+      done: Array.from({ length: 8 }, () => "x".repeat(300)),
+    })),
+  });
+}
+
 /** A plan's question as the plan output asks it. */
 function askedQuestion(id: string, text = "Which way?"): PlanOutput["questions"][number] {
   return { id, text, options: ["this", "that"], recommended: "a" };
@@ -608,6 +657,158 @@ function writerAnswer(id: string): BoardAnswer {
     comment: null,
   };
 }
+
+describe("the picks in the status comment", () => {
+  it("counts an open pick whole, each field at its cap", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const plain = worstStatusBytes(checked.plan);
+    const one = worstStatusBytes({ ...checked.plan, picks: [pickOutput("p1")] });
+    // The line `Pick p1: <task> — <value> (from <follows>): <reason>` is shown whole.
+    expect(one).toBeGreaterThan(
+      plain + MAX_PICK_VALUE_CHARS + MAX_PICK_FOLLOWS_CHARS + MAX_PICK_REASON_CHARS,
+    );
+    // No count cap: every open pick the plan holds adds its own line to the bound.
+    const three = worstStatusBytes({
+      ...checked.plan,
+      picks: ["p1", "p2", "p3"].map((id) => pickOutput(id)),
+    });
+    expect(three - plain).toBeGreaterThan(2 * (one - plain));
+  });
+
+  it("refuses a plan whose picks would not fit, naming them among the parts", () => {
+    const picks = Array.from({ length: 60 }, (_, index) => pickOutput(`p${index + 1}`));
+    const checked = checkPlan(plan(["brief"], { picks }), NO_POLICY);
+    expect(checked.ok).toBe(false);
+    const [error] = checked.ok ? [] : checked.errors;
+    // The refusal names the picks the comment shows, and the pick that costs the most.
+    expect(error).toContain("the settled answers, the picks, the out-of-scope list");
+    expect(error).toMatch(/the pick p\d+ is [\d,]+ bytes/);
+  });
+
+  it("counts every answered pick the plan carries, so too many are refused", () => {
+    const roomy = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!roomy.ok) throw new Error(roomy.errors.join("; "));
+    const bare = worstStatusBytes(roomy.plan);
+    const one = worstStatusBytes({ ...roomy.plan, picks: [answeredPick("p1")] });
+    // An answered pick's whole line counts: its fields at their caps, its answer cut to
+    // `SHOWN_TEXT_CHARS` and its comment link.
+    expect(one - bare).toBeGreaterThan(
+      MAX_PICK_VALUE_CHARS + MAX_PICK_FOLLOWS_CHARS + MAX_PICK_REASON_CHARS + SHOWN_TEXT_CHARS,
+    );
+    // Every pick counts as an answered one at its longest, whatever its own answer says: an open
+    // pick and one answered in a few words give the same bound.
+    const shortAnswer = {
+      ...answeredPick("p1"),
+      answer: { text: "ok", by: "u", at: "2026-12-05T00:00:00Z", comment: 1 },
+    };
+    expect(worstStatusBytes({ ...roomy.plan, picks: [pickOutput("p1")] })).toBe(one);
+    expect(worstStatusBytes({ ...roomy.plan, picks: [shortAnswer] })).toBe(one);
+    // No count cap, but the budget bounds the number: forty answered picks do not fit.
+    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
+    expect(worstStatusBytes({ ...roomy.plan, picks: many })).toBeGreaterThan(STATUS_BUDGET);
+    // A re-plan that would carry them is refused, naming the picks among the parts.
+    const checked = checkPlan(
+      plan(["brief"]),
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        previous: { questions: [], answers: [], picks: many },
+        comments: [],
+      },
+    );
+    expect(checked.ok).toBe(false);
+    const errors = checked.ok ? [] : checked.errors;
+    expect(errors[0]).toContain("the picks");
+  });
+
+  it("shows every answered pick a checked plan carries, within the budget", () => {
+    const few = Array.from({ length: 4 }, (_, index) => answeredPick(`p${index + 1}`));
+    const checked = checkPlan(
+      plan(["brief"]),
+      NO_POLICY,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        previous: { questions: [], answers: [], picks: few },
+        comments: [],
+      },
+    );
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    const body = renderStatus({
+      repo: "o/r",
+      board: { ...boardOf(checked.plan), picks: few },
+      sha: SHA,
+      branch: "factory/plan-1",
+      approval: null,
+      links: worstLinks(checked.plan),
+    });
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(STATUS_BUDGET);
+    // Every pick shows its answer, and no line counts the rest.
+    expect([...body.matchAll(/^- Pick p\d+: /gmu)]).toHaveLength(few.length);
+    expect(body).not.toContain("answered picks are on");
+  });
+
+  it("refuses a pick that reuses an id of the previous board's picks, naming the next free one", () => {
+    const previous = {
+      questions: [],
+      answers: [],
+      picks: [answeredPick("p1"), answeredPick("p2")],
+    };
+    const reused = plan(["brief"], { picks: [pickOutput("p2", "t01")] });
+    // A plan run on a direction with no board checks none of this.
+    expect(checkPlan(reused, NO_POLICY)).toMatchObject({ ok: true });
+    const checked = checkPlan(reused, NO_POLICY, undefined, undefined, undefined, undefined, {
+      previous,
+      comments: [],
+    });
+    expect(checked.ok).toBe(false);
+    const errors = checked.ok ? [] : checked.errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("p2: is a pick on the previous board, so the plan reuses its id");
+    expect(errors[0]).toContain("take the next free id as p3");
+  });
+
+  it("counts every answered pick a questions revision carries, so too many are refused", () => {
+    // A round at the planner's caps.
+    const atCaps = {
+      summary: "s".repeat(2_000),
+      outline: Array.from({ length: 12 }, () => "o".repeat(300)),
+      questions_round: 1 as const,
+      questions: Array.from({ length: 3 }, (_, index) => ({
+        id: `q${index + 1}`,
+        text: "q".repeat(1_000),
+        options: ["o".repeat(300), "p".repeat(300), "r".repeat(300), "s".repeat(300)],
+        recommended: "a" as const,
+      })),
+    };
+    const checked = checkQuestions(atCaps);
+    if (!checked.ok || checked.revision === null) {
+      throw new Error(checked.ok ? "no revision" : checked.errors.join("; "));
+    }
+    const many = Array.from({ length: 40 }, (_, index) => answeredPick(`p${index + 1}`));
+    // Every answered pick counts whole, its answer cut to `SHOWN_TEXT_CHARS`, so forty of them
+    // push the bound past the budget.
+    const bare = worstQuestionsBytes(checked.revision);
+    const lots = worstQuestionsBytes(checked.revision, [], many);
+    expect(lots - bare).toBeGreaterThan(many.length * SHOWN_TEXT_CHARS);
+    expect(lots).toBeGreaterThan(STATUS_BUDGET);
+    // A questions round that would carry them is refused, naming the picks.
+    const refused = checkQuestions(atCaps, null, null, {
+      previous: { questions: [], answers: [], picks: many },
+      comments: [],
+    });
+    expect(refused.ok).toBe(false);
+    const errors = refused.ok ? [] : refused.errors;
+    expect(errors[0]).toContain("the settled answers and the picks");
+  });
+});
 
 describe("worstStatusBytes of a shortcut board", () => {
   it("bounds a bump board as one approved as it is written, never the re-plan case", () => {
@@ -1088,7 +1289,7 @@ describe("checkQuestions", () => {
     expect(checked.ok).toBe(false);
     const [error] = checked.ok ? [] : checked.errors;
     expect(error).toMatch(
-      /^the questions revision is too long for its status comment, which shows the summary, the outline, the questions and the settled answers: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
+      /^the questions revision is too long for its status comment, which shows the summary, the outline, the questions, the settled answers and the picks: it could reach [\d,]+ bytes of UTF-8, and the factory allows 28,672, so people can still tick its boxes\. Cut at least [\d,]+ bytes, most of them from the longest parts: the outline is 10,800 bytes; q1 and its options are 6,600 bytes; q2 and its options are 6,600 bytes$/,
     );
   });
 

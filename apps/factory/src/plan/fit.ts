@@ -11,6 +11,9 @@
 import {
   MAX_ANSWER_CHARS,
   MAX_FEEDBACK,
+  MAX_PICK_FOLLOWS_CHARS,
+  MAX_PICK_REASON_CHARS,
+  MAX_PICK_VALUE_CHARS,
   MAX_QUESTIONS,
   MAX_SETTLED,
   MAX_TASKS,
@@ -29,7 +32,9 @@ import {
   type BoardFeedback,
   type BoardQuestion,
   type CommentOutcomeOutput,
+  type PickAnswer,
   type PlanCheck,
+  type PlanPick,
   type QuestionsCheck,
   type QuestionsRevision,
   type ReadComment,
@@ -53,6 +58,7 @@ import {
   MAX_AMEND_IDS,
   MAX_SHOWN_AMENDS,
   MAX_STATUS_BYTES,
+  SHOWN_TEXT_CHARS,
   renderStatus,
   STATUS_BUDGET,
   type StatusLinks,
@@ -75,6 +81,8 @@ const REPO = `${"o".repeat(39)}/${"r".repeat(100)}`;
 const LOGIN = "u".repeat(39);
 const SHA = "f".repeat(40);
 const TIME = "2026-12-31T23:59:59.999Z";
+/** A time after `TIME`: an answer a writer gave a pick after the board was planned. */
+const LATER = "2027-01-01T00:00:00.000Z";
 const BIG = 999_999_999;
 /**
  * A writer's longest text. The comment shows at most `SHOWN_TEXT_CHARS` of it as escaped, so text
@@ -83,6 +91,10 @@ const BIG = 999_999_999;
 const WORST_TEXT = "x".repeat(MAX_ANSWER_CHARS);
 /** A comment id longer than GitHub's, which are 10 digits now. */
 const COMMENT_ID = 999_999_999_999;
+/** The longest comment link an answered pick's line carries, in UTF-8 bytes. */
+const PICK_LINK_BYTES = utf8Bytes(
+  ` ([comment](https://github.com/${REPO}/issues/${BIG}#issuecomment-${COMMENT_ID}))`,
+);
 /** The longest reason `status.json` holds (`parseStatus()`). */
 const MAX_REASON_CHARS = 500;
 
@@ -146,13 +158,30 @@ function worstAmends(): AmendEntry[] {
 }
 
 /**
- * A board around `plan`'s summary, tasks, questions and out-of-scope list, with the longest
+ * A pick at its longest, as the status comment counts it: every pick is counted as an answered
+ * one, since a pick a writer answers shows its answer too (`pickLines()` in `report.ts`), with
+ * `value`, `follows` and `reason` each at their cap, the writer's answer at `WORST_TEXT` (shown
+ * cut to `SHOWN_TEXT_CHARS`) and the longest comment link.
+ */
+function worstPick(pick: PlanPick): PlanPick {
+  return {
+    ...pick,
+    value: "v".repeat(MAX_PICK_VALUE_CHARS),
+    follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
+    reason: "r".repeat(MAX_PICK_REASON_CHARS),
+    answer: { text: WORST_TEXT, by: LOGIN, at: LATER, comment: COMMENT_ID },
+  };
+}
+
+/**
+ * A board around `plan`'s summary, tasks, questions, picks and out-of-scope list, with the longest
  * metadata the factory writes in place of its own (a `Board` passed in keeps only its `source`).
  */
 function worstBoard(
   plan: ValidPlan & {
     source?: "implement" | "bug" | "bump";
     settled?: readonly SettledEntry[];
+    picks?: readonly PlanPick[];
   },
   answers: BoardAnswer[],
 ): Board {
@@ -173,6 +202,9 @@ function worstBoard(
     // holds and links the rest, so only the section's floor counts against the budget
     // (`settledLines()`); a board that carries none (`fits()` in `implement.ts`) shows none.
     ...(plan.settled === undefined ? {} : { settled: [...plan.settled] }),
+    // The picks the board carries: every one is shown whole, counted as an answered pick at its
+    // longest (`pickLines()`); a board that carries none shows none.
+    ...(plan.picks === undefined ? {} : { picks: plan.picks.map(worstPick) }),
     replan: false,
     answers_read_through: 0,
     // A re-plan's board shows what it changed; the worst list it can store is part of the bound.
@@ -264,11 +296,18 @@ export function worstConfirmTask(id: string): TaskStatus {
  * the plan run adds to a board after `checkPlan()` has bounded the plan. The approved board also
  * shows the longest amends section (`worstAmends()`): `/plan` commands change an approved board
  * after every check here, so the section is bounded by its own caps, not by the plan.
+ *
+ * Every render shows the picks the board carries too (`plan.picks`), every one whole and counted
+ * as an answered pick at its longest: `value`, `follows` and `reason` at their caps, the writer's
+ * answer at `WORST_TEXT` (shown cut to `SHOWN_TEXT_CHARS`) and the longest comment link
+ * (`worstPick()`, `pickLines()` in `report.ts`). There is no count cap on picks: the budget is the
+ * only bound.
  */
 export function worstStatusBytes(
   plan: ValidPlan & {
     source?: "implement" | "bug" | "bump";
     settled?: readonly SettledEntry[];
+    picks?: readonly PlanPick[];
   },
 ): number {
   const recommended = plan.questions.map((question): BoardAnswer => ({
@@ -367,6 +406,7 @@ function questionsBoard(
   revision: QuestionsRevision,
   answers: BoardAnswer[],
   settled: readonly SettledEntry[] = [],
+  picks: readonly PlanPick[] = [],
 ): Board {
   return {
     version: 1,
@@ -385,6 +425,9 @@ function questionsBoard(
     tasks: [],
     answers,
     ...(settled.length === 0 ? {} : { settled: [...settled] }),
+    // The answered picks the carry-settled step copies onto the revision: each is shown whole and
+    // counted at its longest (`pickLines()`).
+    ...(picks.length === 0 ? {} : { picks: picks.map(worstPick) }),
     replan: false,
     answers_read_through: 0,
   };
@@ -395,7 +438,9 @@ function questionsBoard(
  * `COMMENT_MARGIN`: the revision's own summary, outline and questions, each question's longest
  * answer (an Other answer of `MAX_ANSWER_CHARS`, shown cut to `SHOWN_TEXT_CHARS`, with the link
  * to its comment), the settled list the revision carries (`settled`, as many entries as the room
- * left holds, the rest linked: `settledLines()`), and the longest metadata and links (`worstLinks()`). At the planner's
+ * left holds, the rest linked: `settledLines()`), the answered picks the carry-settled step copies
+ * onto it (`picks`, each whole and counted at its longest: a revision holds no open pick), and the
+ * longest metadata and links (`worstLinks()`). At the planner's
  * caps (`MAX_DESIGN_QUESTIONS` questions and `MAX_OUTLINE` outline lines, each at its own limit) it
  * is the most a questions round can show, so `checkQuestions()` refuses a round whose comment
  * would not fit.
@@ -403,6 +448,7 @@ function questionsBoard(
 export function worstQuestionsBytes(
   revision: QuestionsRevision,
   settled: readonly SettledEntry[] = [],
+  picks: readonly PlanPick[] = [],
 ): number {
   const answers = revision.questions.map((question): BoardAnswer => ({
     question: question.id,
@@ -414,7 +460,7 @@ export function worstQuestionsBytes(
     at: TIME,
     comment: COMMENT_ID,
   }));
-  const board = questionsBoard(revision, answers, settled);
+  const board = questionsBoard(revision, answers, settled, picks);
   return utf8Bytes(
     renderStatus({
       repo: REPO,
@@ -459,6 +505,13 @@ function planParts(plan: ValidPlan): Part[] {
       name: `${question.id} and its options are`,
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
+    // A pick's line is shown whole, as an answered pick: its value, ask and reason, the writer's
+    // answer cut to `SHOWN_TEXT_CHARS`, and the comment link (`pickLines()` in `report.ts`).
+    ...(plan.picks ?? []).map((pick) => ({
+      name: `the pick ${pick.id} is`,
+      bytes:
+        utf8Bytes(pick.value + pick.follows + pick.reason) + SHOWN_TEXT_CHARS + PICK_LINK_BYTES,
+    })),
   ];
 }
 
@@ -497,12 +550,12 @@ function sizeErrors(input: {
  * the longest parts it shows and how much to cut, for the fix-plan round; empty when it fits.
  */
 export function statusSizeErrors(
-  plan: ValidPlan & { settled?: readonly SettledEntry[] },
+  plan: ValidPlan & { settled?: readonly SettledEntry[]; picks?: readonly PlanPick[] },
 ): string[] {
   return sizeErrors({
     what: "the plan",
     shows:
-      "the summary, the task titles, the done items, the questions, the settled answers, the out-of-scope list and a re-plan's what-changed list (not the briefs)",
+      "the summary, the task titles, the done items, the questions, the settled answers, the picks, the out-of-scope list and a re-plan's what-changed list (not the briefs)",
     bytes: worstStatusBytes(plan),
     parts: planParts(plan),
   });
@@ -516,27 +569,34 @@ export function statusSizeErrors(
 export function questionsSizeErrors(
   revision: QuestionsRevision,
   settled: readonly SettledEntry[] = [],
+  picks: readonly PlanPick[] = [],
 ): string[] {
   return sizeErrors({
     what: "the questions revision",
-    shows: "the summary, the outline, the questions and the settled answers",
-    bytes: worstQuestionsBytes(revision, settled),
+    shows: "the summary, the outline, the questions, the settled answers and the picks",
+    bytes: worstQuestionsBytes(revision, settled, picks),
     parts: questionsParts(revision),
   });
 }
 
 /**
- * The previous board's questions, answers and settled list, the writers' comments that may reopen
- * a settled question, and the previous board's approval record when it has one: what the carry
- * composes a revision's settled list from (`carrySettled()`). A caller that passes none plans on
- * no previous board, so the checks below find no dropped answer, no settled line and no cap.
+ * The previous board's questions, answers, settled list and picks, the writers' comments that may
+ * reopen a settled question, and the previous board's approval record when it has one: what the
+ * carry composes a revision's settled list from (`carrySettled()`). A caller that passes none
+ * plans on no previous board, so the checks below find no dropped answer, no settled line, no
+ * reused pick id and no cap.
  */
 export interface PreviousQuestions {
-  /** The previous board's questions, answers and settled list, as `carrySettled()` reads them. */
+  /**
+   * The previous board's questions, answers and settled list, as `carrySettled()` reads them, and
+   * its picks, open and answered, as `previousAnswers()` returns them: an id a pick used is never
+   * used again, and the answered picks ride the next board, so the bound counts them.
+   */
   previous: {
     questions: readonly BoardQuestion[];
     answers: readonly BoardAnswer[];
     settled?: readonly SettledEntry[];
+    picks?: readonly PlanPick[];
   };
   /** The comments by people who can push, which may ask for a settled question to be asked again. */
   comments: readonly WriterComment[];
@@ -564,6 +624,51 @@ function settledCapErrors(settled: number, questions: number): string[] {
   return [
     `settled holds ${settled} of ${MAX_SETTLED}; ask at most ${room} ${room === 1 ? "question" : "questions"} and plan the rest on recommendations: a settled question stays settled unless a writer reopens it`,
   ];
+}
+
+/**
+ * The next pick id `picks` leaves free: `p1`, `p2`, ..., the first no pick of the previous board
+ * and none of `picks` uses, as `nextFreeId()` names a question's in `carry.ts`. A pick's ids never
+ * restart at `p1` (`PlanPick`).
+ */
+function nextFreePickId(
+  picks: readonly { id: string }[],
+  previous: readonly { id: string }[],
+): string {
+  const used = new Set([...previous, ...picks].map((pick) => pick.id));
+  for (let n = 1; ; n++) if (!used.has(`p${n}`)) return `p${n}`;
+}
+
+/**
+ * Why the plan reuses a pick id, or an empty list: a pick's id is never restarted (`PlanPick`), so
+ * a new pick takes one no pick on the previous board used. Worded as `droppedAnswerErrors()` in
+ * `carry.ts` words its own, so the fix turn can correct it before the board is published: it names
+ * the next free id.
+ */
+function reusedPickErrors(
+  picks: readonly { id: string }[] | undefined,
+  previous: readonly { id: string }[] | undefined,
+): string[] {
+  const used = new Set((previous ?? []).map((pick) => pick.id));
+  const errors: string[] = [];
+  for (const pick of picks ?? []) {
+    if (!used.has(pick.id)) continue;
+    errors.push(
+      `${pick.id}: is a pick on the previous board, so the plan reuses its id; keep the pick as it was, or take the next free id as ${nextFreePickId(picks ?? [], previous ?? [])}`,
+    );
+  }
+  return errors;
+}
+
+/**
+ * The answered picks a board carries on: the ones a writer answered, out of the previous board's
+ * picks, which the new board keeps and shows (`pickLines()` in `report.ts`). An open pick is not
+ * carried: it is the previous board's own, and a re-plan records it again or not.
+ */
+function answeredPicks(picks: readonly PlanPick[] | undefined): PlanPick[] {
+  return (picks ?? []).filter(
+    (pick): pick is PlanPick & { answer: PickAnswer } => pick.answer !== undefined,
+  );
 }
 
 /**
@@ -655,9 +760,11 @@ function commentOutcomeErrors(
  * names, and a question the re-plan did not keep as it was. A plan run passes none.
  *
  * `previous` is the board the plan is planned on, when there is one: the check then also refuses
- * a question whose answer the plan would drop (`droppedAnswerErrors()`) and a plan whose carried
- * settled list plus its questions pass `MAX_SETTLED`, and counts the settled list the published
- * board will show in its status comment. A plan run on a direction with no board passes none.
+ * a question whose answer the plan would drop (`droppedAnswerErrors()`), a plan whose carried
+ * settled list plus its questions pass `MAX_SETTLED`, and a pick that reuses an id of one of the
+ * previous board's picks (`reusedPickErrors()`), and counts the settled list and the picks the
+ * published board will show in its status comment. A plan run on a direction with no board passes
+ * none.
  *
  * `comments` is the previous board's comment records and the comments this run read: the check
  * then also refuses a plan that leaves a comment it read without an outcome, or gives one that
@@ -677,15 +784,21 @@ export function checkPlan(
   if (!checked.ok) return checked;
   const history = previous === undefined ? null : questionHistory(previous, checked.plan.questions);
   const read = comments === undefined ? null : { history: comments, ...readCommentOutcomes(input) };
+  // The picks the published board carries: the plan's own, and the answered ones the previous board
+  // keeps. The bound counts every one as an answered pick at its longest (`worstStatusBytes()`).
+  const picks = [...(checked.plan.picks ?? []), ...answeredPicks(previous?.previous.picks)];
   const errors = [
     ...(carry === undefined ? [] : carryBoardErrors({ ...carry, plan: checked.plan })),
     ...(history === null ? [] : history.errors),
+    ...reusedPickErrors(checked.plan.picks, previous?.previous.picks),
     ...(read === null
       ? []
       : [...read.errors, ...commentOutcomeErrors(read.history, read.outcomes)]),
-    ...statusSizeErrors(
-      history === null ? checked.plan : { ...checked.plan, settled: history.settled },
-    ),
+    ...statusSizeErrors({
+      ...checked.plan,
+      ...(history === null ? {} : { settled: history.settled }),
+      ...(picks.length === 0 ? {} : { picks }),
+    }),
   ];
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
@@ -699,8 +812,8 @@ export function checkPlan(
  *
  * `history` is the board the round is asked on, when there is one: the check then refuses a
  * question whose answer the round would drop, and a carried settled list plus the round's
- * questions that pass `MAX_SETTLED`, and counts the settled list the revision will show. When
- * `previous` is null, the round reads the same board from `history`.
+ * questions that pass `MAX_SETTLED`, and counts the settled list and the answered picks the
+ * revision will show. When `previous` is null, the round reads the same board from `history`.
  *
  * `comments` is the previous board's comment records and the comments this run read: a questions
  * round reads the comments too, so its check refuses a plan that leaves one without an outcome as
@@ -730,7 +843,11 @@ export function checkQuestions(
     ...(read === null
       ? []
       : [...read.errors, ...commentOutcomeErrors(read.history, read.outcomes)]),
-    ...questionsSizeErrors(checked.revision, checkedHistory?.settled ?? []),
+    ...questionsSizeErrors(
+      checked.revision,
+      checkedHistory?.settled ?? [],
+      answeredPicks(history?.previous.picks),
+    ),
   ];
   return errors.length > 0 ? { ok: false, errors } : checked;
 }
