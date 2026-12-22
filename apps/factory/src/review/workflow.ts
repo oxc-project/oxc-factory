@@ -587,9 +587,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             { runId, pr: pr.number, headSha: pr.headSha, why, url },
             "error",
           );
-          // Reported once, through the one filing helper, after the note: the repository's config
-          // decides, so one with `agents.self_filing` off files nothing. Best effort (§12): an
-          // error is logged, and the note stands.
+          // Reported once, through the one filing helper, after the note: a review that posted
+          // nothing is the factory's own failure, so it files in the factory's own repository
+          // whatever `agents.self_filing` says. Best effort (§12): an error is logged, and the
+          // note stands.
           try {
             const config = await readRepositoryConfig(github, repo, runId);
             const filed = await fileReport({

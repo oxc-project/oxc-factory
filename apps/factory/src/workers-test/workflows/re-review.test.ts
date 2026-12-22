@@ -1158,6 +1158,10 @@ describe("a re-review of a fix round's head", () => {
   it("posts a fixed note, and no review, when the retry's sandbox stopped too", async () => {
     const head = await seedRepository(LOST_TWICE_HEAD, [], LOST_TWICE_HEAD);
     await seedApprovedBoard(LOST_TWICE_HEAD);
+    // The repository leaves `agents.self_filing` off, so start from no filing record at all.
+    await runInDurableObject(filingAgent(env, REPO), async (_agent, state) => {
+      await state.storage.deleteAll();
+    });
     fakeSandbox()
       .scriptPrepare({
         headSha: head,
@@ -1175,6 +1179,9 @@ describe("a re-review of a fix round's head", () => {
     expect(notes[0]).toContain("is incomplete");
     expect(notes[0]).toContain("`/review`");
     expect(notes[0]).not.toContain("partial");
+    // A review that posted nothing is the factory's own failure, so it files in the factory's own
+    // repository whatever `agents.self_filing` says.
+    expect(selfFiled()).toHaveLength(1);
     // No verdict is recorded, so the scheduler reads the head as still pending.
     const recorded = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
       agent.verdict(LOST_TWICE_HEAD),

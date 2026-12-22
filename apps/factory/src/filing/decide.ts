@@ -11,14 +11,17 @@
  * (`./group.ts`) whose key has no issue yet joins the open issue of its cause's group instead of
  * opening one: the step edits that issue's run list, and posts no comment. That day's note is not part of the decision:
  * the step records it through `filing.filed()` once its write succeeded, so a write that fails is
- * tried again rather than counted as done. A repository that does not ask the factory to file
- * (`agents.self_filing`, off by default) gets no decision at all.
+ * tried again rather than counted as done. `agents.self_filing` (off by default) gates only the
+ * kinds that open in the repository the run worked on — `main`, `env` and `idle`; the five that
+ * file in the factory's own repository (`build`, `plan`, `review`, `stuck` and `command`) always
+ * decide, and with the switch off write only there.
  */
 import type { RepositoryConfig } from "../environment.ts";
 import { notedKey, notedToday, rollLedger, type FilingLedger, type NotedIssue } from "./budget.ts";
 import {
   chainIssue,
   filingRepo,
+  filesInTarget,
   reportKey,
   type FilingRepos,
   type IssueFacts,
@@ -147,7 +150,10 @@ export type FilingDecision =
 
 /** What the object answers: the decision (null with self filing off), and the pending open after. */
 export interface FilingAnswer {
-  /** Null when the repository has `agents.self_filing` off: the factory files nothing at all. */
+  /**
+   * Null when the report's kind files nothing: a `main`, `env` or `idle` report in a repository
+   * with `agents.self_filing` off. The factory's own kinds always decide.
+   */
   decision: FilingDecision | null;
   /** The key's pending open after this ask: set by an open, cleared by everything else. */
   pending: PendingOpen | null;
@@ -192,7 +198,11 @@ export interface FilingAsk {
   keyedBy?: FilingCaller | null | undefined;
 }
 
-/** Whether the repository asks the factory to file its finds itself (`agents.self_filing`). */
+/**
+ * Whether the repository lets the factory open issues in it (`agents.self_filing`): the
+ * `main:red`, `env:broken` and `idle` reports, which open there. The factory's own failures
+ * (`build`, `plan`, `review`, `stuck`, `command`) file in its own repository whatever it says.
+ */
 export function filingEnabled(config: Pick<RepositoryConfig, "agents">): boolean {
   return config.agents.self_filing;
 }
@@ -216,7 +226,8 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
 /**
  * The decision for `ask`:
  *
- * - nothing at all, when the repository has `agents.self_filing` off;
+ * - nothing at all, for `main`, `env` and `idle`, when the repository has `agents.self_filing`
+ *   off, since those are the kinds that open in the repository the run worked on;
  * - the open it already handed this caller again, when the key's pending open is this caller's;
  *   a `wait` when the pending open is another caller's and its lease holds; a caller whose lease
  *   has passed takes the open. This holds for every open, also
@@ -229,10 +240,26 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
  * - else the issue the report came from, when the App wrote it and it is factory-filed
  *   (`chainIssue()`): a comment there, in the report's own repository;
  * - else a new issue, and the pending open for this caller.
+ *
+ * The five kinds that file in the factory's own repository (`build`, `plan`, `review`, `stuck` and
+ * `command`) decide whatever the switch says. With it off they write only there: a key recorded to
+ * an issue in the other repository is read as if the key had none, and `chainIssue()` is honoured
+ * only when the report's own repository is the factory's own, so a failure on an issue the factory
+ * opened elsewhere opens a new issue here instead of commenting there.
  */
 export function filingDecision(ask: FilingAsk): FilingAnswer {
-  if (!filingEnabled(ask.config)) return { decision: null, pending: ask.pending, note: null };
+  const enabled = filingEnabled(ask.config);
+  // `main`, `env` and `idle` open in the repository the run worked on: without its switch they
+  // write nothing at all.
+  if (!enabled && filesInTarget(ask.report.kind)) {
+    return { decision: null, pending: ask.pending, note: null };
+  }
   const key = reportKey(ask.report);
+  // With the switch off, the factory's own failures write only in the factory's own repository: a
+  // recorded issue, or the issue a report came from, in the other repository is read as if it
+  // were not there, so the report opens here instead of writing there.
+  const elsewhere = (repo: string): boolean => !enabled && repo !== ask.repos.factory;
+  const keyed = ask.keyed !== null && elsewhere(ask.keyed.repo) ? null : ask.keyed;
   const { now } = ask;
   const ledger = rollLedger(ask.ledger, now);
   const wait = (reason: "pending" | "noting", pending: PendingOpen | null): FilingAnswer => ({
@@ -267,8 +294,8 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       action: "open",
       key,
       repo: group.repo,
-      title: groupTitle(group),
-      body: groupBody(group, { website: ask.website }),
+      title: groupTitle(group, group.repo),
+      body: groupBody(group, { website: ask.website, filedIn: group.repo }),
       ledger,
       group: { cause: group.cause, id: group.id, shown: group.count },
     },
@@ -277,10 +304,12 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     group,
   });
   const open = (spent: FilingLedger, pending: PendingOpen | null): FilingAnswer => {
+    // The issue opens in the repository its kind files in, and its text names the issue in code
+    // when that is not the repository the report is about.
+    const repo = filingRepo(ask.report.kind, ask.repos);
     if (cause !== null) {
       const member = { key, report: ask.report as GroupedReport, at: now };
       if (!alive) {
-        const repo = filingRepo(ask.report.kind, ask.repos);
         return openGroup(startGroup({ cause, repo, member, caller: ask.caller, now }), pending);
       }
       if (current.issue !== null || leasedToOther(current, ask.caller, now, sameCaller)) {
@@ -297,9 +326,9 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       decision: {
         action: "open",
         key,
-        repo: filingRepo(ask.report.kind, ask.repos),
-        title: reportTitle(ask.report),
-        body: reportBody(ask.report, { website: ask.website }),
+        repo,
+        title: reportTitle(ask.report, repo),
+        body: reportBody(ask.report, { website: ask.website, filedIn: repo }),
         ledger: spent,
       },
       pending,
@@ -337,7 +366,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   // The map is the truth: while the key's issue still takes a comment or a reopen, a pending open
   // is only a leftover. An open that replaces a closed issue is guarded like any other, so two
   // callers of the same key never both create.
-  const mayOpen = ask.keyed === null || !(ask.keyed.open || reopens(ask.keyed, now));
+  const mayOpen = keyed === null || !(keyed.open || reopens(keyed, now));
   const pending = mayOpen && ask.pending?.key === key ? ask.pending : null;
   if (pending !== null) {
     if (pending.leaseUntil <= now) {
@@ -348,7 +377,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
     return open(ledger, pending);
   }
 
-  const recorded = ask.keyed;
+  const recorded = keyed;
   if (recorded !== null) {
     const { repo, issue } = recorded;
     // A step that joined the key to its group and is asking again (its edit failed, or it died
@@ -375,7 +404,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
       // also clears the issue's lease.
       return write(recorded.open ? "comment" : "reopen", { repo, issue });
     }
-  } else {
+  } else if (!elsewhere(ask.report.repo)) {
     const chained = chainIssue(ask.report, ask.own);
     if (chained !== null) {
       const own = { repo: ask.report.repo, issue: chained };

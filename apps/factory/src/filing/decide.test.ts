@@ -16,7 +16,14 @@ import { GROUP_WINDOW_MS } from "./group.ts";
 import { SELF_FILED_LABEL } from "./labels.ts";
 import {
   buildFailureReport,
+  environmentBrokenReport,
+  idlePullRequestReport,
+  incompleteReviewReport,
   mainRedReport,
+  planFailureReport,
+  reportKey,
+  stuckRunReport,
+  unansweredCommandReport,
   type FilingRepos,
   type IssueFacts,
   type Report,
@@ -28,6 +35,13 @@ const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
 const TOMORROW = NOW + 24 * 60 * 60 * 1000;
 const WEBSITE = "https://factory.example.com";
 const REPOS: FilingRepos = { factory: REPO, target: REPO };
+
+/** The factory's own repository, and one a run worked on: the two a decision tells apart. */
+const TARGET = "oxc-project/oxc";
+const SPLIT: FilingRepos = { factory: REPO, target: TARGET };
+
+/** An environment's stored failure record: two failed builds in a row for one key. */
+const BROKEN = { key: "environment-key", at: NOW, count: 2 };
 
 /** A repository that asks the factory to file its finds: the default is off. */
 const CONFIG: RepositoryConfig = {
@@ -99,13 +113,6 @@ describe("filingDecision: opening", () => {
       caller: CALLER,
       leaseUntil: NOW + PENDING_OPEN_LEASE_MS,
     });
-  });
-
-  it("decides nothing at all with agents.self_filing off, the default", () => {
-    const ledger = emptyLedger();
-    const answer = filingDecision(ask({ config: DEFAULT_CONFIG, ledger }));
-    expect(answer.decision).toBeNull();
-    expect(answer.pending).toBeNull();
   });
 
   it("opens in the repository the kind files in", () => {
@@ -492,5 +499,109 @@ describe("filingDecision: one issue per cause", () => {
       ask({ own: OWN, group: opened(), groupIssue: { issue: 31, open: true } }),
     );
     expect(answer.decision).toMatchObject({ action: "comment", issue: 225 });
+  });
+});
+
+describe("filingDecision: the narrower switch", () => {
+  /** One report of each kind that files in the factory's own repository. */
+  function factoryKinds(): Report[] {
+    return [
+      failure(225, TARGET),
+      planFailureReport({
+        repo: TARGET,
+        issue: 225,
+        rev: REV,
+        run: "plan-225-aaaaaaaa",
+        cause: { step: "questions", timedOut: false },
+      })!,
+      incompleteReviewReport({
+        repo: TARGET,
+        pr: 123,
+        rev: REV,
+        run: "review-123-aaaaaaaa",
+        why: "sandbox",
+      }),
+      stuckRunReport({
+        repo: TARGET,
+        issue: 225,
+        task: "t01",
+        run: "build-225-aaaaaaaa",
+        agent: "build",
+      }),
+      unansweredCommandReport({
+        repo: TARGET,
+        issue: 225,
+        comment: 9,
+        run: "review-225-aaaaaaaa",
+      }),
+    ];
+  }
+
+  it("decides nothing for a red main, a broken environment or an idle pull request", () => {
+    const reports: Report[] = [
+      mainRedReport(TARGET),
+      environmentBrokenReport(TARGET, BROKEN)!,
+      idlePullRequestReport({ repo: TARGET, pr: 123 }),
+    ];
+    for (const report of reports) {
+      const answer = filingDecision(ask({ report, repos: SPLIT, config: DEFAULT_CONFIG }));
+      expect(answer.decision).toBeNull();
+      expect(answer.pending).toBeNull();
+    }
+  });
+
+  it("decides each of the five factory kinds as with the switch on, in its own repository", () => {
+    for (const report of factoryKinds()) {
+      const on = filingDecision(ask({ report, repos: SPLIT, config: CONFIG }));
+      const off = filingDecision(ask({ report, repos: SPLIT, config: DEFAULT_CONFIG }));
+      expect(off).toEqual(on);
+      expect(off.decision?.action).toBe("open");
+      expect(off.decision?.action === "open" && off.decision.repo).toBe(REPO);
+      // The issue is filed away from the repository it is about, so its text names that
+      // repository's issue in code.
+      expect(off.decision?.action === "open" && off.decision.title).toContain(`\`${TARGET}#`);
+    }
+  });
+
+  it("reads a key recorded in the other repository as no record, so the report opens here", () => {
+    const report = failure(225, TARGET);
+    const keyed: KeyedIssue = {
+      repo: TARGET,
+      issue: 12,
+      open: true,
+      closedReason: null,
+      closedAt: null,
+    };
+    const pending: PendingOpen = {
+      key: reportKey(report),
+      caller: CALLER,
+      leaseUntil: NOW + PENDING_OPEN_LEASE_MS,
+    };
+    // The open issue there hides no pending open: the report opens here, and the caller's own
+    // pending open is the open it gets.
+    const off = filingDecision(
+      ask({ report, repos: SPLIT, config: DEFAULT_CONFIG, keyed, pending }),
+    );
+    expect(off.decision?.action).toBe("open");
+    expect(off.decision?.action === "open" && off.decision.repo).toBe(REPO);
+    expect(off.pending).toEqual(pending);
+    // With the switch on the record is read: the repeat comments on that issue there.
+    const on = filingDecision(ask({ report, repos: SPLIT, config: CONFIG, keyed }));
+    expect(on.decision).toMatchObject({ action: "comment", repo: TARGET, issue: 12 });
+  });
+
+  it("files here for a report whose own issue the factory wrote in the other repository", () => {
+    const report = failure(225, TARGET);
+    const off = filingDecision(ask({ report, repos: SPLIT, config: DEFAULT_CONFIG, own: OWN }));
+    expect(off.decision?.action).toBe("open");
+    expect(off.decision?.action === "open" && off.decision.repo).toBe(REPO);
+    // With the switch on the chain comment stays, on the issue in the report's own repository.
+    const on = filingDecision(ask({ report, repos: SPLIT, config: CONFIG, own: OWN }));
+    expect(on.decision).toMatchObject({ action: "comment", repo: TARGET, issue: 225 });
+  });
+
+  it("keeps the chain comment on the factory's own repository's issue with the switch off", () => {
+    const off = filingDecision(ask({ config: DEFAULT_CONFIG, own: OWN }));
+    expect(off.decision).toMatchObject({ action: "comment", repo: REPO, issue: 225 });
   });
 });

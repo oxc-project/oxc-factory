@@ -10,7 +10,9 @@
  *
  * Paths appear only inside the phrases `failurePhrase()` and `failureSummary()` write, already
  * through `inlineCode()`, so no closing keyword stays live; the ids this module adds go through
- * `inlineCode()` too. Pure: no Durable Object, no I/O, so it is unit-tested.
+ * `inlineCode()` too. A report whose issue is filed in a different repository from the one it is
+ * about names that issue `owner/repo#12` in code, so no bare `#12` links to the wrong issue and no
+ * mention reaches the other repository. Pure: no Durable Object, no I/O, so it is unit-tested.
  */
 import { failurePhrase, websiteUrl } from "../build/progress.ts";
 import { inlineCode } from "../markdown.ts";
@@ -68,6 +70,20 @@ function issueLabel(number: number): string {
   return Number.isInteger(number) && number > 0 ? `#${number}` : "#?";
 }
 
+/**
+ * The report's own issue as the filed issue names it: `#12` when it is filed in the repository the
+ * report is about, where GitHub links it to that issue; `owner/repo#12` in code when it is filed
+ * elsewhere, where a bare `#12` would link to the wrong issue and a mention would reach the other
+ * repository. `filedIn` unset writes `#12`, as every caller did before a report could be filed
+ * away from its own repository.
+ */
+function issueRef(report: Report, number: number, filedIn: string | null | undefined): string {
+  if (filedIn === null || filedIn === undefined || filedIn === report.repo) {
+    return issueLabel(number);
+  }
+  return inlineCode(`${report.repo}${issueLabel(number)}`);
+}
+
 /** The board's task id (`t01`), or null when the text is not one: never a task's title. */
 function taskId(task: string): string | null {
   return /^t\d{2}$/.test(task) ? task : null;
@@ -107,46 +123,46 @@ export function reportPhrase(report: Report): string {
  * `Factory: #225 t01 build failed (gate)`. It never holds a task's, a pull request's or a
  * branch's title, and nothing copied from anywhere.
  */
-export function reportTitle(report: Report): string {
+export function reportTitle(report: Report, filedIn?: string): string {
   switch (report.kind) {
     case "build":
-      return `Factory: ${issueLabel(report.issue)} ${taskId(report.task) ?? "a task"} build failed (${reportSource(report)})`;
+      return `Factory: ${issueRef(report, report.issue, filedIn)} ${taskId(report.task) ?? "a task"} build failed (${reportSource(report)})`;
     case "plan":
-      return `Factory: ${issueLabel(report.issue)} plan run failed (${reportSource(report)})`;
+      return `Factory: ${issueRef(report, report.issue, filedIn)} plan run failed (${reportSource(report)})`;
     case "review":
-      return `Factory: ${issueLabel(report.pr)} review posted nothing (${reportSource(report)})`;
+      return `Factory: ${issueRef(report, report.pr, filedIn)} review posted nothing (${reportSource(report)})`;
     case "main":
       return "Factory: the default branch is red";
     case "stuck":
-      return `Factory: ${issueLabel(report.issue)} ${taskId(report.task) ?? "a task"} run is stuck`;
+      return `Factory: ${issueRef(report, report.issue, filedIn)} ${taskId(report.task) ?? "a task"} run is stuck`;
     case "idle":
-      return `Factory: ${issueLabel(report.pr)} App pull request is idle`;
+      return `Factory: ${issueRef(report, report.pr, filedIn)} App pull request is idle`;
     case "command":
-      return `Factory: ${issueLabel(report.issue)} a command has no answer`;
+      return `Factory: ${issueRef(report, report.issue, filedIn)} a command has no answer`;
     case "env":
       return "Factory: the environment is broken";
   }
 }
 
 /** The body's first line: the kind and the numbers of the problem, in the factory's own words. */
-function headline(report: Report): string {
+function headline(report: Report, filedIn?: string): string {
   const repo = inlineCode(report.repo);
   const kind = inlineCode(reportSource(report));
   switch (report.kind) {
     case "build":
-      return `**Build failure** (${kind}): ${issueLabel(report.issue)} ${taskLabel(report.task)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
+      return `**Build failure** (${kind}): ${issueRef(report, report.issue, filedIn)} ${taskLabel(report.task)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "plan":
-      return `**Plan failure** (${kind}): ${issueLabel(report.issue)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
+      return `**Plan failure** (${kind}): ${issueRef(report, report.issue, filedIn)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "review":
-      return `**Review failure** (${kind}): pull request ${issueLabel(report.pr)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
+      return `**Review failure** (${kind}): pull request ${issueRef(report, report.pr, filedIn)} at ${inlineCode(report.rev)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "main":
       return `**Red default branch**: ${repo}.`;
     case "stuck":
-      return `**Stuck run** (${kind}): ${issueLabel(report.issue)} ${taskLabel(report.task)}, run ${inlineCode(report.run)} in ${repo}.`;
+      return `**Stuck run** (${kind}): ${issueRef(report, report.issue, filedIn)} ${taskLabel(report.task)}, run ${inlineCode(report.run)} in ${repo}.`;
     case "idle":
-      return `**Idle App pull request** (${kind}): pull request ${issueLabel(report.pr)} in ${repo}.`;
+      return `**Idle App pull request** (${kind}): pull request ${issueRef(report, report.pr, filedIn)} in ${repo}.`;
     case "command":
-      return `**Unanswered command** (${kind}): ${issueLabel(report.issue)}, ${commandLabel(report)} in ${repo}.`;
+      return `**Unanswered command** (${kind}): ${issueRef(report, report.issue, filedIn)}, ${commandLabel(report)} in ${repo}.`;
     case "env":
       return `**Broken environment** (${kind}): ${repo}.`;
   }
@@ -159,8 +175,22 @@ function commandLabel(report: UnansweredReport): string {
     : `comment ${inlineCode(String(report.comment))}`;
 }
 
+/**
+ * The website's plan page for `report`: `/plans/<issue>` for an issue filed in the repository the
+ * command was written in, which the page opens by default, and `/plans/<owner>/<repo>/<issue>`
+ * for one filed away from it, which names the board's own repository.
+ */
+function planPath(report: UnansweredReport, filedIn: string | null | undefined): string {
+  const issue = encodeURIComponent(String(report.issue));
+  if (filedIn === null || filedIn === undefined || filedIn === report.repo) {
+    return `/plans/${issue}`;
+  }
+  const [owner = "", name = ""] = report.repo.split("/");
+  return `/plans/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${issue}`;
+}
+
 /** The body's link to the website, or null when `website` is unset or not a URL. */
-function websiteLink(report: Report, website: string | null): string | null {
+function websiteLink(report: Report, website: string | null, filedIn?: string): string | null {
   if (website === null) return null;
   switch (report.kind) {
     case "build":
@@ -174,7 +204,7 @@ function websiteLink(report: Report, website: string | null): string | null {
     case "idle":
       return `[The review agent on the website](${website}/agents/review)`;
     case "command":
-      return `[The plan on the website](${website}/plans/${report.issue})`;
+      return `[The plan on the website](${website}${planPath(report, filedIn)})`;
     case "main":
       return `[The build agent on the website](${website}/agents/build)`;
     case "env":
@@ -185,11 +215,22 @@ function websiteLink(report: Report, website: string | null): string | null {
 /**
  * The body of a filed issue: a marker with the report's key, the kind and the numbers, the
  * factory's fixed phrase, and a link to the website when `options.website` is one
- * (`websiteUrl()`). Nothing else, ever: this body is never edited, so a repeat adds a comment (a group's run list is, `groupBody()`).
+ * (`websiteUrl()`). Nothing else, ever: this body is never edited, so a repeat adds a comment (a
+ * group's run list is, `groupBody()`). `options.filedIn` is the repository the issue is filed in:
+ * the numbers are a bare `#N` there when it is the report's own repository, and `owner/repo#N` in
+ * code when it is not.
  */
-export function reportBody(report: Report, options: { website?: string | undefined } = {}): string {
-  const lines = [filedMarker(reportKey(report)), headline(report), "", reportPhrase(report)];
-  const link = websiteLink(report, websiteUrl(options.website));
+export function reportBody(
+  report: Report,
+  options: { website?: string | undefined; filedIn?: string | undefined } = {},
+): string {
+  const lines = [
+    filedMarker(reportKey(report)),
+    headline(report, options.filedIn),
+    "",
+    reportPhrase(report),
+  ];
+  const link = websiteLink(report, websiteUrl(options.website), options.filedIn);
   if (link !== null) lines.push("", link);
   return lines.join("\n");
 }
@@ -230,10 +271,10 @@ export const MAX_GROUP_BODY_CHARS = 60_000;
  * A group's title: the first member's own title while it is the only one, so a cause seen once
  * reads as before; then the kind and its source alone, since the issue covers many runs.
  */
-export function groupTitle(group: Pick<FilingGroup, "count" | "rows">): string {
+export function groupTitle(group: Pick<FilingGroup, "count" | "rows">, filedIn?: string): string {
   const first = group.rows[0]?.report;
   if (first === undefined) return "Factory: runs failed";
-  if (group.count <= 1) return reportTitle(first);
+  if (group.count <= 1) return reportTitle(first, filedIn);
   const source = reportSource(first);
   switch (first.kind) {
     case "build":
@@ -274,21 +315,21 @@ function runCell(report: GroupedReport, website: string | null): string {
 }
 
 /** One row of a group's run list: the numbers of one member, from the factory's own facts. */
-export function groupRow(member: GroupMember, website: string | null): string {
+export function groupRow(member: GroupMember, website: string | null, filedIn?: string): string {
   const report = member.report;
   const run = runCell(report, website);
   const at = utcStamp(member.at);
   switch (report.kind) {
     case "build":
-      return `- ${issueLabel(report.issue)} ${taskLabel(report.task)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+      return `- ${issueRef(report, report.issue, filedIn)} ${taskLabel(report.task)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
     case "plan":
-      return `- ${issueLabel(report.issue)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+      return `- ${issueRef(report, report.issue, filedIn)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
     case "review":
-      return `- pull request ${issueLabel(report.pr)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+      return `- pull request ${issueRef(report, report.pr, filedIn)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
     case "stuck":
-      return `- ${issueLabel(report.issue)} ${taskLabel(report.task)}, ${run}, ${at}`;
+      return `- ${issueRef(report, report.issue, filedIn)} ${taskLabel(report.task)}, ${run}, ${at}`;
     case "command":
-      return `- ${issueLabel(report.issue)}, ${commandLabel(report)}, ${at}`;
+      return `- ${issueRef(report, report.issue, filedIn)}, ${commandLabel(report)}, ${at}`;
   }
 }
 
@@ -317,7 +358,7 @@ function groupNoun(report: GroupedReport): string {
  */
 export function groupBody(
   group: Pick<FilingGroup, "id" | "cause" | "repo" | "count" | "rows" | "last">,
-  options: { website?: string | undefined; maxChars?: number } = {},
+  options: { website?: string | undefined; maxChars?: number; filedIn?: string | undefined } = {},
 ): string {
   const first = group.rows[0];
   if (first === undefined) return filedMarker(group.id);
@@ -336,9 +377,9 @@ export function groupBody(
     "",
     `Runs (${group.count}):`,
   ];
-  const link = websiteLink(report, website);
+  const link = websiteLink(report, website, options.filedIn);
   const tail = link === null ? [] : ["", link];
-  const rows = group.rows.map((row) => groupRow(row, website));
+  const rows = group.rows.map((row) => groupRow(row, website, options.filedIn));
   const more = (listed: number): string[] =>
     listed < group.count
       ? [`- …and ${group.count - listed} more, the last at ${utcStamp(group.last)}.`]

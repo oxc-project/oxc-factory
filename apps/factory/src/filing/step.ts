@@ -35,12 +35,7 @@ import { filingAgent } from "../agents.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { ensureLabels, httpStatus, parseRepo, type Octokit, type RepoRef } from "../github.ts";
 import { log } from "../log.ts";
-import {
-  filingEnabled,
-  type FilingCaller,
-  type FilingDecision,
-  type KeyedIssue,
-} from "./decide.ts";
+import type { FilingCaller, FilingDecision, KeyedIssue } from "./decide.ts";
 import { groupCause, type GroupIssueRead } from "./group.ts";
 import { hasSelfFiledLabel, SELF_FILED, SELF_FILED_LABEL } from "./labels.ts";
 import { reportKey, type IssueFacts, type Report } from "./report.ts";
@@ -60,7 +55,10 @@ export interface FilingStepInput {
    */
   ownLogins: OwnLogins;
   report: Report;
-  /** The repository's config (`readRepositoryConfig()`): whether it asks for self filing. */
+  /**
+   * The repository's config (`readRepositoryConfig()`): `agents.self_filing` decides the three
+   * kinds that open in this repository, and the factory's own kinds write only in its own.
+   */
   config: RepositoryConfig;
   /** The caller: its run and the step's name. */
   caller: FilingCaller;
@@ -70,7 +68,10 @@ export interface FilingStepInput {
   website?: string | null;
 }
 
-/** What the helper did: the decision (null with self filing off), and the issue the report is on. */
+/**
+ * What the helper did: the decision (null for a `main`, `env` or `idle` report in a repository
+ * with `agents.self_filing` off), and the issue the report is on.
+ */
 export interface FilingStepResult {
   decision: FilingDecision | null;
   /**
@@ -84,12 +85,12 @@ export interface FilingStepResult {
 export const MAX_GROUP_SYNC_ROUNDS = 5;
 
 /**
- * Files `input.report` as the repository's config allows, and answers the decision and the issue.
- * A repository with `agents.self_filing` off (`RepositoryConfig.agents.self_filing`, off by
- * default) reads nothing and writes nothing.
+ * Files `input.report`, and answers the decision and the issue. Every report is read and asked:
+ * the object's decision (`filingDecision()`) is what writes nothing for a `main`, `env` or `idle`
+ * report in a repository with `agents.self_filing` off (`RepositoryConfig.agents.self_filing`,
+ * off by default), while the factory's own kinds file in its own repository whatever it says.
  */
 export async function fileReport(input: FilingStepInput): Promise<FilingStepResult> {
-  if (!filingEnabled(input.config)) return { decision: null, issue: null };
   const { report, github, botLogin, ownLogins } = input;
   const now = input.now ?? Date.now();
   const key = reportKey(report);
@@ -268,8 +269,8 @@ async function syncGroup(
     await input.github.rest.issues.update({
       ...parseRepo(group.repo),
       issue_number: group.issue,
-      title: groupTitle(group),
-      body: groupBody(group, { website }),
+      title: groupTitle(group, group.repo),
+      body: groupBody(group, { website, filedIn: group.repo }),
     });
     log("self-filed-group", {
       runId: input.caller.run,

@@ -296,3 +296,76 @@ describe("a group's issue", () => {
     expect(capped).toContain("more, the last at");
   });
 });
+
+describe("a report filed away from the repository it is about", () => {
+  const TARGET = "oxc-project/oxc";
+  /** The build of `BUILD`, in the repository the run worked on. */
+  const AWAY: BuildReport = { ...BUILD, repo: TARGET };
+  /** A lost sandbox, which groups by its cause. */
+  const LOST: BuildReport = { ...AWAY, why: { kind: "sandbox-lost" } };
+
+  /** Whether `text` holds `label` as a bare `#N`, not as the tail of `owner/repo#N`. */
+  function bare(text: string, label: string): boolean {
+    return new RegExp(`(?<![\\w/])${label}`).test(text);
+  }
+
+  it("names the issue owner/repo#N in code in the title and the headline", () => {
+    const title = reportTitle(AWAY, REPO);
+    expect(title).toBe("Factory: `oxc-project/oxc#225` t01 build failed (gate)");
+    expect(bare(title, "#225")).toBe(false);
+    const body = reportBody(AWAY, { website: WEBSITE, filedIn: REPO });
+    expect(body).toContain("**Build failure** (`gate`): `oxc-project/oxc#225` `t01` at");
+    expect(bare(body, "#225")).toBe(false);
+    // The run's own link stays.
+    expect(body).toContain(`${WEBSITE}/agents/build/runs/${RUN}`);
+  });
+
+  it("keeps #N when the issue is filed in the repository it is about", () => {
+    expect(reportTitle(AWAY, TARGET)).toBe("Factory: #225 t01 build failed (gate)");
+    expect(reportBody(AWAY, { website: WEBSITE, filedIn: TARGET })).toContain(
+      "**Build failure** (`gate`): #225 `t01` at",
+    );
+    // Without the repository the text is what it always was.
+    expect(reportTitle(AWAY)).toBe("Factory: #225 t01 build failed (gate)");
+  });
+
+  it("names a group's rows owner/repo#N in code, and keeps #N for its own repository", () => {
+    const caller = { run: "r", step: "s" };
+    const group = startGroup({
+      cause: groupCause(LOST)!,
+      repo: REPO,
+      member: { key: reportKey(LOST), report: LOST, at: NOW },
+      caller,
+      now: NOW,
+    });
+    const away = groupBody(group, { website: WEBSITE, filedIn: REPO });
+    expect(away).toContain("- `oxc-project/oxc#225`");
+    expect(bare(away, "#225")).toBe(false);
+    expect(groupTitle(group, REPO)).toBe(
+      "Factory: `oxc-project/oxc#225` t01 build failed (sandbox-lost)",
+    );
+    // Filed in the repository it is about, the row is a bare `#N` again.
+    const own = groupBody(group, { website: WEBSITE, filedIn: TARGET });
+    expect(own).toContain("- #225 `t01` at");
+    expect(groupTitle(group, TARGET)).toBe("Factory: #225 t01 build failed (sandbox-lost)");
+  });
+
+  it("keeps #N for an idle report about another repository, filed there", () => {
+    const idle = idlePullRequestReport({ repo: TARGET, pr: 123 });
+    expect(reportTitle(idle, TARGET)).toBe("Factory: #123 App pull request is idle");
+    const body = reportBody(idle, { website: WEBSITE, filedIn: TARGET });
+    expect(body).toContain("pull request #123 in `oxc-project/oxc`");
+    expect(body).not.toContain("`oxc-project/oxc#123`");
+  });
+
+  it("links a command's plan at the repository it is about when filed elsewhere", () => {
+    const command = unansweredCommandReport({ repo: TARGET, issue: 225, comment: 9, run: RUN });
+    expect(reportBody(command, { website: WEBSITE })).toContain(`](${WEBSITE}/plans/225)`);
+    expect(reportBody(command, { website: WEBSITE, filedIn: TARGET })).toContain(
+      `](${WEBSITE}/plans/225)`,
+    );
+    const away = reportBody(command, { website: WEBSITE, filedIn: REPO });
+    expect(away).toContain(`](${WEBSITE}/plans/oxc-project/oxc/225)`);
+    expect(away).toContain("`oxc-project/oxc#225`");
+  });
+});

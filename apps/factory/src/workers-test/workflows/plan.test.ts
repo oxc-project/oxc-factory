@@ -15,11 +15,11 @@
  * fakes answer the outside world: GitHub (`fakes/github.ts`), the model (`fakes/model.ts`) and the
  * sandbox container (`fakes/container.ts`).
  *
- * And the runs' filing (`src/filing/`), on a repository that turns `agents.self_filing` on: the
- * advance's filing step files a task it gave up on through the one helper and reports the issue
- * back, every advance keeps its board in the filing object's registry until the board is done or
- * its issue is closed, a planner failure files once from mark-failed, and a filing error is logged
- * and fails nothing.
+ * And the runs' filing (`src/filing/`), on a repository that turns `agents.self_filing` on and on
+ * one that leaves it off: the advance's filing step files a task it gave up on through the one
+ * helper and reports the issue back, every advance keeps its board in the filing object's registry
+ * until the board is done or its issue is closed, a planner failure files once from mark-failed,
+ * and a filing error is logged and fails nothing.
  *
  * And the settled list (`carrySettled()`): an answered question rides `settled` while `questions`
  * asks only what is still open, a quote-reply of a settled line reopens it in place and re-plans
@@ -3731,7 +3731,7 @@ describe("the plan Workflow's filing", () => {
     expect(createdIssues()).toEqual([]);
   }, 120_000);
 
-  it("files nothing for a repository with self filing off", async () => {
+  it("files a task the advance gave up on with self filing off, in the factory's own repository", async () => {
     // The default branch without the config file: self filing is off by default.
     const github = fakeGitHub();
     const off = await github.seedCommit({
@@ -3742,13 +3742,29 @@ describe("the plan Workflow's filing", () => {
     github.seedBranch("main", off);
     const task = taskStatus({ attempt: 2, failures: MAX_RETRIES });
     const approvedSha = await seedApprovedBoard(task);
-    await seedFailedRun(currentRunId(ISSUE, approvedSha, task), approvedSha, ERROR);
+    const runId = currentRunId(ISSUE, approvedSha, task);
+    await seedFailedRun(runId, approvedSha, ERROR);
 
     const run = await open(advanceTrigger("filing-9"));
-    expect(await run.step("advance-file")).toEqual([null]);
+    const filed = (await run.step("advance-file")) as (number | null)[];
     await run.waitForStatus("complete");
-    expect(createdIssues()).toEqual([]);
-    expect(await filing().ledger()).toEqual({ day: null, noted: {} });
+
+    // A build's own failure is the factory's, so it files in the factory's own repository, which
+    // is this one, whatever the switch says.
+    expect(filed).toHaveLength(1);
+    expect(filed[0]).not.toBeNull();
+    expect(createdIssues()).toHaveLength(1);
+    expect(selfFiled()).toEqual(filed);
+    const report = buildFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      task: "t01",
+      rev: approvedSha,
+      run: runId,
+      why: ERROR,
+      base: null,
+    })!;
+    expect(await filing().keyed(reportKey(report))).toMatchObject({ repo: REPO, issue: filed[0] });
   }, 120_000);
 
   it("logs a filing error, and the advance goes on", async () => {
@@ -3863,6 +3879,41 @@ describe("the plan Workflow's filing", () => {
         .comments.map((comment) => comment.body)
         .join("\n"),
     ).toContain("failed at step `questions`");
+  }, 120_000);
+
+  it("files a plan run that failed in the planner's own steps with self filing off", async () => {
+    // The default branch without the config file: self filing is off by default.
+    const github = fakeGitHub();
+    const off = await github.seedCommit({
+      message: "Drop the config",
+      parents: [head],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+      },
+    });
+    github.seedBranch("main", off);
+    fakeSandbox().scriptPrepare({ headSha: off });
+    seedPlanRun();
+    // Workers AI refuses the questions turn, for the primary and the fallback: the planner's step.
+    fakeModel().answers([{ errorStatus: 413, errorMessage: "The prompt is too long" }]);
+    const trigger = planTrigger("filing-11");
+    const run = await open(trigger);
+    await run.waitForStatus("errored");
+
+    // A planner's own failure is the factory's, so it files in the factory's own repository.
+    expect(createdIssues()).toHaveLength(1);
+    const report = planFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      rev: off,
+      run: planRunId(trigger),
+      cause: { step: "questions", timedOut: false },
+    })!;
+    expect(await filing().keyed(reportKey(report))).toMatchObject({
+      repo: REPO,
+      issue: selfFiled()[0],
+    });
   }, 120_000);
 
   it("files nothing for a plan run that failed outside the planner's steps", async () => {
