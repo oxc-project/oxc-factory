@@ -55,7 +55,7 @@ The plan run accepts the proof only when all of this holds, read live (`checkCap
 - the issue's events show that event, by a bot, as the label's last adder;
 - the label is still on the issue.
 
-A proof never approves a board: `plan: approved` stays a writer's own, and an approve trigger that carries a proof refuses. Under a proof, the only change allowed after the label is the captain run's own reply, found by its marker; any other comment or label event, and any title or body edit, refuses the run. Everything after runs under the rules the agent already has: the build's area, floors and policy, review's merge decision, and the planned-task merge rule.
+A proof never approves a board: `plan: approved` stays a writer's own, and an approve trigger that carries a proof refuses. Under a proof, an `implement: run` allows no change after the label but the captain run's own reply, found by its marker; any other comment or label event, and any title or body edit, refuses the run. A `plan: run` has no such check: the plan run reads the issue and its writers' comments as they stand. Everything after runs under the rules the agent already has: the build's area, floors and policy, review's merge decision, and the planned-task merge rule.
 
 ## Limits
 
@@ -63,7 +63,7 @@ One answer turn has 60 tool steps and 30 minutes. A request gets at most three s
 
 ## What it does not do
 
-The captain writes only through the five actions above, each in a step the run checks. It opens no pull request, merges nothing, assigns no one, closes or reopens nothing, changes no settings, permissions or workflows, and writes no code into a branch. It adds no label but `implement: run` and `plan: run`, and comments nowhere but its reply and a `cross_reference` note. The design's other approving actions — a tick for `close`, `reopen`, `fix` on another pull request or `plan_answer`, and `fix_this` — are not in the schema yet; [the design](../design/captain-agent.md) lists them as the later steps.
+The captain writes only through the five actions above, each in a step the run checks. It opens no pull request, merges nothing, assigns no one, closes or reopens nothing, changes no settings, permissions or workflows, and writes no code into a branch. It adds no label but `implement: run`, `plan: run` and the classification labels an `open_issue` puts on the issue it opens, and comments nowhere but its reply and a `cross_reference` note. The design's other approving actions — a tick for `close`, `reopen`, `fix` on another pull request or `plan_answer`, and `fix_this` — are not in the schema yet; [the design](../design/captain-agent.md) lists them as the later steps.
 
 So when a request needs a write the list does not hold, the reply says in one line what a maintainer would do next — close the issue, comment `/fix` on the pull request, add `plan: stop` to a board — and never says that it did it.
 
