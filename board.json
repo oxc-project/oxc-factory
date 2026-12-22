@@ -1,0 +1,239 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 377,
+  "direction": {
+    "title": "The bug fast path leaves alone what people already have in hand",
+    "sha256": "f5624a74793e3c648c7e50cd0542e0bb7f1e2857b58ec0d2ebe88717bfb9e8c3",
+    "updated_at": "2026-12-22T07:59:17Z"
+  },
+  "base_sha": "36cbc302e51afcdca01c86dae364967058432fbc",
+  "plan_run": "plan-377-actions-51005635011",
+  "planned_at": "2026-12-22T08:07:42.478Z",
+  "summary": "The fast path builds a bug without asking only when nobody else is on it. The plan adds two repository keys — `triage.fast_path_paths` for the area and `triage.fast_path_max_open` for a cap on unfinished fast-path boards — plus rules on top: a writer's issue waits, the files must lie in the named paths, and an open pull request that closes the bug stops the hand-off. The build looks once more before its own pull request opens. Every rule reads GitHub live, the run's log and a shadow run record the decision, and the oxc pack sets its own paths and cap of 5. Triage's comment length and assignments stay as they are.",
+  "questions": [
+    {
+      "id": "q1",
+      "text": "What range may `triage.fast_path_max_open` take in `.agents/environment.json`? The direction sets oxc's cap at 5 but not the bound the schema needs. A repository that leaves the key out has no cap, as today.",
+      "options": {
+        "a": "1 to 20, the range `self_filing_max_per_day` uses.",
+        "b": "1 to 50, for repositories that want the fast path wide.",
+        "c": "1 to 10, keeping the fast path small."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t01"
+      ]
+    },
+    {
+      "id": "q2",
+      "text": "Which boards get the build's own fast-path checks before their pull request opens: the changed files against `triage.fast_path_paths`, and the second look for a closing pull request, an assignee or a closed issue?",
+      "options": {
+        "a": "Only boards the fast path approved, whose `approval.json` names the bug hand-off. A board a writer approved builds as it does today.",
+        "b": "Every bug board in a repository that sets `triage.fast_path_paths`, whoever approved it."
+      },
+      "recommended": "a",
+      "kind": "detail",
+      "tasks": [
+        "t05"
+      ]
+    }
+  ],
+  "out_of_scope": [
+    "The length of triage's comments, and who it assigns: #378.",
+    "Closing the factory's pull requests when their issue is closed: #376.",
+    "One status comment per issue: #256."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Config keys for the fast path's area and cap",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/environment.ts",
+        "apps/factory/src/environment.test.ts"
+      ],
+      "brief": "Add the two keys the direction names to the `triage` strict object in `parseEnvironment()` (`apps/factory/src/environment.ts`; `fast_path` sits around line 463). Read the object first: it also has a `.default(() => ({...}))` literal that must carry the new defaults.\n\n- `fast_path_paths`: an array of path patterns as board task areas use them (`**`, `*`, `?`; `crates/oxc_linter/**` is one), non-empty one-line strings, at most `MAX_LIST` of them, default `[]`.\n- `fast_path_max_open`: a whole number, `.min(1).max(per q1)`, `.nullable().default(null)` in the style of `labels.priority_prefix`: a repository that leaves the key out has no cap.\n\nUpdate the doc comment above `fast_path`, which describes today's rule. Tests in `environment.test.ts`, beside the existing `triage` cases: a config that sets both keys parses; a config that leaves them out keeps today's behavior (no paths limit, no cap); a cap of 0 or above q1's bound and a blank pattern are refused.\n\nThe keys change no behavior on their own: t03, t04 and t05 read them.",
+      "done": [
+        "`vp run ready` passes.",
+        "`environment.test.ts` parses a config that sets both keys, and one that leaves them out keeps today's defaults: no paths limit, no cap.",
+        "`environment.test.ts` refuses a `fast_path_max_open` of 0 or above q1's bound, and a blank path pattern."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "A shared helper that finds open pull requests closing an issue",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/pulls.ts",
+        "apps/factory/src/pulls.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/pulls.ts",
+        "apps/factory/src/pulls.test.ts"
+      ],
+      "brief": "Both the triage hand-off (t03) and the build's pull-request step (t05) must find an open pull request whose body closes this issue with a GitHub keyword. Provide one shared module for both, a new `apps/factory/src/pulls.ts` (the root holds the shared modules, one file each):\n\n- A pure check of one pull request: does its body close issue `<n>`? GitHub's closing keywords — `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case — before `#<n>` or the issue's URL. A body that only mentions the issue (`see #43`) does not count. Only an open pull request counts.\n- The exclusion the direction names: a pull request from this issue's own factory build branch is left out (`parseBuildBranch()` in `src/branches.ts` names this issue). That is the fast path's own pull request, and a fix round must not stop itself. Any other pull request counts, a former App's included: the author is not the rule, the branch is.\n- A reader that lists the repository's open pull requests (paginated `pulls.list`, `state: \"open\"`) and returns what the pure check needs: number, body, state, head ref. The workers-test fake already serves `pulls.list` with bodies and head refs, so no fake change is needed.\n\nUnit-test the pure halves in `apps/factory/src/pulls.test.ts` with a small inline fake client, the way `plan/merged.test.ts` tests `boardTips()`. Keep the exports t03 and t05 need.",
+      "done": [
+        "`vp run ready` passes.",
+        "`pulls.test.ts` shows `Closes #43`, `fixes #43` and `RESOLVED #43` close issue 43, and a body that only mentions `#43` does not close it.",
+        "`pulls.test.ts` shows a pull request from `factory/build-43-t01` is left out, and a former App's pull request from any other branch counts."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Triage: the writer, paths and existing-PR rules, and the recorded decision",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/triage/**",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/triage/report.ts",
+        "apps/factory/src/triage/labels.ts",
+        "apps/factory/src/triage/report.test.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "brief": "The fast path's decision — the `decide-hand-off` step in `apps/factory/src/triage/workflow.ts` — gains the direction's rules 1, 2, 3 and 6. Read it first, with `triage/report.ts` (`bugHandOff()`, `handOffFiles()`, `assignedReason()`, `HandOff`) and the `fastPathAllowed()` tests in `triage/report.test.ts`.\n\nEach rule names itself, so the `bug-approval` log (today `{ runId, fastPath, approved }`) can say which one stopped the fast path:\n\n1. **A writer's issue waits.** The issue's author, from the live `issues.get` the step already does, read with `hasWriteAccess()` (`src/github.ts`), as `#assignOwners()` does. If the author can push, `approved: false` — in every repository, whatever `triage.fast_path` says (the direction's Decided 3).\n2. **The paths.** `triage.fast_path_paths` from t01, carried through the `read-config` step's result. The fast path applies only when `handOffFiles(investigation)` names at least one file and every named file matches a pattern (`withinPattern()` in `src/policy.ts`, the matcher board areas use). Without the key, or with an empty list, every path counts, as today.\n3. **An existing pull request.** t02's module, read live before the hand-off. If an open pull request closes this issue, triage hands nothing over at all — this rule shows with the fast path off too, the direction's constraint — and the run's comment names the pull request, in a reason beside `assignedReason()` in `report.ts`.\n6. **The decision is recorded.** A shadow run runs the same decision as well: the `!config.plan` check must not stop the shadow record, and the `shadow-report` body says what the rules would decide and, separately, that the plan and build agents are off, as the oxc pack has them. A shadow run still writes nothing to GitHub and hands nothing over.\n\nA live read that fails after its retries (the author's push access, the open pull requests) falls back to `approved: false`, and the run goes on to hand the bug over unapproved — the direction's constraint. Keep `fastPathAllowed()` as it is (the App's own issues, `factory:` labels).\n\nPure logic in `labels.ts` and `report.ts` with tests beside the `fastPathAllowed` ones. Workflow tests in `workers-test/workflows/triage.test.ts`, beside the fast-path cases around lines 546–648 and the shadow case at line 937.",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests beside the `fastPathAllowed` ones: an author who can push, a named file outside the patterns, and no files named each keep the board waiting, each naming its rule.",
+        "`workers-test/workflows/triage.test.ts`: a writer's issue hands off a board that waits for `plan: approved`; so does a file outside `fast_path_paths`.",
+        "`workers-test/workflows/triage.test.ts`: an existing pull request stops the hand-off, whatever `triage.fast_path` says, and the comment names the pull request.",
+        "`workers-test/workflows/triage.test.ts`: a shadow run with `agents.plan` and `agents.build` off records the decision and the rule behind it, and writes nothing.",
+        "The `bug-approval` log line names the rule that stopped the fast path."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Triage: the cap on open fast-path boards",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/triage/**",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/workers-test/workflows/triage.test.ts"
+      ],
+      "brief": "The direction's change 5, on top of t03's decision: `triage.fast_path_max_open` from t01 caps the unfinished boards the fast path approved. In the same `decide-hand-off`, before `approved` is set, count them:\n\n- `boardTips()` in `apps/factory/src/plan/merged.ts` lists the repository's `factory/plan-<n>` branches with their tips. For each tip, read `approval.json` (`parseApproval()` in `plan/board.ts`): a board counts only while its approval names `BUG_HAND_OFF` (`plan/implement.ts`), so a writer-approved board and a bump board never do. The old bot's pull requests are not boards at all, so they never count.\n- Read `status.json` (`parseStatus()` in `plan/status.ts`): a board whose state is `done` is finished and stops counting. Read the board's issue: a closed issue stops its board counting. A board that waits on a person still counts. Stop reading once the count reaches the cap; reads may run in parallel, as `fanOutMerged()` does.\n- At the cap, `approved: false`: the new board waits for `plan: approved`. Nothing is queued and nothing polls; triages that run at the same time may pass the cap by a few, which the direction accepts. A read that fails after its retries falls back to no approval, as t03's do.\n\nThe cap is one more of t03's named rules, in the log and the shadow record alike; a shadow week approves no boards, so the count it reads stays low there, which the direction says plainly. Keep the counting's pure halves in `src/triage/` with unit tests. Workflow test in `workers-test/workflows/triage.test.ts`: seed boards on `factory/plan-*` branches (`seedCommit` then `seedBranch`, as the plan tests do) — a done board and one whose issue closed do not count, one stopped on a person does — and show the hand-off leaving the new board waiting at the cap, approving below it.",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests: a board counts while its approval names the bug hand-off, its status is not done and its issue is open; a board waiting on a person counts; a writer-approved board never counts.",
+        "`workers-test/workflows/triage.test.ts`: seeded boards bring the count to the cap — a done one and one whose issue closed left out — and the hand-off leaves the new board waiting.",
+        "Without the key, or below the cap, the hand-off approves as today."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "The build's changed-file check and one more look before its pull request",
+      "depends_on": [
+        "t01",
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/build/**",
+        "apps/factory/src/workers-test/workflows/build.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/build/progress.ts",
+        "apps/factory/src/build/progress.test.ts",
+        "apps/factory/src/workers-test/workflows/build.test.ts"
+      ],
+      "brief": "The build's half of the direction's changes 2 and 4. Read `#loadTask` in `apps/factory/src/build/workflow.ts` (around line 1370) and the `pull-request` step (around line 1083) first.\n\n`readApprovedBoard()` already reads `approval.json`; carry into `LoadedTask` whether the board is a fast-path one (`approval.by === BUG_HAND_OFF`, `plan/implement.ts`). Per q2, the checks below apply to the boards its answer names.\n\nIn the `pull-request` step, before the run commits and opens:\n\n- **The changed paths.** Every path the run changed must match a `triage.fast_path_paths` pattern from `this.agent.repositoryConfig()`, which the build already reads in its `read-config` step (`withinPattern()` in `src/policy.ts` again; without the key every path counts). If one does not match, no pull request opens and the task goes to a person: `failed(reason, false, ...)` with a new `FailureWhy` kind in `build/progress.ts`, and `failurePhrase()` naming it.\n- **One more look, read live.** The issue is still open, it has no assignee, and no open pull request closes it (t02's module; that module's branch rule leaves out the build's own pull request from `factory/build-<issue>-<task>`, so a fix round does not stop itself). A fix round re-commits through this same step, so the re-check covers it. If one of them stops the run, no pull request opens: on an open issue the task goes to a person with the reason; on a closed issue the run just ends, the way the `pr-not-open` case returns a `superseded` end.\n\nKeep the existing checks (area, forbidden, sensitive, other-pr) as they are: these rules only narrow the fast path, never a writer-approved board's build. Tests: `progress.test.ts` for the new phrase; workflow tests in `workers-test/workflows/build.test.ts`, which mock the `load-task` result (so the mocked `LoadedTask` can carry the fast-path mark) and seed the rest on the fake GitHub — a changed file outside the patterns; an assignee; a seeded pull request whose body closes the issue; a closed issue.",
+      "done": [
+        "`vp run ready` passes.",
+        "`workers-test/workflows/build.test.ts`: a fast-path board whose changed files fall outside `triage.fast_path_paths` opens no pull request, and the task goes to a person with the reason.",
+        "`workers-test/workflows/build.test.ts`: an assignee, a seeded pull request that closes the issue, or a closed issue, each read before the pull-request step, open no pull request: on an open issue the task goes to a person, on a closed one the run ends.",
+        "`progress.test.ts` names the new failure's phrase.",
+        "The checks apply to the boards q2 names; a board its answer leaves out builds as it does today."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "Docs: the agent pages, the oxc pack and AGENTS.md",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/triage.md",
+        "docs/agents/environments.md",
+        "docs/onboarding/oxc/environment.json",
+        "docs/onboarding/oxc/README.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/agents/triage.md",
+        "docs/agents/environments.md",
+        "docs/onboarding/oxc/environment.json",
+        "docs/onboarding/oxc/README.md"
+      ],
+      "brief": "Bring the documentation to the code the other tasks merged. Read their pull requests first, then:\n\n- `docs/agents/triage.md`, \"The bug fast path\": the whole rule list — unassigned, reproduced and confidently diagnosed, not the factory's own, a writer's issue waits, the named paths, an existing pull request stops the hand-off, the cap — plus the build's second look before its pull request, and what a shadow run records.\n- `docs/agents/environments.md`'s key table: `triage.fast_path_paths` and `triage.fast_path_max_open`, with their defaults (no paths limit, no cap) beside `triage.fast_path`.\n- The oxc pack: `docs/onboarding/oxc/environment.json` sets `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5 (the direction's Decided 1 and 2); the pack's `README.md` names both keys in its \"Fast path\" bullet and says oxc widens the area only when another proves itself.\n- `AGENTS.md`: the triage section's fast path items (the `### triage` rules and \"The bug fast path\" in the plan section) and the code map entries — `src/triage/` (`fastPathAllowed()` and the new decision and counting), the new `src/pulls.ts`, the build's new pull-request checks, and the two config keys in the environment file's description.\n\nWrite in the plain style the pages already use; keep oxc's paths and numbers in the pack, never in the factory's code.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/triage.md`'s fast path section and `docs/agents/environments.md`'s key table describe all six rules and both keys, with their defaults.",
+        "`docs/onboarding/oxc/environment.json` sets `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5, and the pack's README names both and why.",
+        "`AGENTS.md`'s triage rules and code map entries — `src/triage/`, `src/pulls.ts`, the build's new checks and the two keys — match the merged code."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [
+    {
+      "question": "q1",
+      "asked_at": "2026-12-22T08:07:42.478Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    },
+    {
+      "question": "q2",
+      "asked_at": "2026-12-22T08:07:42.478Z",
+      "kind": "recommended",
+      "option": "a",
+      "text": null,
+      "by": null,
+      "at": null,
+      "comment": null
+    }
+  ],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
