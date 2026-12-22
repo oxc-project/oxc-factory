@@ -52,7 +52,10 @@ The agent returns:
 
 - a summary;
 - up to 12 tasks, each with a file area, a brief, done conditions and a size;
-- up to 5 open questions with options. Answered questions ride the board's `settled` list beside them, and the caps count only the open ones (see [Design questions](#design-questions)).
+- up to 5 open questions with options. Answered questions ride the board's `settled` list beside them, and the caps count only the open ones (see [Design questions](#design-questions));
+- picks: values that the planner chose for an ask it could not ask about.
+
+A pick has an id (`p1`, `p2`, ...), the id of the task it is for, the value, the ask it follows from in the direction, and a reason. The value is at most 100 characters; the ask and the reason are at most 200 each. There is no limit on how many picks a plan holds: the 64 KiB plan and the status comment's budget bound them. The planner records a pick only when it cannot ask: the open questions already reach their cap, or a fix turn asks no question. A value that the direction or a writer already gave is used as given, with no question and no pick. A pick that no comment touched is decided again on the next re-plan, which records it again or not; a pick a writer answered is a value a writer gave, so the planner plans by it and records no new pick. A pick's id never restarts at `p1`: a new pick takes an id that no pick on the previous board used. Every revision the factory publishes carries the previous board's answered picks, a questions revision too, each with the time it was asked and the answer a writer gave it, so a value a writer gave never lives only in a brief.
 
 A re-plan that only task feedback asks for returns only the tasks the feedback changes, the tasks it adds and drops, or a declaration of a broader change. It never returns the whole board. See [Changing a task](#changing-a-task).
 
@@ -73,6 +76,7 @@ The factory checks these things:
 - that two tasks that may run at once have areas that cannot overlap;
 - that no task's area matches more than 40 files at the commit that the planner read. This is a size proxy. The plan run counts the files in a step of its own, between the plan step and this check, and again for the plan's one more try. A board checked at build time passes no counts, as for the names at the root;
 - that a task's `changes`, when it names any, resolve against the same tree to files in its area. A path that names no file at the commit is one that the task creates. A task that names none is not refused. Like the counts, only the plan run reads the tree, so no approval runs this check;
+- the picks: each id is `p1`, `p2` and so on, its value is at most 100 characters, and the ask it follows from and the reason are at most 200 each; it names a task of the plan; and no id is used twice. A plan may not give a pick an answer: only a writer does, by quote-reply. On `board.json`, a pick also holds `asked_at`, the time the plan run published it, and the answer a writer gave it, when one has: its text, who wrote it, when, and the comment it came on. An answered pick may name a task that the board no longer holds, because a re-plan may drop it; an unanswered pick may not. A questions revision holds only answered picks, so it refuses an unanswered one. A re-plan also refuses a pick that reuses an id of one of the previous board's picks, and its error names the next free id, as it does for a question;
 - the sizes: each field's limit (a brief has none of its own), at most 64 KiB of JSON, and a status comment of at most 28,672 bytes of UTF-8. This is half of GitHub's comment limit, less 4,096 that the factory keeps for what it adds once the board is approved and building;
 - for a re-plan that only task feedback asked for, one more check over the merged board: a task the feedback does not name, and that is not a follow-on, may not have changed, only a task the feedback names as a whole may be gone, and the previous board's questions must be as they were, but for a dropped task's id leaving a question's `tasks`. See [Changing a task](#changing-a-task).
 
@@ -84,12 +88,13 @@ The status comment shows these things:
 - what a re-plan changed, with a link that compares it with the board it read;
 - the questions;
 - the settled questions, each with its answer, newest first;
+- the picks: each open one on its `Pick pN:` line, then the answered ones, newest first;
 - the out-of-scope list;
 - a refused re-plan's note, when one was refused.
 
 The brief, files, changes and done conditions of each task are on the board page of the website, which the id of each task links to. They are also in `board.json` at the revision shown. GitHub's UI did not save ticks on a status comment of about 33 KB, which showed every brief whole. So the comment stays well under that size.
 
-Two parts of the comment take only the room the rest leaves, so they never make a plan too long. The done items come first: their lines are cut, and at the least each keeps its `Task tNN done M:` start. The settled questions then show as many as fit, newest first, each whole. When some do not fit, one line after them says how many more are settled and links the board page, which shows every settled answer (or `board.json` when there is no website). So a re-plan at every cap, with the most settled questions a board holds, still fits.
+Two parts of the comment take only the room the rest leaves, so they never make a plan too long. The done items come first: their lines are cut, and at the least each keeps its `Task tNN done M:` start. The settled questions then show as many as fit, newest first, each whole. When some do not fit, one line after them says how many more are settled and links the board page, which shows every settled answer (or `board.json` when there is no website). So a re-plan at every cap, with the most settled questions a board holds, still fits. The picks take the room that is left after the settled questions. Every open pick shows whole, on its own line, so the size check counts each one; the answered picks show as many as fit, newest first, each with its answer, then one line that says how many more are answered and links the board page. So any number of answered picks still fits, while a plan's open picks are bounded by the size check.
 
 The factory checks the fit against the longest comment that the board can get. That means one of these two cases:
 
@@ -138,7 +143,7 @@ Once every design question has a writer's answer (`option`, `other` or `accepted
 - Its `load-tasks` step reads the issue and its comments live. It ends skipped, as the skips of an answer run do, unless all of these hold: that tip is still the tip of the branch, the board passes the checks, it is a questions revision, and every design question has a writer's answer.
 - The queue can drop it, when another run is already waiting. Then the answer run posts a comment that says so. If the waiting run does not plan the tasks, a writer adds `plan: run`.
 - Then it goes through `plan-started`, `plan: planning` and the questions and plan steps of the plan run, with the answered questions revision as the previous board. It ends with `plan-ended` and cleanup.
-- Its tasks revision carries every answered design question on the settled list, in the same words and with `kind: "design"`, its answer, and the round that asked it, so the cap holds. A new design question that its questions step finds publishes a second questions revision; one it asks again in the same words is already answered, so it asks nothing. Past the cap, the fix turn plans on the recommendations.
+- Its tasks revision carries every answered design question on the settled list, in the same words and with `kind: "design"`, its answer, and the round that asked it, so the cap holds. It carries the previous board's answered picks too, each with the time it was asked and the answer a writer gave it. A new design question that its questions step finds publishes a second questions revision; one it asks again in the same words is already answered, so it asks nothing. Past the cap, the fix turn plans on the recommendations.
 
 A re-plan keeps every answer a writer gave. It carries the previous board's `settled` list onto the new revision as it is, and moves each answered open question onto it too, whether the new plan asks that question again in the same words or does not ask it at all. A `recommended` answer is nobody's choice, so it goes, unless the previous board was approved and its approval settles it (see [Approving](#approving)). The recommendation of an unanswered question is decided again from the issue and its comments, so a comment can change it.
 
@@ -154,6 +159,22 @@ The factory ignores these, with a note:
 Ticks by people who cannot push are undone.
 
 `plan: approved` is refused while the boxes of the comment differ from the recorded answers, or a quote-reply is not recorded yet.
+
+### Answering picks
+
+The status comment's "Picks" section comes after the settled questions. Each open pick is one line, `Pick p1: t02 — 30 days (from the retention window): the direction names no number`, and someone who can push answers it by quote-replying that line and writing the value below the quote. One comment can answer several picks.
+
+The factory records the answer on the board with who gave it, when, and the comment it came on, and plans again. A pick is never answered by a patch: a patch would never plan the writer's value into a brief.
+
+A pick a writer answered leaves the open list. The answered picks show below it, newest first, as many as fit: the pick, the task, the value the planner picked, then the writer's answer, who gave it, when, and a link to the comment. One line after them says how many more are answered and links the board page, which shows every one (or `board.json` when there is no website). A pick answered after the board was planned also says that the factory is planning again; a pick answered before it was planned, such as an answer that an earlier board carried on, shows as answered without that line.
+
+The factory ignores these, with a note:
+
+- a quote of a pick that the board does not hold;
+- a quote written before the pick was asked;
+- a quote with no text below it, or with more than 2,000 characters.
+
+The planner decides an open pick again on the next re-plan, which records it again or not. A pick's id never restarts: a new pick takes an id that no pick on the previous board used.
 
 ### Changing a task
 
@@ -195,7 +216,7 @@ The planner then returns only what the feedback changes:
 
 The factory refuses every other change. A task that no feedback names and that is not a follow-on may not change at all, whatever reason the planner gives. Each reason is at most 200 characters. The planner gets one more try with the errors, as it does for a plan. A second failure reports on the issue and publishes nothing.
 
-The factory then merges the returned tasks into the previous board. Everything the feedback does not touch stays as it was: the other tasks with the `build` and `merge` they recorded, the questions, the answers, the settled questions and the out-of-scope list. A task that the re-plan drops leaves the `tasks` of a question that named it. The merged board waits for no re-plan and holds no feedback.
+The factory then merges the returned tasks into the previous board. Everything the feedback does not touch stays as it was: the other tasks with the `build` and `merge` they recorded, the questions, the answers, the settled questions and the out-of-scope list. The picks stay as they were, each with the time it was asked and the answer a writer gave it, since a carry never decides a pick again. A task that the re-plan drops leaves the `tasks` of a question that named it, and its picks go with it. The merged board waits for no re-plan and holds no feedback.
 
 The merged board then passes every check a plan passes, as one board. One more check reads the previous board: a task the feedback does not name, and that is not a follow-on, may not have changed, only a task the feedback names as a whole may be gone, and the previous questions must be as they were.
 
@@ -260,7 +281,7 @@ A writer changes one task of an approved board with a `/plan` command, the first
 2. It reads the approved board, its status and the policy. A board no writer approved, one on hold, or one stopped (by a writer, or because its budget ran out) refuses the command. So does an issue whose title or body changed since the board was planned: an amend keeps the direction pin the board was approved for.
 3. It checks the command against the board. A task that has started work is not the plan's to change: it is waited for, fixed on its pull request with `/fix`, or followed by a new issue. So an `edit` acts on a task that is `waiting`, `failed` or `needs-confirm`; a `drop` also takes a person's or a draft task, which no run holds; a `confirm` takes only a task that waits for a confirm. A `drop` of a task other tasks depend on is refused, and the note names them. A board holds at least one task and at most 12, so a `drop` of its last task and an `add` to a full board are refused.
 4. A `drop` and a `confirm` need no planner. A `drop` merges the removal into the board in code, and a `confirm` changes no task: its commit writes the status and the board's `/plan` mark. An `add` and an `edit` take one planner turn in the sandbox, with `plan: planning` on the issue while it runs, and one fix round. The planner returns only the change, never a whole board: an `edit` returns the task it names and the tasks one hop from it, each with its reason, and an `add` returns the one new task. A follow-on that has started work is refused before anything is merged, and the note names it (q2). So is a new task id the board has ever used, and one an existing build branch or pull request of the issue already names. A change the planner finds needs more than that gets a note with its reason, and the board stands.
-5. The board and its status are written in one commit on the board branch, and `approval.json` is unchanged, so the board stays approved. Every task the command did not change keeps its status entry as it was: its state, its attempts, its rounds, its pull request and its runs go on. A task the amend added or changed starts again, in the `needs-confirm` state.
+5. The board and its status are written in one commit on the board branch, and `approval.json` is unchanged, so the board stays approved. Every task the command did not change keeps its status entry as it was: its state, its attempts, its rounds, its pull request and its runs go on. A task the amend added or changed starts again, in the `needs-confirm` state. The board's picks stay as they were too, each with the time it was asked and the answer a writer gave it, and a `/plan drop` takes the dropped task's picks with it.
 
 **The confirm wait.** A task an amend added or changed starts nothing until a writer comments `/plan confirm tNN`. Its status cell says `needs-confirm` and names that command, and it shows no done box, so it never reads as a close-out tick. A confirm moves the task to the state a fresh task has (`waiting`, or `person-builds` for a task a person builds), and the advance that ends the run starts it when its dependencies are merged.
 
