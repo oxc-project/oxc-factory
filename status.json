@@ -4,9 +4,9 @@
   "handled_resume": 40149945108,
   "measures": {
     "findings": {
-      "blocking": 5,
+      "blocking": 6,
       "question": 0,
-      "reviews": 7,
+      "reviews": 8,
       "suggestion": 16,
       "unknown": 0
     },
@@ -150,15 +150,15 @@
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
-      "fix_cause": null,
-      "fix_rounds": 1,
+      "fix_cause": "review",
+      "fix_rounds": 2,
       "fix_rounds_given_back": 0,
       "head": "a1caf885c3d6b812d8b916815c843372bd0d9c1a",
       "id": "t08",
       "pr": 343,
       "reason": null,
-      "review_counted": "e153ff7fe39178b25457903a66a1c7ca6dd02047",
-      "state": "in-review"
+      "review_counted": "a1caf885c3d6b812d8b916815c843372bd0d9c1a",
+      "state": "fixing"
     }
   ],
   "version": 1
