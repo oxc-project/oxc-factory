@@ -22,7 +22,6 @@ import {
   amendMarker,
   boardChanges,
   notedAmends,
-  renderAmendNotRun,
   renderAmendRefused,
   closingMarker,
   renderClosing,
@@ -1906,19 +1905,10 @@ describe("the amend notes", () => {
     expect(body).not.toContain("@");
   });
 
-  it("says the factory does not run add or edit yet", () => {
-    for (const command of ["add", "edit"] as const) {
-      const body = renderAmendNotRun({ repo: REPO, issue: 42, comment: 7, command });
-      expect(body.startsWith(amendMarker(42, 7))).toBe(true);
-      expect(body).toContain(`it does not run \`/plan ${command}\` yet`);
-      expect(body).toContain("The board stands as it was.");
-    }
-  });
-
   it("finds the comments the factory answered, from its own notes only", () => {
     const note = (comment: number, login = "factory[bot]") => ({
       user: { login },
-      body: renderAmendNotRun({ repo: REPO, issue: 42, comment, command: "add" }),
+      body: renderAmendRefused({ repo: REPO, issue: 42, comment, refusal: { kind: "stopped" } }),
     });
     expect(
       notedAmends(

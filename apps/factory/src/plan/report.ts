@@ -4,12 +4,7 @@
  */
 import { z } from "zod";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import {
-  PLAN_COMMAND,
-  amendRefusalBody,
-  type AmendRefusal,
-  type PlanSubcommand,
-} from "./amend-command.ts";
+import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
   BOARD_FILE,
@@ -1767,23 +1762,6 @@ export function renderAmendRefused(input: {
   return [
     amendMarker(input.issue, input.comment),
     `Re ${amendCommentLink(input.repo, input.issue, input.comment)}: ${amendRefusalBody(input.refusal)}`,
-  ].join("\n");
-}
-
-/**
- * The note an amend run posts for a `/plan add` or `/plan edit` it does not run yet (#264 t07
- * builds them): one fixed sentence naming the command, and the board stands. A `/plan drop` and a
- * `/plan confirm tNN` are run, and answer with their own words.
- */
-export function renderAmendNotRun(input: {
-  repo: string;
-  issue: number;
-  comment: number;
-  command: Exclude<PlanSubcommand, "drop" | "confirm">;
-}): string {
-  return [
-    amendMarker(input.issue, input.comment),
-    `Re ${amendCommentLink(input.repo, input.issue, input.comment)}: The factory did not change the board for this ${PLAN_COMMAND} command: it does not run \`${PLAN_COMMAND} ${input.command}\` yet. The board stands as it was.`,
   ].join("\n");
 }
 
