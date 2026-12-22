@@ -2,6 +2,10 @@
   "name": "factory",
   "private": true,
   "type": "module",
+  "exports": {
+    "./worker": "./src/index.ts",
+    "./void-sandbox": "./src/void-sandbox.ts"
+  },
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",

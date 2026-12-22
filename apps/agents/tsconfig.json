@@ -9,7 +9,20 @@
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "factory/worker": ["./src/factory-worker.d.ts"],
+      "factory/void-sandbox": ["./src/factory-void-sandbox.d.ts"]
+    }
   },
-  "include": ["durable-objects", "workflows", "routes", "env.ts", "void.config.ts", ".void"]
+  "include": [
+    "durable-objects",
+    "workflows",
+    "routes",
+    "crons",
+    "src",
+    "env.ts",
+    "void.config.ts",
+    ".void"
+  ]
 }

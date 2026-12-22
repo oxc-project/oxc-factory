@@ -11,6 +11,7 @@
   "dependencies": {
     "agents": "catalog:",
     "ai": "catalog:",
+    "factory": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
