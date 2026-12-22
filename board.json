@@ -5,15 +5,243 @@
   "direction": {
     "title": "Captain step 3: ticked actions (`plan_answer`, `close`, `reopen`, `fix`), `fix_this`, and board edits",
     "sha256": "a710c2fd1a686e850ff0f1dd756f8bc40fa4e4daa207e1e374cd7114f31329f9",
-    "updated_at": "2026-12-22T03:38:33Z"
+    "updated_at": "2026-12-22T04:42:57Z"
   },
-  "base_sha": "694d3a3a420b622d49592184692408262bab552b",
-  "plan_run": "plan-355-actions-50964901926",
-  "planned_at": "2026-12-22T03:44:49.766Z",
-  "phase": "questions",
+  "base_sha": "791df47642fa39c6c1b425645c86ca1ad1fe8683",
+  "plan_run": "tasks-355-answer-355-actions-50974378595-tasks",
+  "planned_at": "2026-12-22T04:54:18.634Z",
+  "summary": "Step 3 makes the captain's reply carry ticked boxes: every action whose parameters the model chose — plan_answer, close, reopen, fix — is a box with its exact parameters, and nothing runs until a maintainer ticks it. The proposal is stored by reply and id, an edited reply refuses, and each tick applies once. fix_this and plan_edit skip the tick: their text is the maintainer's own, and plan_edit ships here as the last code task. One board builds the tick route, the boxes and the tick run, the actions with their receiving checks, and a relay draft a person applies.",
+  "questions": [],
+  "out_of_scope": [
+    "The writer's own commands through the captain (the spec's later phase): `/merge`, `merge: run`, `plan: approved`, `plan: stop`, `/review` and `/plan confirm` stay a person's own, and the reply only says which to add.",
+    "Board review on request, a monitor, and the captain on oxc: later phases of the spec's order of work.",
+    "Budgets for ticked actions (the spec's row 4): the caps stay the numbers the direction fixed — 5 boxes a reply, `MAX_APPROVING_ACTIONS` covering the four approving actions.",
+    "The skill index and `read_skill`: already built in step 2's boards; this step adds no `captain/skills.ts`.",
+    "The App's own webhook subscription replacing the relay: the tick route is the same either way; only the delivery path would differ, and the relay draft covers today's path."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Relay draft: forward an edit of the captain's reply",
+      "depends_on": [],
+      "files": [
+        ".github/workflows/relay.yml"
+      ],
+      "brief": "The relay workflow is how GitHub events reach the factory (`POST /webhook`, routed in `apps/factory/src/index.ts`). Read `.github/workflows/relay.yml` first, then AGENTS.md's `### Relay` rules and `replyMarker()` in `apps/factory/src/captain/report.ts`.\n\nToday the relay's `if` forwards an edited comment only when it is a Bot's comment on a non-pull-request issue that carries a `plan:` label. Step 3 needs an edit of the App's own captain reply — the comment body holds the captain reply marker, the fixed `<!-- oxc-factory:captain … -->` line — to reach the factory, on issues **and** on pull requests, so a maintainer's tick of a box can start a tick run.\n\nDraft a diff that widens the `issue_comment` `edited` clause: forward the edit when the comment's author is a Bot **and** its body contains the captain reply marker's fixed text, with no `!github.event.issue.pull_request` guard on this new clause. Keep everything else as it is: the top `github.event.sender.type != 'Bot'` drop stays (so the App's own re-renders never route, and only a person ticking a box is forwarded), the plan-status edited clause stays, and no other clause widens. Keep the relay's own rules: no `uses:` line, no `${{ }}` in a command, the payload reaches curl only as a file. Update the `#` comment block above `on:` to say a tick on the captain's reply is forwarded too.\n\nThis task's files stay under `.github/`: the factory drafts the diff and posts it, and a person applies it. The widened clause is what the next task's `relay.test.ts` coverage checks, so this diff lands before that build.",
+      "done": [
+        "The drafted diff widens only the `issue_comment` `edited` clause: a Bot-authored comment edit whose body carries the captain reply marker is forwarded, on issues and on pull requests.",
+        "The diff keeps the sender-is-a-bot drop and the plan-status edited clause as they are, and adds no `uses:` line and no `${{ }}` in a command.",
+        "The diff changes nothing outside `.github/workflows/relay.yml` and is posted for a person to apply."
+      ],
+      "size": "S",
+      "build": "draft",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "The tick route: an edit of the App's reply becomes a tick trigger",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/index.ts",
+        "apps/factory/src/relay.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's \"The tick route\" and the spec's `docs/design/captain-agent.md` §4 \"Ticked: the box\" first, then `captain/webhook.ts` (`route()`, `Trigger`), `captain/agent.ts` (the queue: `canPush()`, `authority()`, `commandOf()`, `commandLimitMs`, `enqueue()`), `captain/workflow.ts` (`run()`'s branch on the trigger), `index.ts` (the `routeCaptain` call), and `tickChanges()` in `plan/answers.ts` as the pattern for reading a tick.\n\nToday `route()` takes only `issue_comment` / `pull_request_review_comment` `created` comments that start with the mention. Add the tick route: an `issue_comment` `edited` event — on an issue or a pull request — becomes a `tick` trigger when the edited comment's body carries the captain reply marker. The route drops any event whose sender is a bot (the App's own re-renders included), and computes which boxes were ticked by comparing `payload.changes.body.from` with the new body by the box's marker, as plan's ticks do: add the box marker and the tick-diff helper to `captain/report.ts`. Boxes are never rendered in a review-thread reply, so `pull_request_review_comment` edits start nothing.\n\nThe queue and the run check the ticker live with `hasMaintainAccess()` (`github.ts`), not `mayAskCaptain()`: an organization member may ask the read-only captain but may not tick. A tick is not a command the sweep files, so `commandOf()` must not record one, and nothing is ever posted for it in `enqueue()`. A tick run's id is its own, never a request run's. The trigger carries only what the route read from the payload; the run re-reads everything live.\n\nThe run: a tick trigger must not fall into the request path. Give it its own branch in `captain/workflow.ts` whose steps re-read the reply comment live (the App's own, the marker present) and the ticker's `hasMaintainAccess()` live, then end without writing anything, because no proposals are stored yet (the store is the next task): a hand-added box does nothing, and nothing is posted or recorded as a command.\n\n`relay.test.ts` collects the route's exports itself: add the edited-comment event shape so the widened relay clause (t01's diff, once applied) is covered — the test fails until that clause is on the default branch, which is why this task builds after t01. Unit tests: `captain/webhook.test.ts` (an edit on an issue and on a pull request, a bot sender, a comment that is not the App's, an edit that ticked no box) and `captain/report.test.ts` (the tick-diff helper). Workers test: `workflows/captain.test.ts` drives a signed edited delivery of the App's reply.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/webhook.test.ts` routes an edited issue comment carrying the captain reply marker, on an issue and on a pull request, and drops a bot sender, a non-App comment and an edit that ticked no box.",
+        "`captain/report.test.ts` covers the box-diff helper that reads `changes.body.from` against the new body.",
+        "A workers-test case in `workflows/captain.test.ts` shows a tick by someone without `maintain` and a hand-added box leave GitHub untouched: no write, no reply, no sweep command record.",
+        "`relay.test.ts`'s new edited-comment shape passes once a person applies the widened clause (t01's diff).",
+        "After the deploy, a maintainer checks a real edit of the App's captain reply reaches the factory and starts a tick run."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "Proposals, boxes and the tick run, with close and reopen",
+      "depends_on": [
+        "t02"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's \"The proposals and boxes\" and \"The ticked actions\" (close, reopen, the caps), and the spec's §3 and §4, then `captain/record.ts` (the proof and writes records), `captain/agent.ts` (storage), `captain/report.ts` (`renderAnswer()`), `captain/workflow.ts` (the reply step, the safe writes, the tick branch t02 added), `captain/actions.ts` (the schema and caps), `captain/command.ts` (`captainDeliveryId()`), `captain/limits.ts`, and `captain/prompt.ts`.\n\nBuild row 3b:\n\n- **The store.** When the reply is posted, the run stores each ticked action the report proposed — the action exactly as the report named it — in the `CaptainAgent`, keyed by reply comment id and proposal id, with a hash of the reply as rendered. Schemas and parsers go in `record.ts`; the storage methods in `agent.ts`.\n- **The boxes.** `renderAnswer()` gains one line per ticked action: `- [ ] <fixed phrase> <its parameters through inlineCode()>`, under a marker naming its proposal id, at most 5 per reply (a new cap in `limits.ts`, and ticked actions get their own cap of 5 in `actions.ts`; `MAX_APPROVING_ACTIONS` grows to cover `fix_this` and `plan_edit`, which later tasks add). Model-written text in a box is shown verbatim through `inlineCode()`. Boxes are never rendered in a review-thread reply.\n- **The tick run.** Replace t02's stub branch with the real run (the spec §7's steps: load-tick → hand-on → re-render). load-tick re-reads the reply live: the comment is the App's; its body, ticks aside, still hashes to the stored hash — a mismatch refuses, re-renders the reply from the store and says so in a fixed phrase; the ticker passes `hasMaintainAccess()` live; the box is still ticked now, so an untick before the run cancels it. The action applied is always the stored proposal, never text read from the comment.\n- **Once, and queueing by proposal.** A proposal is marked applied in the agent before the hand-on, and the hand-on's `deliveryId` is fixed by reply and proposal (a sibling of `captainDeliveryId()` in `command.ts`), so the same tick delivered twice applies once. Several boxes ticked on one reply each run, keyed by proposal id, and none is dropped as a \"third request\": keep the mechanism inside `captain/agent.ts` and the tick run (for example, one run per reply that applies every recorded, still-ticked, un-applied proposal), and do not change `src/run-queue.ts`, which other boards share. A re-render keeps a tick whose run has not been recorded yet, and re-renders a processed box as `done` or as the receiving agent's refusal in a fixed phrase.\n- **close and reopen** join the schema: `close` takes an issue that is not a direction issue under build (read the issue's `plan:` labels live, `PLAN_LABELS` in `plan/webhook.ts`) and a reason — `completed`, `not_planned`, or `duplicate` of a number read live, which must be an issue in this repository; `reopen` takes such an issue with no reason. Both are done by the Workflow in steps of their own and marked applied like any proposal. The prompt's action list and caps text (`renderCaptainActions()`, `renderCaptainActionCaps()`) update with them.\n- **For t04 and t05.** Export the tick hand-on's proof form — the trigger field `captain: { comment, proposal, ticker }` in `captain/command.ts` — and the `CaptainAgent` readers a receiving agent's check needs: the stored proposal, the recorded tick by ticker, and the applied mark.\n\nUnit tests next to the pure logic: `record.test.ts`, `report.test.ts`, `actions.test.ts`, `command.test.ts`. Workers tests in `workflows/captain.test.ts`, with a scripted turn report where a run is needed.",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests in `captain/record.test.ts`, `captain/report.test.ts`, `captain/actions.test.ts` and `captain/command.test.ts` cover the proposal and tick schemas, the box lines and the cap of 5, the close and reopen checks, and the tick delivery id.",
+        "Workers tests in `workflows/captain.test.ts` show a ticked proposal posts a box and a maintainer's tick applies it once; the same delivery twice applies once.",
+        "Workers tests show a tick by someone without `maintain`, on a comment that is not the App's, on a hand-added box, or on a reply edited after it was posted does nothing, and the edited reply is re-rendered from the store.",
+        "Workers tests show several boxes ticked on one reply each apply, a re-render keeps a tick whose run is not recorded yet, and an untick before the run cancels it.",
+        "Workers tests show close with `duplicate` reads the other number live, close on a direction issue under build is refused, and reopen reopens.",
+        "The tick proof form and the CaptainAgent readers the receiving agents need (stored proposal, recorded tick, applied mark) are exported for t04 and t05."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "The ticked fix action, with the /fix receiving checks",
+      "depends_on": [
+        "t03"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/fix-command.ts",
+        "apps/factory/src/fix-command.test.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-retry.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's ticked `fix` bullet and the receiving-checks bullet for `fix`, the spec's §3 and §4, then `fix-command.ts` (`fixCommentProblem()`, `fixCommandProblem()`, `fixCommandRequest()`, `fixRefusalReason()`), `review/workflow.ts`'s `#fixCommand` (the load-fix-request step), the `fixCommandProblem()` calls in `plan/workflow.ts`, the writer round's `fixCommandRequest()` call in `build/workflow.ts`, and the tick proof form and readers t03 exported.\n\nAdd the `fix` action to the schema in `captain/actions.ts`: an open build pull request — another one than the thread the request is on, or that thread itself when the request is on a build pull request — and a fix text the model wrote, shown in the box verbatim. The tick run hands it to the same machinery a writer's `/fix` reaches through review's hand-over: a fix-request trigger on the plan agent carrying `captain: { comment, proposal, ticker }`.\n\nThe receiving checks: `fixCommentProblem()` and `fixCommandProblem()` in `fix-command.ts` take the captain form. In place of a writer's comment they accept the live read — the reply comment is the App's, the `CaptainAgent` recorded that tick by that ticker on that proposal, the ticker passes `hasMaintainAccess()`, and the box is still ticked — and keep the fixed-phrase refusals they have today (`other-pr`, `edited`, `author`, …). The build's writer round reads the fix text through `fixCommandRequest()` from the stored proposal under a captain hand-on, never from comment text. The callers in `review/workflow.ts` and `plan/workflow.ts` pass the new form through, keeping their own checks (the pull request is the App's open build pull request, the task's rounds, the scheduler's rules) unchanged.\n\nUnit tests: `fix-command.test.ts` (the captain form's refusals and its live-read conditions), `captain/actions.test.ts` (the fix action's checks), `captain/report.test.ts` (its box). Workers tests: `workflows/captain.test.ts` and `workflows/fix-command.test.ts` / `workflows/fix-retry.test.ts`.",
+      "done": [
+        "`vp run ready` passes.",
+        "`fix-command.test.ts` covers the captain form of `fixCommentProblem()` and `fixCommandProblem()`: the reply must be the App's, the tick recorded by that ticker on that proposal, the ticker a maintainer live, and the box still ticked.",
+        "Workers tests show a ticked `fix` starts a fix round only after the tick, with the model's text shown in the box, on another build pull request and on the request's own one.",
+        "Workers tests show the build's writer round reads the stored proposal's fix text under a captain hand-on."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t05",
+      "title": "The ticked plan_answer action, with the answer run's checks",
+      "depends_on": [
+        "t04"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/answers.ts",
+        "apps/factory/src/plan/answers.test.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/plan.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's ticked `plan_answer` bullet and the receiving-checks bullet for it, the spec's §3 and §4, then the `#answer` run's load-answers step in `plan/workflow.ts` (the `trigger.edit` handling, the status-comment check, `resolveAnswers()`), the readers in `plan/answers.ts` (`Tick`, `boxes()`, `tickChanges()`, `resolveAnswers()`), `PlanTrigger` in `plan/webhook.ts` (the `captain` field step 2 added for `plan` and `implement`), and the tick proof form and readers t03 exported.\n\nAdd the `plan_answer` action to the schema in `captain/actions.ts`: on a direction issue whose board is not yet approved, it carries answers by question id and letter, and feedback by task id; the box shows them through `inlineCode()`. The tick run hands the plan agent an `answer` trigger carrying `captain: { comment, proposal, ticker }`.\n\n`plan/webhook.ts` accepts the `captain` field on `answer` triggers. The answer run's load-answers check accepts the live read in place of a writer's comment: the reply is the App's, the `CaptainAgent` recorded that tick by that ticker on that proposal, the ticker passes `hasMaintainAccess()`, and the box is still ticked. The answers applied are the stored proposal's, resolved through `plan/answers.ts`'s readers against the board's questions and tasks as they are live. An approved board records no answers — the run notes it as it does a writer's late answers; changes to an approved board go through the `/plan` commands, which this step's `plan_edit` covers.\n\nUnit tests: `captain/actions.test.ts`, `plan/webhook.test.ts`, `plan/answers.test.ts`. Workers tests: `workflows/captain.test.ts` and `workflows/plan.test.ts`, with a scripted turn report — the spec's \"a tick that records a plan answer\".",
+      "done": [
+        "`vp run ready` passes.",
+        "Unit tests in `plan/webhook.test.ts` and `plan/answers.test.ts` cover the captain field on `answer` triggers and the stored answers' resolution against the board's questions and tasks.",
+        "A workers test shows a ticked `plan_answer` posts its box and a maintainer's tick records the answers through an answer run; the same tick delivered twice applies once.",
+        "A workers test shows an approved board records no answers from a ticked `plan_answer`."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t06",
+      "title": "fix_this: the maintainer's own fix text, without a tick",
+      "depends_on": [
+        "t04",
+        "t05"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/fix-command.ts",
+        "apps/factory/src/fix-command.test.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/fix-command.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's `fix_this` section and the spec's §3 and §10 G, then `captain/actions.ts` (`CAPTAIN_VERBS`, `captainVerbAction()`), the request run in `captain/workflow.ts` (load-request's re-read and body hash, check-actions), the captain form of the `/fix` checks t04 built in `fix-command.ts`, and the plan agent's fix-request advance in `plan/workflow.ts`.\n\nOn a build pull request, the verb gate maps `fix` to `fix_this` instead of `implement_run`: `CAPTAIN_VERBS` is code, so the gate knows the thread, and `@oxc-captain fix this: <text>` sends the text after the verb to that pull request's `/fix`, unchanged. Everywhere else `fix` keeps asking for `implement_run`.\n\nCode picks the action, never the model: `fix_this` is not in the report's schema, so a report that proposes it fails the report, and the Workflow builds the fix text from the request re-read by id and checked against the delivered body's hash (step 2's check), never from the report. The bar is `maintain` or `admin`, read live, as for the approving actions: an organization member's request keeps the answer-only captain.\n\nThe hand-on reuses t04's captain form: the maintainer's request comment stands as the `/fix` comment (the spec's table), so the checks read it live with the maintainer as the requester and the request's own text as the fix text; the writer round reads the same text. Unit tests: `captain/actions.test.ts` (the verb gate on a build pull request and elsewhere, the `fix_this` refusal), `fix-command.test.ts` (the request-comment form). Workers tests: `workflows/captain.test.ts`, `workflows/fix-command.test.ts`.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/actions.test.ts` shows the verb gate maps `fix` to `fix_this` on a build pull request and to `implement_run` elsewhere, and a report that proposes `fix_this` fails the report.",
+        "A workers test shows `@oxc-captain fix this: …` on a build pull request runs a fix round with the maintainer's text unchanged.",
+        "Workers tests show an edited request, a request from someone without `maintain`, and a report that proposes `fix_this` each start nothing."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t07",
+      "title": "plan_edit: board edits through the captain",
+      "depends_on": [
+        "t06"
+      ],
+      "files": [
+        "apps/factory/src/captain/",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/plan/webhook.ts",
+        "apps/factory/src/plan/webhook.test.ts",
+        "apps/factory/src/plan/amend-command.ts",
+        "apps/factory/src/plan/amend-command.test.ts",
+        "apps/factory/src/workers-test/workflows/captain.test.ts",
+        "apps/factory/src/workers-test/workflows/amend.test.ts",
+        "apps/factory/src/workers-test/fakes/github.ts",
+        "apps/factory/src/workers-test/fakes/github.test.ts"
+      ],
+      "brief": "Read the direction's \"Board edits (plan_edit)\" and the spec's §3 and §10 G, then `captain/actions.ts` (`CAPTAIN_VERBS`), the request run in `captain/workflow.ts`, `plan/amend-command.ts` (`parsePlanCommand()`, `planCommandSha256()`), the `amend` trigger in `plan/webhook.ts`, and the amend run's comment checks in `plan/workflow.ts`.\n\nA maintainer's `@oxc-captain add …`, `edit tNN …` or `drop tNN` on a plan issue becomes `plan_edit`, under the approving-action cap. Code picks the action and its text, never the model: the first word after the mention, with an optional \"please\", must be `add`, `edit` or `drop`; the Workflow builds the command as `parsePlanCommand(\"/plan \" + request)` from the request re-read by id and hash-checked; `plan_edit` is not in the report's schema, so a report that proposes it fails the report. The bar is `maintain` or `admin`, read live; organization members keep the answer-only captain.\n\nThe run posts that `/plan` comment for the record — as the App, on the issue — links it in the reply, and hands the plan agent an `amend` trigger with the captain proof. The plan webhook ignores the App's own comments, so the posted comment starts nothing by itself. The `CaptainAgent` record names the comment's id and its body hash, and the amend run applies that comment's command — re-read by id and checked against the recorded hash — with every check a writer's `/plan` comment gets, with the live read in place of the writer's comment: the comment is the App's own, the record names it, and the ticker passes `hasMaintainAccess()` live.\n\nThe captain never writes `board.json` or the plan branch, and never posts `/plan confirm`: an added or edited task still waits for a writer's confirm (the amend run's own rules). Unit tests: `captain/actions.test.ts` (the verbs, the refusal, the cap), `captain/command.test.ts` (the record's shape), `plan/webhook.test.ts` (the captain field on `amend` triggers), `plan/amend-command.test.ts` (the built command parses). Workers tests: `workflows/captain.test.ts`, `workflows/amend.test.ts`.",
+      "done": [
+        "`vp run ready` passes.",
+        "`captain/actions.test.ts` and `captain/command.test.ts` cover the add/edit/drop verb gate, the refusal of a `plan_edit` proposal, and the record that names the posted comment's id and body hash.",
+        "A workers test shows `@oxc-captain add …` on an approved board posts the `/plan add` comment for the record, and the amend run adds the task, which waits for a writer's `/plan confirm`.",
+        "Workers tests show an organization member's request and a report that proposes `plan_edit` each start nothing."
+      ],
+      "size": "L",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t08",
+      "title": "Docs: the captain's actions in AGENTS.md, the agent page, the spec, README and the website",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03",
+        "t04",
+        "t05",
+        "t06",
+        "t07"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/agents/captain.md",
+        "docs/design/captain-agent.md",
+        "README.md",
+        "apps/website/src/agents.ts",
+        "apps/website/src/agents.test.ts"
+      ],
+      "brief": "The board's docs task: it builds after every code task, so its clone holds their code. Read AGENTS.md's `src/captain/` code map entry and its `### captain` rules, `docs/agents/captain.md`, the spec (`docs/design/captain-agent.md` §3, §4, §7, §9a, §10 G, §11), README.md's captain row in the agent table and its Configuration section, and the captain entry in `apps/website/src/agents.ts`. Then read the code that landed and bring every page in line with it.\n\n- `docs/agents/captain.md` lists the ticked actions (`plan_answer`, `close`, `reopen`, `fix`), `fix_this` and `plan_edit`, each with what a maintainer sees: a box with the exact parameters until they tick it, or the maintainer's own words for the two that skip the tick.\n- The spec: §3's \"Which approving actions skip the tick\" gains `plan_edit` (its text is the maintainer's own); §7, §9a and §11 row 3b drop `captain/skills.ts` and `read_skill` — the skill index already exists, as the direction's \"Already done elsewhere\" says; §11's rows 3a and 3b say both rows were built on one board.\n- AGENTS.md's `src/captain/` code map names what landed: the tick route in `webhook.ts`, the box markers and lines in `report.ts`, the proposal and tick records in `record.ts` and `agent.ts`, the tick run and the close/reopen writes in `workflow.ts`, the tick delivery id and proof form in `command.ts`, the caps in `actions.ts` and `limits.ts`, the captain field on the plan agent's `answer` and `amend` triggers and the captain form in `fix-command.ts`. The `### captain` rules replace \"Step 1 replies and nothing else\" with the tick rules: nothing the model chose runs without a tick; only `implement_run`, `plan_run`, `fix_this` and `plan_edit` skip it, picked by code from the request's own words; a tick is read from events and the store, never from text; an edited reply refuses; a tick counts only from a maintainer checked live.\n- README.md's captain row and `apps/website/src/agents.ts`'s captain entry describe the same in one line each. Check `apps/website/src/agents.test.ts` still passes with the new text.",
+      "done": [
+        "`vp run ready` passes.",
+        "`docs/agents/captain.md` lists the ticked actions, `fix_this` and `plan_edit`; the spec's §3 gains `plan_edit` among the actions that skip the tick, and §7, §9a and §11 hold no `captain/skills.ts` and no `read_skill`.",
+        "AGENTS.md's `src/captain/` code map entry names the tick route, the proposal store, the boxes, the tick run and the close/reopen writes, and its `### captain` rules describe the tick rules.",
+        "README.md's captain row and `apps/website/src/agents.ts`'s captain entry describe the ticked actions and the two actions that take the maintainer's own words."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
   "questions_round": 1,
-  "summary": "Step 3 makes the captain's reply carry ticked boxes: every action whose parameters the model chose — plan_answer, close, reopen, fix — is shown as a box with its exact parameters, and nothing runs until a maintainer ticks it. The proposal is stored by reply and id, an edited reply refuses, and each tick applies once. fix_this and plan_edit skip the tick because their text is the maintainer's own. One board builds the tick route, the boxes and the tick run, the ticked actions with their receiving checks, and a relay draft that widens the edited clause.",
-  "questions": [
+  "answers": [],
+  "settled": [
     {
       "id": "q1",
       "text": "Who builds row 3a? The spec's §11 gives the tick route (captain/webhook.ts, the relay clause) and the receiving checks (fix-command.ts, review, build, plan) to a session, and the boxes and the tick run (row 3b) to the factory, gated on 3a. Steps 1 and 2 instead put both rows on one factory board, with the relay change as a person's draft. Which here?",
@@ -22,7 +250,17 @@
         "b": "A session builds row 3a first and a person merges it; this board then plans only row 3b, the boxes and the tick run, once it merges."
       },
       "recommended": "a",
-      "kind": "design"
+      "kind": "design",
+      "answer": {
+        "question": "q1",
+        "asked_at": "2026-12-22T03:44:49.766Z",
+        "kind": "accepted",
+        "option": "a",
+        "text": null,
+        "by": "Boshen",
+        "at": "2026-12-22T04:42:34Z",
+        "comment": null
+      }
     },
     {
       "id": "q2",
@@ -32,44 +270,19 @@
         "b": "Its own issue, filed after this step; this board ends at fix_this and plan_edit is planned separately."
       },
       "recommended": "a",
-      "kind": "design"
-    }
-  ],
-  "outline": [
-    "Relay draft (S): widen relay.yml's edited clause so an edit of the App's comment carrying the captain box marker is forwarded, on issues and pull requests; a draft diff a person applies, per the direction's two delivery cases.",
-    "Tick route (M): captain/webhook.ts routes an edit of the App's own captain reply as a tick trigger, dropping bots; index.ts wiring; the ticker passes hasMaintainAccess() live in the queue and the run; relay.test.ts covers the widened clause.",
-    "Proposals, boxes and the tick run, with close and reopen (L): the proposal store in CaptainAgent by reply and proposal, box lines and markers, the reply hash and the edited-reply refusal, once and queue-by-proposal, re-render as done or refusal; close and reopen done by the Workflow.",
-    "fix (L): the tick run hands review's /fix; fix-command.ts takes the captain form; review, plan and build pass it through; the writer round reads the stored proposal's text; the fix action joins the schema and its box.",
-    "plan_answer (M): the tick run hands the plan agent an answer run with the stored answers; the load-answers check in plan/workflow.ts and the readers in plan/answers.ts accept the live read; plan/webhook.ts accepts the captain field on answer triggers.",
-    "fix_this (M): on a build pull request the verb gate maps fix to fix_this; the request run sends the maintainer's text, re-read and hash-checked, unchanged to that pull request's /fix; a report proposing fix_this is refused.",
-    "plan_edit (L): the verb gate takes add, edit and drop; the request run posts the /plan comment for the record and hands the plan agent an amend trigger with the captain proof; the amend run re-reads the recorded comment and applies it.",
-    "Docs (S): the AGENTS.md code map and captain rules, docs/agents/captain.md, the spec's §3, §7, §9a and §11 updates (plan_edit skips the tick; the skill index replaces captain/skills.ts), README.md and the website's agent list."
-  ],
-  "out_of_scope": [],
-  "tasks": [],
-  "answers": [
-    {
-      "question": "q1",
-      "asked_at": "2026-12-22T03:44:49.766Z",
-      "kind": "accepted",
-      "option": "a",
-      "text": null,
-      "by": "Boshen",
-      "at": "2026-12-22T04:42:34Z",
-      "comment": null
-    },
-    {
-      "question": "q2",
-      "asked_at": "2026-12-22T03:44:49.766Z",
-      "kind": "accepted",
-      "option": "a",
-      "text": null,
-      "by": "Boshen",
-      "at": "2026-12-22T04:42:34Z",
-      "comment": null
+      "kind": "design",
+      "answer": {
+        "question": "q2",
+        "asked_at": "2026-12-22T03:44:49.766Z",
+        "kind": "accepted",
+        "option": "a",
+        "text": null,
+        "by": "Boshen",
+        "at": "2026-12-22T04:42:34Z",
+        "comment": null
+      }
     }
   ],
   "replan": false,
-  "answers_read_through": 7936096317,
-  "settled": []
+  "answers_read_through": 7936096317
 }
