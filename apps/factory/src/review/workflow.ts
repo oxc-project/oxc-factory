@@ -102,10 +102,13 @@ import {
 } from "./planned.ts";
 import { SKILL_PATH, reviewPrompt } from "./prompt.ts";
 import {
+  assessmentChars,
+  credibleAssessment,
   diffLines,
   effectiveVerdict,
   fixMarker,
   incompleteMarker,
+  incompleteReason,
   mergeDecision,
   mergeKind,
   mergeMarker,
@@ -118,6 +121,7 @@ import {
   reviewMarker,
   reviewSchema,
   plannedTaskRefusal,
+  type IncompleteReviewWhy,
   type MergeDecision,
   type PlannedTask,
   type PreviousReview,
@@ -169,8 +173,9 @@ export type ReviewResult =
    */
   | { status: "fix"; outcome: "routed" | "answered"; reason: string }
   /**
-   * The sandbox stopped in the review turn and in its retry in a fresh sandbox
-   * (`REVIEW_SANDBOX_RETRIES`): no review was posted, only a fixed note (`renderIncomplete()`).
+   * No review turn gave a usable report — its sandbox stopped, or its report's assessment said
+   * nothing — in the review turn and in its retry (`REVIEW_TURN_RETRIES`): no review was posted,
+   * only a fixed note (`renderIncomplete()`).
    */
   | { status: "incomplete"; reason: string; comment: string }
   | {
@@ -205,10 +210,11 @@ type Posted =
 const SANDBOX_LOST = "sandbox-lost" as const;
 
 /**
- * How many times a review whose sandbox stopped runs again in a fresh one before the run posts
- * the incomplete note instead.
+ * How many times a review turn that gave no usable report — its sandbox stopped, or its report's
+ * assessment said nothing (`credibleAssessment()`) — runs again in a fresh sandbox and
+ * conversation before the run posts the incomplete note instead.
  */
-export const REVIEW_SANDBOX_RETRIES = 1;
+export const REVIEW_TURN_RETRIES = 1;
 
 /** A run's end, as the rebase queue's report of the entry it was handed needs it. */
 type QueueEnded = { status: QueueEndKind; reason?: string; final?: true };
@@ -381,7 +387,8 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   /**
    * One review turn, `step.prompt` step `name`: its report, or `SANDBOX_LOST` when an agent tool
    * found the sandbox gone during the turn (`sandboxLost()`, read in `<name>-sandbox` as the build
-   * reads it), whatever the model reported or the turn threw. Any other failure is thrown.
+   * reads it), whatever the model reported or the turn threw. Any other failure is thrown. Whether
+   * the report's assessment says anything is the caller's to judge (`credibleAssessment()`).
    */
   async #reviewTurn(
     step: ThinkWorkflowStep,
@@ -527,9 +534,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         return null;
       });
 
-    // A review whose sandbox stopped mid-turn read a workspace that was gone, so its report is
-    // never posted: the turn runs again, from a fresh conversation, in a fresh sandbox at the same
-    // head, up to `REVIEW_SANDBOX_RETRIES` times; then the run posts a fixed note instead.
+    // A turn whose sandbox stopped mid-way read a workspace that was gone, and a turn whose report
+    // has no usable assessment (`credibleAssessment()`) has judged nothing: neither report is ever
+    // posted. The turn runs again, from a fresh conversation, in a fresh sandbox at the same head,
+    // up to `REVIEW_TURN_RETRIES` times; then the run posts a fixed note instead.
     const prompt = reviewPrompt({
       repo,
       baseSha: prepared.baseSha,
@@ -539,14 +547,31 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       task,
     });
     let reported: Review | undefined;
+    let why: IncompleteReviewWhy = "sandbox";
     for (let retry = 0; reported === undefined; retry++) {
       const name = retry === 0 ? "review" : `review-retry-${retry}`;
       const turn = await this.#reviewTurn(step, runId, name, prompt);
-      if (turn !== SANDBOX_LOST) {
+      if (turn !== SANDBOX_LOST && credibleAssessment(turn.summary)) {
         reported = turn;
         break;
       }
-      if (retry >= REVIEW_SANDBOX_RETRIES) {
+      // The run ends with the last turn's reason, and a turn whose sandbox was gone counts as that
+      // whatever its report said (`#reviewTurn()`). A dropped report is logged in a step of its
+      // own: the run, the turn, its verdict and how many characters its assessment had.
+      if (turn === SANDBOX_LOST) {
+        why = "sandbox";
+      } else {
+        why = "assessment";
+        const chars = assessmentChars(turn.summary);
+        await step.do(`${name}-assessment`, async () => {
+          log(
+            "turn-assessment-unusable",
+            { runId, step: name, verdict: turn.verdict, chars },
+            "error",
+          );
+        });
+      }
+      if (retry >= REVIEW_TURN_RETRIES) {
         const comment = await step.do("post-incomplete", GITHUB_RETRY, async () => {
           const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
           const url = await upsertMarkedComment(
@@ -555,9 +580,13 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
             pr.number,
             botLogin,
             incompleteMarker(runId),
-            renderIncomplete(runId, pr.headSha, trigger.kind === "rebase"),
+            renderIncomplete(runId, pr.headSha, trigger.kind === "rebase", why),
           );
-          log("review-incomplete", { runId, pr: pr.number, headSha: pr.headSha, url }, "error");
+          log(
+            "review-incomplete",
+            { runId, pr: pr.number, headSha: pr.headSha, why, url },
+            "error",
+          );
           // Reported once, through the one filing helper, after the note: the repository's config
           // decides, so one with `agents.self_filing` off files nothing. Best effort (§12): an
           // error is logged, and the note stands.
@@ -573,6 +602,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
                 pr: pr.number,
                 rev: pr.headSha,
                 run: runId,
+                why,
               }),
               config,
               caps: deploymentCaps(this.env),
@@ -589,12 +619,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
               "warn",
             );
           }
-          log("run-end", { runId, status: "incomplete", reason: "the review's sandbox stopped" });
+          log("run-end", { runId, status: "incomplete", reason: incompleteReason(why) });
           return url;
         });
-        return {
-          done: { status: "incomplete", reason: "the review's sandbox stopped", comment },
-        };
+        return { done: { status: "incomplete", reason: incompleteReason(why), comment } };
       }
       await step.do(`reset-conversation-${retry + 1}`, () => this.agent.resetConversation());
       // At the same head. The run keeps the first clone's base commit for the skill, the prompt,

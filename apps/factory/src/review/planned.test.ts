@@ -304,7 +304,13 @@ describe("reReviewed", () => {
     return { head: "b".repeat(40), runId: "review-15-build-bbbbbbbbbbbb", findings, judgements };
   }
 
-  const empty = { verdict: "approve" as const, summary: "Fixed.", findings: [], checks: [] };
+  const empty = {
+    verdict: "approve" as const,
+    summary:
+      "The round fixed the finding, so the change stands, and nothing else in the change needs a word from me.",
+    findings: [],
+    checks: [],
+  };
 
   it("reports a still-open finding again, with the previous text and the new reason", () => {
     const review = reReviewed(
@@ -342,7 +348,8 @@ describe("reReviewed", () => {
     };
     const review = {
       verdict: "request-changes" as const,
-      summary: "No.",
+      summary:
+        "It still does not say why the note exists, so it needs another round before it can merge.",
       findings: [reported],
       checks: [],
     };

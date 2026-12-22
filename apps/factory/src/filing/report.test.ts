@@ -106,7 +106,15 @@ describe("reportKey", () => {
       ),
     ).toBe(`plan:planner:${REPO}#225@${REV}`);
     expect(
-      reportKey(incompleteReviewReport({ repo: REPO, pr: 123, rev: REV, run: "review-9-bbbb" })),
+      reportKey(
+        incompleteReviewReport({
+          repo: REPO,
+          pr: 123,
+          rev: REV,
+          run: "review-9-bbbb",
+          why: "sandbox",
+        }),
+      ),
     ).toBe(`review:post-incomplete:${REPO}#123@${REV}`);
     expect(
       reportKey(stuckRunReport({ repo: REPO, issue: 225, task: "t01", run: RUN, agent: "build" })),
@@ -317,7 +325,7 @@ describe("chainIssue", () => {
     for (const report of [
       mainRedReport(REPO),
       must(environmentBrokenReport(REPO, BROKEN)),
-      incompleteReviewReport({ repo: REPO, pr: 1, rev: REV, run: "r" }),
+      incompleteReviewReport({ repo: REPO, pr: 1, rev: REV, run: "r", why: "assessment" }),
       idlePullRequestReport({ repo: REPO, pr: 1 }),
     ]) {
       expect(chainIssue(report, { labels: [SELF_FILED_LABEL], app: true })).toBeNull();

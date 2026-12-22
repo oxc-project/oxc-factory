@@ -13,6 +13,7 @@
 import type { FailureWhy } from "../build/progress.ts";
 import type { BuildFailure } from "../environment.ts";
 import { PLANNER_STEPS, type FailureCause } from "../plan/report.ts";
+import type { IncompleteReviewWhy } from "../review/report.ts";
 import { hasSelfFiledLabel } from "./labels.ts";
 
 /** The kinds of report the filing step knows, one per problem it can find. */
@@ -136,7 +137,10 @@ export interface PlanReport {
   cause: FailureCause;
 }
 
-/** A review that found its sandbox gone on every retry, so it posted nothing (`post-incomplete`). */
+/**
+ * A review that posted no verdict (`post-incomplete`): every turn's sandbox stopped, or every
+ * turn's report had no usable assessment (`IncompleteReviewWhy`).
+ */
 export interface ReviewReport {
   kind: "review";
   repo: string;
@@ -145,6 +149,8 @@ export interface ReviewReport {
   /** The head commit the review read. */
   rev: string;
   run: string;
+  /** Why the run posted no review, which its fixed phrase reads. */
+  why: IncompleteReviewWhy;
 }
 
 /** A default branch whose own checks are red: every build would fail the same way. */
@@ -356,12 +362,16 @@ export function planFailureReport(input: {
   };
 }
 
-/** The report a review whose sandbox stayed gone files: `post-incomplete`, with no verdict. */
+/**
+ * The report a review that posted no verdict files: `post-incomplete`, for the reason the run
+ * gave (`why`).
+ */
 export function incompleteReviewReport(input: {
   repo: string;
   pr: number;
   rev: string;
   run: string;
+  why: IncompleteReviewWhy;
 }): ReviewReport {
   return { kind: "review", ...input };
 }
