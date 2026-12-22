@@ -179,11 +179,11 @@
         "docs/onboarding/oxc/README.md",
         "docs/onboarding/oxc/triage-skill.md"
       ],
-      "brief": "Bring the documentation to the code the other tasks merged. Read their pull requests first, then:\n\n- `docs/agents/triage.md`, \"The bug fast path\" (line 55): the whole rule list — unassigned, reproduced and confidently diagnosed, not the factory's own, a writer's issue waits, the named paths, an existing pull request stops the hand-off, the cap — plus the build's second look before its pull request, and what a shadow run records.\n- `docs/agents/build.md` (line 157) and `docs/agents/plan.md` (lines 332, 340 and 363), which the review names because they too describe today's fast-path rule: bring every mention up to date, including the build's new checks before its pull request.\n- `docs/agents/environments.md`'s key table (line 56): `triage.fast_path_paths` and `triage.fast_path_max_open`, with their defaults (no paths limit, no cap) beside `triage.fast_path`.\n- The oxc pack: `docs/onboarding/oxc/environment.json` sets `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5 (the direction's Decided 1 and 2); the pack's `README.md` names both keys in its \"Fast path\" bullet (line 140) and says oxc widens the area only when another proves itself; `docs/onboarding/oxc/triage-skill.md` (line 90) describes the new rules for oxc's triage skill.\n- `AGENTS.md`: the triage rules (the fast-path items around lines 326 and 335), \"The bug fast path\" in the plan section (line 399), and the code map entries — `src/triage/` (line 71: `fastPathAllowed()` and the new decision and counting), the new `src/pulls.ts`, the build's new pull-request checks, and the two config keys in the environment file's description.\n\nWrite in the plain style the pages already use; keep oxc's paths and numbers in the pack, never in the factory's code.",
+      "brief": "Bring the documentation to the code the other tasks merged. Read their pull requests first, then:\n\n- `docs/agents/triage.md`, \"The bug fast path\" (line 55): the whole rule list — unassigned, reproduced and confidently diagnosed, not the factory's own, a writer's issue waits, the named paths, an existing pull request stops the hand-off, the cap — plus the build's second look before its pull request, and what a shadow run records.\n- `docs/agents/build.md` (line 157) and `docs/agents/plan.md` (lines 332, 340 and 363), which the review names because they too describe today's fast-path rule: bring every mention up to date, including the build's new checks before its pull request.\n- `docs/agents/environments.md`'s key table (line 56): `triage.fast_path_paths` and `triage.fast_path_max_open`, with their defaults (no paths limit, no cap) beside `triage.fast_path`.\n- The oxc pack: `docs/onboarding/oxc/environment.json` sets `fast_path: true` too, and `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5 (the direction's Decided 1 and 2) — without the key every shadow run records only \"fast path off\". Pull request #363 removes that key and the README's \"Fast path\" bullet: if it merged first, put both back. The pack's `README.md` names `fast_path` and both new keys in its \"Fast path\" bullet (line 140) and says oxc widens the area only when another proves itself; `docs/onboarding/oxc/triage-skill.md` (line 90) describes the new rules for oxc's triage skill.\n- `AGENTS.md`: the triage rules (the fast-path items around lines 326 and 335), \"The bug fast path\" in the plan section (line 399), and the code map entries — `src/triage/` (line 71: `fastPathAllowed()` and the new decision and counting), the new `src/pulls.ts`, the build's new pull-request checks, and the two config keys in the environment file's description.\n\nWrite in the plain style the pages already use; keep oxc's paths and numbers in the pack, never in the factory's code.",
       "done": [
         "`vp run ready` passes.",
         "`docs/agents/triage.md`'s fast path section, `docs/agents/build.md`, `docs/agents/plan.md` and `docs/agents/environments.md`'s key table describe all six rules and both keys, with their defaults.",
-        "`docs/onboarding/oxc/environment.json` sets `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5; the pack's `README.md` and `triage-skill.md` name both and why.",
+        "`docs/onboarding/oxc/environment.json` sets `fast_path: true`, `fast_path_paths` to `crates/oxc_linter/**` and `apps/oxlint/**` and `fast_path_max_open` to 5; the pack's `README.md` and `triage-skill.md` name both and why.",
         "`AGENTS.md`'s triage rules and code map entries — `src/triage/`, `src/pulls.ts`, the build's new checks and the two keys — match the merged code."
       ],
       "size": "M",
@@ -208,9 +208,22 @@
         "adds": [],
         "drops": []
       }
+    },
+    {
+      "comment": 7943983343,
+      "by": "Dunqing",
+      "run": "amend-377-actions-51013956897",
+      "record": {
+        "named": [
+          "t06"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
     }
   ],
-  "plans_read_through": 7943902545,
+  "plans_read_through": 7943983343,
   "what_changed": {
     "previous_sha": "641a0e30278225271e404b5151ea2404f04316da",
     "summary": true,
