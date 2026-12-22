@@ -28,6 +28,7 @@ import {
   storeGuidesAt,
 } from "../steps.ts";
 import type { TriageAgent } from "./agent.ts";
+import { openFastPathBoards } from "./boards.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
 import {
   STATE_LABELS,
@@ -46,6 +47,7 @@ import {
   commentMarker,
   failureComment,
   failureMarker,
+  fastPathCap,
   fastPathDecision,
   investigationSchema,
   lastReportAt,
@@ -83,10 +85,25 @@ interface HandOffRules {
   fastPath: boolean;
   /** `triage.fast_path_paths`: the patterns a fast-path bug may touch; null for every path. */
   paths: readonly string[] | null;
+  /** `triage.fast_path_max_open`: the most unfinished fast-path boards; null for no cap. */
+  maxOpen: number | null;
   /** Whether the repository's plan agent is on. */
   plan: boolean;
   /** Whether this run only records its decision (`triage.shadow`). */
   shadow: boolean;
+}
+
+/**
+ * What `decide-hand-off` decided, before the cap on unfinished fast-path boards is counted: the
+ * workflow counts it in a step of its own, and only when this says every other rule passed.
+ */
+interface HandOffDecision {
+  /** The hand-off the rules before the cap leave: handed off, and approved when all passed. */
+  handOff: HandOff;
+  /** `triage.fast_path_max_open` to count against, when every other rule passed; null otherwise. */
+  maxOpen: number | null;
+  /** The reads whose retries were spent, for the `bug-approval` log. */
+  unreadable: string[];
 }
 
 /**
@@ -252,6 +269,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         build: agentEnabled(config, "build"),
         fastPath: config.triage.fast_path,
         fastPathPaths: config.triage.fast_path_paths,
+        fastPathMaxOpen: config.triage.fast_path_max_open,
         skillPath,
         rules,
       });
@@ -263,6 +281,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         rerun: config.triage.rerun,
         fastPath: config.triage.fast_path,
         fastPathPaths: config.triage.fast_path_paths,
+        fastPathMaxOpen: config.triage.fast_path_max_open,
         skillPath,
         rules,
       };
@@ -412,6 +431,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
               // A run whose read-config ran before `triage.fast_path_paths` was read replays
               // without it: every path counted then, as now.
               paths: config.fastPathPaths ?? null,
+              // A run whose read-config ran before `triage.fast_path_max_open` was read replays
+              // without it: no cap applied then, as now.
+              maxOpen: config.fastPathMaxOpen ?? null,
               plan: config.plan,
               shadow,
             },
@@ -660,8 +682,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
    * and whether the hand-off approves the board it writes. Each rule that reads GitHub reads it in
    * a step of its own, caught here in the workflow body: a catch inside a step would end the read
    * on its first failure and skip the retries. A read that still fails leaves the board unapproved,
-   * with the read named in the log. A shadow run asks the same question and keeps the answer for
-   * its record; it hands nothing over.
+   * with the read named in the log. The cap on unfinished fast-path boards is the last rule, and
+   * its count is read only once every other rule passed. A shadow run asks the same question and
+   * keeps the answer for its record; it hands nothing over.
    */
   async #decideHandOff(
     issue: number,
@@ -709,64 +732,123 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       }
     }
     // In a step, so a replay reads the decision the comment was posted with, never the issue as a
-    // later read has it.
-    return step.do("decide-hand-off", GITHUB_RETRY, async (): Promise<HandOff> => {
-      if (closing !== null) {
-        log("bug-not-handed-off", {
-          runId,
-          reason: "an open pull request closes it",
-          pull: closing.number,
+    // later read has it. A run whose step ran before the cap existed replays its `HandOff` alone,
+    // so the step answers either.
+    const replayed = await step.do(
+      "decide-hand-off",
+      GITHUB_RETRY,
+      async (): Promise<HandOffDecision | HandOff> => {
+        if (closing !== null) {
+          log("bug-not-handed-off", {
+            runId,
+            reason: "an open pull request closes it",
+            pull: closing.number,
+          });
+          return {
+            handOff: { status: "not-handed-off", reason: closingPullReason(closing.number) },
+            maxOpen: null,
+            unreadable: [],
+          };
+        }
+        // Read live, never from the agent or the issue's text: an assigned bug's fix is its
+        // assignees', as an assigned feature request is left to them (`#assignOwners()`), and the
+        // fast path reads the issue's author and labels.
+        const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
+        const { data: current } = await github.rest.issues.get({
+          ...this.#repo,
+          issue_number: issue,
         });
-        return { status: "not-handed-off", reason: closingPullReason(closing.number) };
+        const assignees = (current.assignees ?? []).map((user) => user.login);
+        // A shadow run records what the rules would decide, so its repository's agent switches do
+        // not stop the record: the report says them apart from the decision.
+        if (!rules.plan && !rules.shadow) {
+          const reason = "the repository turns the plan agent off";
+          log("bug-not-handed-off", { runId, reason });
+          return {
+            handOff: { status: "not-handed-off", reason },
+            maxOpen: null,
+            unreadable: [],
+          };
+        }
+        if (assignees.length > 0) {
+          log("bug-not-handed-off", { runId, reason: "assigned", assignees });
+          return {
+            handOff: { status: "not-handed-off", reason: assignedReason(assignees) },
+            maxOpen: null,
+            unreadable: [],
+          };
+        }
+        // Where the repository opts in, the hand-off approves the board it writes, so the factory
+        // builds it with no writer in between. Never for the factory's own issue: that is its
+        // report, filed for a person (`fastPathAllowed()`). The rule that stopped it, if one did,
+        // goes in the log beside the answer.
+        const decision = fastPathDecision({
+          enabled: rules.fastPath,
+          allowed: fastPathAllowed(
+            { user: current.user ?? undefined, labels: current.labels },
+            ownLogins,
+          ),
+          authorWrites,
+          pullsReadable,
+          paths: rules.paths,
+          files: investigation.bug.files,
+        });
+        return {
+          handOff: { status: "handed-off", approved: decision.approved, rule: decision.rule },
+          // The cap is the last rule, and it is counted only when every rule before it passed:
+          // nothing reads the repository's boards for a bug whose board waits anyway.
+          maxOpen: decision.approved && rules.fastPath ? rules.maxOpen : null,
+          // The reads whose retries are spent, whichever rule decided: the open pull requests are
+          // read for every bug, so a check that was skipped shows with the fast path off too.
+          unreadable: [
+            ...(pullsReadable ? [] : ["open-pulls"]),
+            ...(rules.fastPath && authorWrites === null ? ["author-access"] : []),
+          ],
+        };
+      },
+    );
+    // A run whose `decide-hand-off` ran before the cap existed replays its `HandOff` alone: that
+    // answer stands as it was, with its own `bug-approval` line, and no board is read for it.
+    if (!("handOff" in replayed)) return replayed;
+    const decided = replayed;
+    // Rule 5: `triage.fast_path_max_open` caps the unfinished boards the fast path approved. Its
+    // count is read in a step of its own, caught here like the reads above, and only once every
+    // other rule passed, so a repository at the cap costs a few reads. A count that still fails
+    // leaves the board unapproved, with the read named in the log.
+    const maxOpen = decided.maxOpen;
+    let openBoards: number | null = null;
+    if (maxOpen !== null) {
+      try {
+        openBoards = await step.do("count-open-boards", GITHUB_RETRY, async () => {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          return await openFastPathBoards(github, this.#repo, maxOpen);
+        });
+      } catch {
+        // The retries are spent: the cap was not counted, so the board waits.
+        openBoards = null;
       }
-      // Read live, never from the agent or the issue's text: an assigned bug's fix is its
-      // assignees', as an assigned feature request is left to them (`#assignOwners()`), and the
-      // fast path reads the issue's author and labels.
-      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
-      const { data: current } = await github.rest.issues.get({
-        ...this.#repo,
-        issue_number: issue,
-      });
-      const assignees = (current.assignees ?? []).map((user) => user.login);
-      // A shadow run records what the rules would decide, so its repository's agent switches do
-      // not stop the record: the report says them apart from the decision.
-      if (!rules.plan && !rules.shadow) {
-        const reason = "the repository turns the plan agent off";
-        log("bug-not-handed-off", { runId, reason });
-        return { status: "not-handed-off", reason };
+    }
+    // In a step, so the `bug-approval` log is written once, on the answer the comment carries.
+    return step.do("decide-cap", async (): Promise<HandOff> => {
+      const cap = fastPathCap({ maxOpen, open: openBoards });
+      const handOff: HandOff = cap.approved
+        ? decided.handOff
+        : { status: "handed-off", approved: false, rule: cap.rule };
+      // A bug that is not handed over has its own line (`bug-not-handed-off`), as before.
+      if (handOff.status === "handed-off") {
+        log("bug-approval", {
+          runId,
+          fastPath: rules.fastPath,
+          approved: handOff.approved === true,
+          rule: handOff.rule ?? null,
+          // The reads whose retries are spent: a check that was skipped shows here too.
+          unreadable: [
+            ...decided.unreadable,
+            ...(maxOpen !== null && openBoards === null ? ["open-boards"] : []),
+          ],
+        });
       }
-      if (assignees.length > 0) {
-        log("bug-not-handed-off", { runId, reason: "assigned", assignees });
-        return { status: "not-handed-off", reason: assignedReason(assignees) };
-      }
-      // Where the repository opts in, the hand-off approves the board it writes, so the factory
-      // builds it with no writer in between. Never for the factory's own issue: that is its
-      // report, filed for a person (`fastPathAllowed()`). The rule that stopped it, if one did,
-      // goes in the log beside the answer.
-      const decision = fastPathDecision({
-        enabled: rules.fastPath,
-        allowed: fastPathAllowed(
-          { user: current.user ?? undefined, labels: current.labels },
-          ownLogins,
-        ),
-        authorWrites,
-        pullsReadable,
-        paths: rules.paths,
-        files: investigation.bug.files,
-      });
-      log("bug-approval", {
-        runId,
-        fastPath: rules.fastPath,
-        approved: decision.approved,
-        rule: decision.rule,
-        // The reads whose retries are spent, whichever rule decided: the open pull requests are
-        // read for every bug, so a check that was skipped shows with the fast path off too.
-        unreadable: [
-          ...(pullsReadable ? [] : ["open-pulls"]),
-          ...(rules.fastPath && authorWrites === null ? ["author-access"] : []),
-        ],
-      });
-      return { status: "handed-off", approved: decision.approved, rule: decision.rule };
+      return handOff;
     });
   }
 

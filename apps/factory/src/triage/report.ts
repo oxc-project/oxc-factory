@@ -194,7 +194,11 @@ export type FastPathStop =
   /** The investigation names no file the fix would change, and the config names paths. */
   | "no-files"
   /** A file the investigation names lies outside `triage.fast_path_paths`. */
-  | "outside-paths";
+  | "outside-paths"
+  /** `triage.fast_path_max_open`: the unfinished fast-path boards already reach the cap. */
+  | "cap"
+  /** The repository's boards could not be read, so the cap was not counted. */
+  | "boards-unreadable";
 
 /** What the fast path decided about a confirmed bug, and the rule that stopped it, if one did. */
 export interface FastPathDecision {
@@ -212,6 +216,8 @@ const FAST_PATH_REASONS: Record<FastPathStop, string> = {
   "author-can-push": "the issue's author can push to the repository",
   "no-files": "the investigation names no file the fix would change",
   "outside-paths": "a file the investigation names lies outside the fast path's paths",
+  cap: "the repository has as many unfinished fast-path boards as its cap allows",
+  "boards-unreadable": "the repository's boards could not be read",
 };
 
 /** Why the fast path did not approve a board, in words the shadow report uses. */
@@ -258,6 +264,29 @@ export function fastPathDecision(input: FastPathInput): FastPathDecision {
     const outside = files.some((file) => !paths.some((pattern) => withinPattern(file, pattern)));
     if (outside) return { approved: false, rule: "outside-paths" };
   }
+  return { approved: true, rule: null };
+}
+
+/** What the fast path's last rule, the cap, reads (`fastPathCap()`). */
+export interface FastPathCapInput {
+  /** `triage.fast_path_max_open`: the most unfinished fast-path boards; null for no cap. */
+  maxOpen: number | null;
+  /** The unfinished fast-path boards counted, or null when the count could not be read. */
+  open: number | null;
+}
+
+/**
+ * Whether the cap on unfinished fast-path boards (`triage.fast_path_max_open`) leaves room for the
+ * board this hand-off writes, and the rule that stopped it if it does not. The count is read only
+ * once every other rule passed (`fastPathDecision()`), so a repository at the cap costs a few
+ * reads; `open` is that count, up to the cap. `maxOpen` null answers `approved: true` with no
+ * rule: the repository sets no cap. A count that could not be read leaves the board waiting, and
+ * the rule says which read it was.
+ */
+export function fastPathCap(input: FastPathCapInput): FastPathDecision {
+  if (input.maxOpen === null) return { approved: true, rule: null };
+  if (input.open === null) return { approved: false, rule: "boards-unreadable" };
+  if (input.open >= input.maxOpen) return { approved: false, rule: "cap" };
   return { approved: true, rule: null };
 }
 
