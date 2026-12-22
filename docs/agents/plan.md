@@ -231,7 +231,7 @@ The plan agent schedules the build. It acts each time something that the board w
 
 ### Changing an approved board
 
-A writer changes one task of an approved board with a `/plan` command, the first line of a comment on the direction's issue. The board stays approved and keeps building; no label changes, and no `plan: run` is needed.
+A writer changes one task of an approved board with a `/plan` command, the first line of a comment on the direction's issue. The board stays approved and keeps building; the writer adds no label (only an `add` or an `edit`'s planner turn shows `plan: planning`), and no `plan: run` is needed.
 
 - `/plan add <text>` adds one task, with what it should do after the command: `/plan add Split the parser out of src/cli.ts`. The new task waits for a writer's confirm before it builds, and no other task changes.
 - `/plan edit tNN <text>` changes one task, with the change after its id: `/plan edit t02 Use the shared helper`. The planner rewrites that task and the tasks that follow from it, one hop (a dependency either way, or an overlapping area), and each changed task waits for a confirm.
@@ -252,7 +252,7 @@ A writer changes one task of an approved board with a `/plan` command, the first
 
 The factory re-reads the comment by its id and checks its author's write access live. A bot or someone who cannot push gets no reply. A command it does not run gets one short note in fixed words, never the comment's own: the issue has no approved board, the board is stopped (by a writer or because its budget ran out) or on hold, the issue's title or body changed since the board was planned, the comment was edited after GitHub delivered it, or the command does not fit the task (it is building, in review, merged, other tasks depend on it, it is the board's only task, it does not wait for a confirm, or a person builds it).
 
-No `/plan` comment is lost or handled twice. The queue keeps one waiting run, so a second `/plan` comment, or a label, can replace a comment's own run. The board records the highest comment id handled (`plans_read_through`), and the amend run, and the reconcile step that ends every other plan run, handle every `/plan` comment above it written after the approval, in id order, at most 20 a run. A comment at or below the mark, or one the factory answered with a note, is never handled again. An `add` or an `edit` stops the drain at its planner turn; the run takes it and drains again, at most three turns.
+No `/plan` comment is lost or handled twice. The queue keeps one waiting run, so a second `/plan` comment, or a label, can replace a comment's own run. The board records the highest comment id handled (`plans_read_through`), and the amend run, and the reconcile step that ends every other plan run, handle every `/plan` comment above it written after the approval, in id order, at most 20 a drain. A comment at or below the mark, or one the factory answered with a note, is never handled again. An `add` or an `edit` stops the drain at its planner turn; the run takes it and drains again, at most three turns.
 
 A `/plan` command is no comment the planner reads as a direction: a later `plan: run` leaves it out, so it cannot amend the issue's words by accident.
 
