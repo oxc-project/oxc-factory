@@ -3,8 +3,10 @@
  * request it came from, the factory's own fixed phrase and a link to the website. Nothing else:
  * no log text, nothing copied from an issue or a pull request, and never the implementer's stated
  * reason — `report.ts` keeps that out of a report by construction, and this module takes only
- * numbers, ids and the factory's own phrases. A filed body is never edited; a repeat of the same
- * key goes in one capped comment (`repeatComment()`), or only in the day's note.
+ * numbers, ids and the factory's own phrases. A repeat of the same key goes in one capped comment
+ * (`repeatComment()`), or only in the day's note. A group's issue (`./group.ts`) is the one body
+ * the factory edits: its run list, rendered again from the group's record when a report of the
+ * same cause joins (`groupBody()`), bounded by `MAX_GROUP_ROWS` rows and `MAX_GROUP_BODY_CHARS`.
  *
  * Paths appear only inside the phrases `failurePhrase()` and `failureSummary()` write, already
  * through `inlineCode()`, so no closing keyword stays live; the ids this module adds go through
@@ -13,7 +15,16 @@
 import { failurePhrase, websiteUrl } from "../build/progress.ts";
 import { inlineCode } from "../markdown.ts";
 import { failureSummary } from "../plan/report.ts";
+import {
+  GROUP_WINDOW_MS,
+  type FilingGroup,
+  type GroupMember,
+  type GroupedReport,
+} from "./group.ts";
 import { reportKey, reportSource, type Report, type UnansweredReport } from "./report.ts";
+
+/** The window of `GROUP_WINDOW_MS` in hours, as a group's body says it. */
+const GROUP_WINDOW_HOURS = GROUP_WINDOW_MS / (60 * 60 * 1000);
 
 /** The most repeat lines the one repeat comment holds; later repeats add no line. */
 export const MAX_REPEAT_LINES = 10;
@@ -174,7 +185,7 @@ function websiteLink(report: Report, website: string | null): string | null {
 /**
  * The body of a filed issue: a marker with the report's key, the kind and the numbers, the
  * factory's fixed phrase, and a link to the website when `options.website` is one
- * (`websiteUrl()`). Nothing else, ever: the body is never edited, so a repeat adds a comment.
+ * (`websiteUrl()`). Nothing else, ever: this body is never edited, so a repeat adds a comment (a group's run list is, `groupBody()`).
  */
 export function reportBody(report: Report, options: { website?: string | undefined } = {}): string {
   const lines = [filedMarker(reportKey(report)), headline(report), "", reportPhrase(report)];
@@ -206,4 +217,139 @@ export function repeatComment(input: {
   }
   const seen = input.current.split("\n").filter((one) => one.startsWith("- ")).length;
   return seen < MAX_REPEAT_LINES ? [input.current, line].join("\n") : null;
+}
+
+/**
+ * The most characters a group's body may hold: well under GitHub's 65,536, so the count line and
+ * the link always fit. Rows past it are counted instead of listed, as rows past `MAX_GROUP_ROWS`
+ * are.
+ */
+export const MAX_GROUP_BODY_CHARS = 60_000;
+
+/**
+ * A group's title: the first member's own title while it is the only one, so a cause seen once
+ * reads as before; then the kind and its source alone, since the issue covers many runs.
+ */
+export function groupTitle(group: Pick<FilingGroup, "count" | "rows">): string {
+  const first = group.rows[0]?.report;
+  if (first === undefined) return "Factory: runs failed";
+  if (group.count <= 1) return reportTitle(first);
+  const source = reportSource(first);
+  switch (first.kind) {
+    case "build":
+      return `Factory: several builds failed (${source})`;
+    case "plan":
+      return `Factory: several plan runs failed (${source})`;
+    case "review":
+      return `Factory: several reviews posted nothing (${source})`;
+    case "stuck":
+      return "Factory: several runs are stuck";
+    case "command":
+      return "Factory: several commands have no answer";
+  }
+}
+
+/** The agent whose run a grouped report names, for the website's run page. */
+function runAgent(report: GroupedReport): string | null {
+  switch (report.kind) {
+    case "build":
+      return "build";
+    case "plan":
+      return "plan";
+    case "review":
+      return "review";
+    case "stuck":
+      return report.agent;
+    case "command":
+      return null;
+  }
+}
+
+/** The run a row names: its id in code, linked to the website's run page when there is one. */
+function runCell(report: GroupedReport, website: string | null): string {
+  const id = inlineCode(report.run);
+  const agent = runAgent(report);
+  if (website === null || agent === null) return `run ${id}`;
+  return `run [${id}](${website}/agents/${agent}/runs/${encodeURIComponent(report.run)})`;
+}
+
+/** One row of a group's run list: the numbers of one member, from the factory's own facts. */
+export function groupRow(member: GroupMember, website: string | null): string {
+  const report = member.report;
+  const run = runCell(report, website);
+  const at = utcStamp(member.at);
+  switch (report.kind) {
+    case "build":
+      return `- ${issueLabel(report.issue)} ${taskLabel(report.task)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+    case "plan":
+      return `- ${issueLabel(report.issue)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+    case "review":
+      return `- pull request ${issueLabel(report.pr)} at ${inlineCode(report.rev)}, ${run}, ${at}`;
+    case "stuck":
+      return `- ${issueLabel(report.issue)} ${taskLabel(report.task)}, ${run}, ${at}`;
+    case "command":
+      return `- ${issueLabel(report.issue)}, ${commandLabel(report)}, ${at}`;
+  }
+}
+
+/** The kind of run a group covers, in the body's first line. */
+function groupNoun(report: GroupedReport): string {
+  switch (report.kind) {
+    case "build":
+      return "Build failures";
+    case "plan":
+      return "Plan failures";
+    case "review":
+      return "Review failures";
+    case "stuck":
+      return "Stuck runs";
+    case "command":
+      return "Unanswered commands";
+  }
+}
+
+/**
+ * The body of a group's issue: the group's marker and its first member's key marker (by which a
+ * step that lost its record adopts the issue), the kind, the cause, the factory's fixed phrase,
+ * every run it covers with its link (the first `MAX_GROUP_ROWS`, then a count of the rest), and a
+ * link to the website. Only the factory's own facts: kinds, numbers, ids and its own phrases.
+ * Rows that would take the body past `maxChars` are counted instead of listed.
+ */
+export function groupBody(
+  group: Pick<FilingGroup, "id" | "cause" | "repo" | "count" | "rows" | "last">,
+  options: { website?: string | undefined; maxChars?: number } = {},
+): string {
+  const first = group.rows[0];
+  if (first === undefined) return filedMarker(group.id);
+  const website = websiteUrl(options.website);
+  const maxChars = options.maxChars ?? MAX_GROUP_BODY_CHARS;
+  const report = first.report;
+  const runs = group.count === 1 ? "1 run" : `${group.count} runs`;
+  const head = [
+    filedMarker(group.id),
+    filedMarker(first.key),
+    `**${groupNoun(report)}** (${inlineCode(reportSource(report))}): one cause, ${runs} in ${inlineCode(report.repo)}.`,
+    "",
+    reportPhrase(report),
+    "",
+    `The factory groups the runs that failed this way: ${inlineCode(group.cause)}. A run of the same cause joins this list until none has for ${GROUP_WINDOW_HOURS} hours, or this issue is closed.`,
+    "",
+    `Runs (${group.count}):`,
+  ];
+  const link = websiteLink(report, website);
+  const tail = link === null ? [] : ["", link];
+  const rows = group.rows.map((row) => groupRow(row, website));
+  const more = (listed: number): string[] =>
+    listed < group.count
+      ? [`- …and ${group.count - listed} more, the last at ${utcStamp(group.last)}.`]
+      : [];
+  let listed = rows.length;
+  const render = (): string =>
+    [...head, ...rows.slice(0, listed), ...more(listed), ...tail].join("\n");
+  let body = render();
+  while (body.length > maxChars && listed > 0) {
+    listed--;
+    body = render();
+  }
+  return body;
 }

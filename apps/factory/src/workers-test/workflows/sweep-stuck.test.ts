@@ -1,9 +1,10 @@
 /**
  * The sweep's stuck runs in workerd: the live path from a board's `status.json` and a build
  * agent's progress record, through the one filing helper (`src/filing/step.ts`), to the issue a
- * writer reads. What is shown here is that each stuck run opens its own issue, with no day's cap;
- * a repeat of the same run opens no second issue; and the issue closes once the run has ended,
- * which is what the object's record of the filed runs is for.
+ * writer reads. What is shown here is that each stuck run of its own cause opens its own issue,
+ * with no day's cap, and runs stuck in one stage share one; a repeat of the same run opens no
+ * second issue; and the issue closes once every run it lists has ended, which is what the
+ * object's record of the filed runs is for.
  *
  * The rules themselves — each stage's limit, what a run waiting for a slot looks like, and the
  * tasks a `status.json` names — are unit-tested beside them (`src/sweep/stuck.test.ts`).
@@ -294,6 +295,52 @@ describe("the sweep's stuck runs in workerd", () => {
       expect(closed.state).toBe("closed");
       expect(closed.stateReason).toBe("completed");
     }
+    expect(await filing().getRecord("stuck")).toEqual([]);
+  });
+
+  it("files two runs stuck in one stage as one issue, and closes it once both have ended", async () => {
+    // One cause, two runs: both sit in their implement turn, as a model outage leaves them.
+    await seedRepository(configText());
+    await filing().putBoard({ issue: BOARD, revision: 1, approved: BOARD_SHA });
+    await seedBoard();
+    await seedProgress(BUILDING, running(BUILDING));
+    await seedProgress(FIXING, running(FIXING, { stage: "implementing" }));
+
+    const first = swept(await sweep(TICK));
+    expect(created()).toBe(1);
+    expect(first.stuck.filed).toHaveLength(1);
+    const [issue] = first.stuck.filed;
+    for (const task of [BUILDING, FIXING]) {
+      expect((await filing().keyed(keyOf(task)))?.issue).toBe(issue);
+    }
+    const filed = fakeGitHub().issue(issue!)!;
+    expect(filed.title).toBe("Factory: several runs are stuck");
+    expect(filed.body).toContain("Runs (2):");
+    expect(filed.body).toContain(runOf(BUILDING));
+    expect(filed.body).toContain(runOf(FIXING));
+    expect(filed.comments).toHaveLength(0);
+
+    // One run ends: the issue still lists a run that is stuck, so it stays open.
+    await seedProgress(
+      BUILDING,
+      running(BUILDING, { end: { kind: "pr-opened", pr: 6 }, endedAt: TICK + HOUR }),
+    );
+    const half = swept(await sweep(TICK + HOUR));
+    expect(half.stuck.closed).toEqual([]);
+    expect(fakeGitHub().issue(issue!)!.state).toBe("open");
+
+    // The other ends too: the next sweep closes the issue, once.
+    await seedProgress(
+      FIXING,
+      running(FIXING, {
+        stage: "implementing",
+        end: { kind: "pr-opened", pr: 5 },
+        endedAt: TICK + 2 * HOUR,
+      }),
+    );
+    const ended = swept(await sweep(TICK + 2 * HOUR));
+    expect(ended.stuck.closed).toEqual([issue]);
+    expect(fakeGitHub().issue(issue!)!.state).toBe("closed");
     expect(await filing().getRecord("stuck")).toEqual([]);
   });
 

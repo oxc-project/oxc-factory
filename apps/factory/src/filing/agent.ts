@@ -8,6 +8,10 @@
  * - the boards the sweep watches, by direction issue (`boards()`, `putBoard()`, `removeBoard()`);
  * - the key's pending open, which makes an open safe on a step retry and with two callers, and
  *   the issue's pending comment or reopen, which does the same for a repeat (`decide()`);
+ * - one group per cause (`./group.ts`): the issue that covers every report of that cause, the runs
+ *   it lists, and the lease of the one caller that writes it (`group()`, `groupSnapshot()`,
+ *   `groupSynced()`). The object is single-threaded, so of two reports of one cause asked at
+ *   once, the second finds the first's group and joins it instead of opening a second issue;
  * - the records the later tasks keep, by name: the red main (t05), the queue's commands (t12)
  *   (`getRecord()`, `putRecord()`);
  * - the red-main record: the last read of the default branch's head and the hold it sets
@@ -33,11 +37,15 @@ import {
 } from "./command.ts";
 import {
   filingDecision,
+  sameCaller,
   type FilingAnswer,
   type FilingAsk,
+  type FilingCaller,
+  type OpenedGroup,
   type PendingNote,
   type PendingOpen,
 } from "./decide.ts";
+import { groupCause, GROUP_LEASE_MS, type FilingGroup } from "./group.ts";
 import { mainHeld as heldRecord, recordMainRead, type MainRead, type MainRecord } from "./main.ts";
 import { reportKey, type FilingRepos, type Report } from "./report.ts";
 
@@ -56,6 +64,9 @@ const PENDING_PREFIX = "pending:";
 /** The prefix of an issue's pending comment or reopen, by `repo#issue` (`notedKey()`). */
 const NOTING_PREFIX = "noting:";
 
+/** The prefix of a cause's group (`groupCause()`). */
+const GROUP_PREFIX = "group:";
+
 /** The prefix of the records the later tasks keep. */
 const RECORD_PREFIX = "record:";
 
@@ -67,6 +78,11 @@ export interface KeyedIssueRecord {
   /** The repository the issue is in, as the step that opened or adopted it reported. */
   repo: string;
   issue: number;
+  /**
+   * The caller that joined the key to its group's issue, so its retry joins again instead of
+   * commenting; absent for a key that opened, adopted or commented on its issue alone.
+   */
+  by?: FilingCaller | undefined;
 }
 
 /** A board the sweep watches: its direction issue, its revision and the sha its approval named. */
@@ -80,7 +96,16 @@ export interface BoardRecord {
 }
 
 /** What a step asks `decide()`: everything a decision needs but the object's own records. */
-export type FilingAskInput = Omit<FilingAsk, "ledger" | "pending" | "notes" | "repos">;
+export type FilingAskInput = Omit<
+  FilingAsk,
+  "ledger" | "pending" | "notes" | "repos" | "group" | "keyedBy"
+>;
+
+/** What `filed()` answers: whether the group's issue must list members that joined meanwhile. */
+export interface FiledAnswer {
+  /** True when the step holds the group's lease and its body shows fewer members than joined. */
+  resync: boolean;
+}
 
 /**
  * The repositories a report files in: the factory's own (`FACTORY_REPO`), and the one the run
@@ -115,14 +140,32 @@ export class FilingAgent extends DurableObject<Env> {
     const ledger = await this.ledger();
     const pending = await this.ctx.storage.get<PendingOpen>(`${PENDING_PREFIX}${key}`);
     const notes = await this.#notes(ask.now);
+    const cause = groupCause(ask.report);
+    const group = cause === null ? null : await this.group(cause);
+    const keyedRecord = await this.keyed(key);
     const answer = filingDecision({
       ...ask,
       repos: reposOf(this.env, ask.report),
       ledger,
       pending: pending ?? null,
       notes,
+      group,
+      keyedBy: keyedRecord?.by ?? null,
     });
     if (answer.decision !== null) {
+      if (answer.group !== undefined) {
+        await this.ctx.storage.put(`${GROUP_PREFIX}${answer.group.cause}`, answer.group);
+      }
+      const decision = answer.decision;
+      if (decision.action === "join" && decision.issue !== null) {
+        // The key maps to its group's issue now, so a repeat of it comments there, once a day.
+        const record: KeyedIssueRecord = {
+          repo: decision.repo,
+          issue: decision.issue,
+          by: ask.caller,
+        };
+        await this.ctx.storage.put(`${KEYED_PREFIX}${key}`, record);
+      }
       await this.ctx.storage.put(LEDGER_KEY, answer.decision.ledger);
       if (answer.pending === null) {
         await this.ctx.storage.delete(`${PENDING_PREFIX}${key}`);
@@ -165,8 +208,13 @@ export class FilingAgent extends DurableObject<Env> {
     repo: string;
     issue: number;
     noted?: number | undefined;
-  }): Promise<void> {
+    /** The group the step opened the issue for, with the caller that opened it. */
+    group?: OpenedGroup | undefined;
+    caller?: FilingCaller | undefined;
+    now?: number | undefined;
+  }): Promise<FiledAnswer> {
     const record: KeyedIssueRecord = { repo: input.repo, issue: input.issue };
+    if (input.group !== undefined && input.caller !== undefined) record.by = input.caller;
     await this.ctx.storage.put(`${KEYED_PREFIX}${input.key}`, record);
     await this.ctx.storage.delete(`${PENDING_PREFIX}${input.key}`);
     await this.ctx.storage.delete(`${NOTING_PREFIX}${notedKey(input)}`);
@@ -177,6 +225,96 @@ export class FilingAgent extends DurableObject<Env> {
         noteIssue(ledger, { repo: input.repo, issue: input.issue }, input.noted),
       );
     }
+    if (input.group === undefined) return { resync: false };
+    return await this.#groupOpened(input.group, input.repo, input.issue, input.caller, input.now);
+  }
+
+  /**
+   * Records the issue a group's open created or adopted: every member that joined while it was
+   * being opened now maps to it, and the opener keeps the lease only when the body it wrote shows
+   * fewer members than joined (`resync`), to list them; otherwise the lease is released.
+   */
+  async #groupOpened(
+    opened: OpenedGroup,
+    repo: string,
+    issue: number,
+    caller: FilingCaller | undefined,
+    now: number | undefined,
+  ): Promise<FiledAnswer> {
+    const group = await this.group(opened.cause);
+    if (group === null || group.id !== opened.id) return { resync: false };
+    for (const waiting of group.waiting) {
+      const record: KeyedIssueRecord = { repo, issue, by: waiting.caller };
+      await this.ctx.storage.put(`${KEYED_PREFIX}${waiting.key}`, record);
+    }
+    const shown = Math.max(group.shown, opened.shown);
+    const resync = shown < group.count && caller !== undefined;
+    const next: FilingGroup = {
+      ...group,
+      repo,
+      issue,
+      shown,
+      waiting: [],
+      lease:
+        resync && caller !== undefined
+          ? { caller, leaseUntil: (now ?? Date.now()) + GROUP_LEASE_MS }
+          : null,
+    };
+    await this.ctx.storage.put(`${GROUP_PREFIX}${group.cause}`, next);
+    return { resync };
+  }
+
+  /** The group of `cause` as it is, or null when the object holds none. */
+  async group(cause: string): Promise<FilingGroup | null> {
+    return (await this.ctx.storage.get<FilingGroup>(`${GROUP_PREFIX}${cause}`)) ?? null;
+  }
+
+  /**
+   * The group `id` of `cause`, for `caller` to write its issue's run list: null when the group is
+   * another one now, its issue is not known, or another caller holds its lease. A lease that
+   * passed is taken over, and the caller's own is extended.
+   */
+  async groupSnapshot(input: {
+    cause: string;
+    id: string;
+    caller: FilingCaller;
+    now: number;
+  }): Promise<FilingGroup | null> {
+    const group = await this.group(input.cause);
+    if (group === null || group.id !== input.id || group.issue === null) return null;
+    const lease = group.lease;
+    if (lease !== null && lease.leaseUntil > input.now && !sameCaller(lease.caller, input.caller)) {
+      return null;
+    }
+    const next: FilingGroup = {
+      ...group,
+      lease: { caller: input.caller, leaseUntil: input.now + GROUP_LEASE_MS },
+    };
+    await this.ctx.storage.put(`${GROUP_PREFIX}${group.cause}`, next);
+    return next;
+  }
+
+  /**
+   * Records that `caller` wrote the group's issue with `shown` members listed, and answers whether
+   * that is all of them: then its lease is released; else it keeps the lease and writes again.
+   */
+  async groupSynced(input: {
+    cause: string;
+    id: string;
+    caller: FilingCaller;
+    shown: number;
+  }): Promise<boolean> {
+    const group = await this.group(input.cause);
+    if (group === null || group.id !== input.id) return true;
+    const shown = Math.max(group.shown, input.shown);
+    const done = shown >= group.count;
+    const mine = group.lease !== null && sameCaller(group.lease.caller, input.caller);
+    await this.ctx.storage.put(`${GROUP_PREFIX}${group.cause}`, {
+      ...group,
+      shown,
+      lease: done && mine ? null : group.lease,
+    });
+    return done || !mine;
   }
 
   /** The boards the sweep watches, by direction issue, oldest issue number first. */

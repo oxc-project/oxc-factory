@@ -15,6 +15,7 @@ import {
   runningTasks,
   stageLimits,
   stuckKey,
+  stuckCloseVerdicts,
   stuckRecord,
   TRANSIENT_WAIT_MS,
   type StuckConfig,
@@ -304,5 +305,31 @@ describe("the stuck-run record", () => {
       runs: [run({ end: { kind: "pr-opened", pr: 12 }, endedAt: 5 })],
     };
     expect(runEnded(ended, RUN)).toBe(true);
+  });
+});
+
+describe("stuckCloseVerdicts", () => {
+  const run = (task: string, issue = ISSUE): StuckRun => ({ issue, task, run: `${RUN}-${task}` });
+  const filed = (issue: number) => ({ repo: REPO, issue });
+
+  it("closes a group's issue only once every run it lists has ended", () => {
+    const one = { run: run("t01"), ended: true, keyed: filed(40) };
+    const two = { run: run("t02"), ended: false, keyed: filed(40) };
+    expect(stuckCloseVerdicts(REPO, [one, two])).toEqual(["waiting", "none"]);
+    expect(stuckCloseVerdicts(REPO, [one, { ...two, ended: true }])).toEqual([
+      "close",
+      "duplicate",
+    ]);
+  });
+
+  it("closes each run's own issue, and never the board's direction issue", () => {
+    expect(
+      stuckCloseVerdicts(REPO, [
+        { run: run("t01"), ended: true, keyed: filed(40) },
+        { run: run("t02"), ended: true, keyed: filed(41) },
+        { run: run("t03"), ended: true, keyed: filed(ISSUE) },
+        { run: run("t04"), ended: true, keyed: null },
+      ]),
+    ).toEqual(["close", "close", "own-issue", "none"]);
   });
 });

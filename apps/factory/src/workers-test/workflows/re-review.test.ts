@@ -1210,7 +1210,7 @@ describe("a re-review of a fix round's head", () => {
       run: reviewRunId(params),
       why: "sandbox",
     });
-    expect(await filingAgent(env, REPO).keyed(reportKey(report))).toEqual({
+    expect(await filingAgent(env, REPO).keyed(reportKey(report))).toMatchObject({
       repo: REPO,
       issue: filed[0],
     });

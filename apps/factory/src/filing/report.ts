@@ -177,6 +177,11 @@ export interface StuckReport {
   run: string;
   /** The agent whose run is stuck, for the website's page. */
   agent: RunAgent;
+  /**
+   * The stage the run sits in (`RunProgress.stage`), which its group's cause names
+   * (`reportCause()` in `./group.ts`); not part of the key. Absent from a report made before.
+   */
+  stage?: string | undefined;
 }
 
 /**
@@ -203,6 +208,11 @@ export interface UnansweredReport {
   comment: number | null;
   /** The run the queue started for it: what the key names when the command has no comment. */
   run: string;
+  /**
+   * The queue that took it (`review`, `captain` or `rebase`), which its group's cause names
+   * (`reportCause()` in `./group.ts`); not part of the key. Absent from a report made before.
+   */
+  agent?: string | undefined;
 }
 
 /** One problem the factory found, as the filing step handles it. */
@@ -409,6 +419,7 @@ export function stuckRunReport(input: {
   task: string;
   run: string;
   agent: RunAgent;
+  stage?: string | undefined;
 }): StuckReport {
   return { kind: "stuck", ...input };
 }
@@ -432,6 +443,7 @@ export function unansweredCommandReport(input: {
   issue: number;
   comment: number | null;
   run: string;
+  agent?: string | undefined;
 }): UnansweredReport {
   return { kind: "command", ...input };
 }

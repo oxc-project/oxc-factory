@@ -16,6 +16,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { filingAgent } from "../../agents.ts";
+import type { FailureWhy } from "../../build/progress.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { DEFAULT_CONFIG, type RepositoryConfig } from "../../environment.ts";
 import type { FilingAgent, FilingAskInput } from "../../filing/agent.ts";
@@ -34,6 +35,7 @@ import {
   type Report,
 } from "../../filing/report.ts";
 import { fileReport, type FilingStepInput, type FilingStepResult } from "../../filing/step.ts";
+import { GROUP_WINDOW_MS } from "../../filing/group.ts";
 import { filedMarker } from "../../filing/text.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import { fakeGitHub } from "../fakes/github.ts";
@@ -52,6 +54,9 @@ const CONFIG: RepositoryConfig = {
   agents: { ...DEFAULT_CONFIG.agents, self_filing: true },
 };
 
+/** The failure most tests file: one cause, whatever the issue. */
+const VERIFY_ERROR: FailureWhy = { kind: "error", step: "verify", timeout: false };
+
 /** The caller of one step of one run. */
 const CALLER: FilingCaller = { run: "build-1-aaaaaaaa", step: "file-failure" };
 
@@ -65,15 +70,15 @@ function caller(run: string, step = "file-failure"): FilingCaller {
   return { run, step };
 }
 
-/** A build failure on issue `issue`, of the kind the scheduler files. */
-function failure(issue: number): Report {
+/** A build failure on issue `issue`, of the kind the scheduler files: an error in `verify`. */
+function failure(issue: number, why: FailureWhy = VERIFY_ERROR): Report {
   const report = buildFailureReport({
     repo: REPO,
     issue,
     task: "t01",
     rev: REV,
     run: `build-${issue}-aaaaaaaa`,
-    why: { kind: "error", step: "verify", timeout: false },
+    why,
     base: null,
   });
   if (report === null) throw new Error("expected a report");
@@ -209,14 +214,40 @@ describe("the filing object", () => {
     expect(answer.decision?.action === "reopen" && answer.decision.issue).toBe(12);
   });
 
-  it("sets no daily cap: every new key of any kind opens its own issue", async () => {
-    for (let index = 0; index < 30; index++) {
-      expect((await filing().decide(ask(failure(index + 1)))).decision?.action).toBe("open");
+  it("sets no daily cap: every new cause of any kind opens its own issue", async () => {
+    const steps = ["verify", "implement", "prepare", "pull-request", "record", "self-review"];
+    for (const [index, step] of steps.entries()) {
+      const report = failure(index + 1, { kind: "error", step, timeout: false });
+      const answer = await filing().decide(ask(report, { caller: caller(`build-${index}`) }));
+      expect(answer.decision?.action).toBe("open");
     }
     expect((await filing().decide(ask(mainRedReport(REPO)))).decision?.action).toBe("open");
     expect((await filing().decide(ask(stuck("build-2")))).decision?.action).toBe("open");
-    expect((await filing().decide(ask(stuck("build-3")))).decision?.action).toBe("open");
     expect(await filing().ledger()).toEqual({ day: ledgerDay(NOW), noted: {} });
+  });
+
+  it("joins a report of the same cause to the cause's group instead of opening another", async () => {
+    const first = await filing().decide(ask(failure(1)));
+    expect(first.decision?.action).toBe("open");
+    // A second run's report while the first is still opening: it waits in the group, no issue.
+    const second = await filing().decide(ask(failure(2), { caller: caller("build-2-bbbbbbbb") }));
+    expect(second.decision).toMatchObject({ action: "join", issue: null, sync: false });
+    const group = first.decision?.action === "open" ? first.decision.group : undefined;
+    expect(group).toBeDefined();
+    // The open reports its issue: the waiting member maps to it, and its body lists one of two.
+    const filed = await filing().filed({
+      key: reportKey(failure(1)),
+      repo: REPO,
+      issue: 31,
+      group,
+      caller: CALLER,
+      now: NOW,
+    });
+    expect(filed).toEqual({ resync: true });
+    expect((await filing().keyed(reportKey(failure(2))))?.issue).toBe(31);
+    const stored = await filing().group(group!.cause);
+    expect(stored).toMatchObject({ issue: 31, count: 2, shown: 1, waiting: [] });
+    expect(stored?.lease?.caller).toEqual(CALLER);
   });
 
   it("reads a ledger stored under the old day's cap as its day and notes alone", async () => {
@@ -544,6 +575,110 @@ describe("the filing step", () => {
     const result = await file({ report });
     expect(result.decision?.action).toBe("open");
     expect(created()).toHaveLength(1);
+  });
+
+  it("lists two builds of one cause in one issue: two rows, and no comment", async () => {
+    const first = await file({ report: failure(225) });
+    expect(first.decision?.action).toBe("open");
+    const second = await file({ report: failure(226), caller: caller("build-226-bbbbbbbb") });
+    expect(second.decision).toMatchObject({ action: "join", issue: first.issue, sync: true });
+    expect(second.issue).toBe(first.issue);
+    expect(created()).toHaveLength(1);
+    const issue = fakeGitHub().issue(first.issue ?? 0);
+    expect(issue?.comments).toHaveLength(0);
+    expect(issue?.title).toBe("Factory: several builds failed (error)");
+    expect(issue?.body).toContain("Runs (2):");
+    expect(issue?.body).toContain("build-225-aaaaaaaa");
+    expect(issue?.body).toContain("build-226-aaaaaaaa");
+    // Each member's own key maps to the issue, so its repeat is that key's, once a day.
+    expect((await filing().keyed(reportKey(failure(226))))?.issue).toBe(first.issue);
+    const repeat = await file({
+      report: failure(226),
+      caller: caller("build-226-cccccccc"),
+      now: NOW + 60_000,
+    });
+    expect(repeat.decision?.action).toBe("comment");
+    expect(created()).toHaveLength(1);
+  });
+
+  it("answers a join whose edit failed with the join again on the step's retry", async () => {
+    const first = await file({ report: failure(225) });
+    const other = caller("build-226-bbbbbbbb");
+    fakeGitHub().failNext("PATCH", `/${REPO}/issues/${first.issue}`);
+    await expect(file({ report: failure(226), caller: other })).rejects.toThrow();
+    const retry = await file({ report: failure(226), caller: other });
+    expect(retry.decision?.action).toBe("join");
+    const issue = fakeGitHub().issue(first.issue ?? 0);
+    expect(issue?.comments).toHaveLength(0);
+    expect(issue?.body).toContain("Runs (2):");
+  });
+
+  it("opens a second issue for a build that failed of another cause", async () => {
+    const first = await file({ report: failure(225) });
+    const second = await file({
+      report: failure(226, { kind: "sandbox-lost" }),
+      caller: caller("build-226-bbbbbbbb"),
+    });
+    expect(second.decision?.action).toBe("open");
+    expect(second.issue).not.toBe(first.issue);
+    expect(created()).toHaveLength(2);
+  });
+
+  it("opens a new issue once the cause's group had no new member for its window", async () => {
+    const first = await file({ report: failure(225) });
+    const later = await file({
+      report: failure(226),
+      caller: caller("build-226-bbbbbbbb"),
+      now: NOW + GROUP_WINDOW_MS + 1,
+    });
+    expect(later.decision?.action).toBe("open");
+    expect(later.issue).not.toBe(first.issue);
+    expect(created()).toHaveLength(2);
+    expect(fakeGitHub().issue(first.issue ?? 0)?.body).toContain("Runs (1):");
+  });
+
+  it("opens a new issue once the cause's group's issue was closed", async () => {
+    const first = await file({ report: failure(225) });
+    const closed = fakeGitHub().issue(first.issue ?? 0)!;
+    closed.state = "closed";
+    closed.stateReason = "not_planned";
+    closed.closedAt = new Date(NOW - 1000).toISOString();
+    const later = await file({ report: failure(226), caller: caller("build-226-bbbbbbbb") });
+    expect(later.decision?.action).toBe("open");
+    expect(created()).toHaveLength(2);
+  });
+
+  it("files two reports of one cause that arrive at once as one issue listing both", async () => {
+    const [one, two] = await Promise.all([
+      file({ report: failure(225) }),
+      file({ report: failure(226), caller: caller("build-226-bbbbbbbb") }),
+    ]);
+    expect(created()).toHaveLength(1);
+    expect(new Set([one.decision?.action, two.decision?.action])).toEqual(
+      new Set(["join", "open"]),
+    );
+    const number = one.decision?.action === "open" ? one.issue : two.issue;
+    const issue = fakeGitHub().issue(number ?? 0);
+    expect(issue?.body).toContain("Runs (2):");
+    expect(issue?.comments).toHaveLength(0);
+    for (const report of [failure(225), failure(226)]) {
+      expect((await filing().keyed(reportKey(report)))?.issue).toBe(number);
+    }
+  });
+
+  it("lists a report that joined while the issue was being opened, once it is", async () => {
+    // The first caller is told to open, and has not created the issue yet.
+    const opening = await filing().decide(ask(failure(225)));
+    expect(opening.decision?.action).toBe("open");
+    const waiting = await file({ report: failure(226), caller: caller("build-226-bbbbbbbb") });
+    expect(waiting.decision).toMatchObject({ action: "join", issue: null });
+    expect(created()).toHaveLength(0);
+    // The first caller's step goes on: one issue, listing both.
+    const opened = await file({ report: failure(225) });
+    expect(opened.decision?.action).toBe("open");
+    expect(created()).toHaveLength(1);
+    expect(fakeGitHub().issue(opened.issue ?? 0)?.body).toContain("Runs (2):");
+    expect((await filing().keyed(reportKey(failure(226))))?.issue).toBe(opened.issue);
   });
 
   it("files nothing at all when the repository has agents.self_filing off", async () => {
