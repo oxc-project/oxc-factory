@@ -6,13 +6,12 @@ factory never commits to oxc, so a maintainer copies them into a pull request of
 
 ## What to copy where
 
-| File here           | Goes to oxc                              | What it is                                                                           |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------ |
-| `triage-skill.md`   | `.agents/skills/factory-triage/SKILL.md` | The triage skill in the factory's format, built from the bot's four step files       |
-| `environment.json`  | `.agents/environment.json`               | oxc's toolchain, checks, pull request rules, labels, re-runs, agents and build cache |
-| `policy.json`       | `.agents/policy.json`                    | What the factory's own pull requests may change, and what only a person merges       |
-| `factory-relay.yml` | `.github/workflows/factory-relay.yml`    | The relay that forwards oxc's issue and pull request events to the factory           |
-| `labels.md`         | nothing: create the labels it lists      | The factory's `triage:` labels, and the bot's labels to retire at cutover            |
+| File here          | Goes to oxc                              | What it is                                                                           |
+| ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------ |
+| `triage-skill.md`  | `.agents/skills/factory-triage/SKILL.md` | The triage skill in the factory's format, built from the bot's four step files       |
+| `environment.json` | `.agents/environment.json`               | oxc's toolchain, checks, pull request rules, labels, re-runs, agents and build cache |
+| `policy.json`      | `.agents/policy.json`                    | What the factory's own pull requests may change, and what only a person merges       |
+| `labels.md`        | nothing: create the labels it lists      | The factory's `triage:` labels, and the bot's labels to retire at cutover            |
 
 `triage-skill.md` goes beside the bot's skill, not over it. The bot's action loads the skill named
 `triage` from `.agents/skills/triage/`, with a `step` argument, so the shadow week needs both:
@@ -30,23 +29,14 @@ files.
 
 ## Apply steps
 
-1. **Copy the four files** into oxc as the table says, in one pull request.
+1. **Copy the three files** into oxc as the table says, in one pull request.
 2. **Create the labels** in [`labels.md`](labels.md). The factory creates its nine state labels on
    the first run that writes to GitHub, but not `triage: skip`, and it removes the bot's other
    `triage:` labels from the issues it triages.
-3. **Secrets and variable on oxc.** In the repository's settings, or with the GitHub CLI:
-
-   ```bash
-   gh secret set FACTORY_WEBHOOK_SECRET -R oxc-project/oxc    # the factory's webhook secret
-   gh secret set CF_ACCESS_CLIENT_ID -R oxc-project/oxc        # only if Access fronts the Worker
-   gh secret set CF_ACCESS_CLIENT_SECRET -R oxc-project/oxc    # only if Access fronts the Worker
-   gh variable set FACTORY_URL -R oxc-project/oxc --body https://factory.<subdomain>.workers.dev
-   ```
-
-   `FACTORY_WEBHOOK_SECRET` signs every delivery, so it must be the same secret the factory
-   verifies with. The Access pair is the service token of the Access application in front of the
-   factory's `/webhook`, `/run` and `/triage` paths; leave both out when the Worker is not behind
-   Access. `FACTORY_URL` is the Worker's URL.
+3. **No workflow, secret or variable on oxc.** oxc copies no relay: installing the
+   `oxc-factory` App on oxc (step 5) is how its issue, comment and pull request events reach the
+   factory. The App delivers them to `https://oxc-factory-agents.void.app/webhook`, signed with
+   its own webhook secret, which the factory holds.
 
 4. **Nothing to change in the factory.** No binding lists the repositories the factory serves: it
    serves oxc once the App is installed there (step 5) and `.agents/environment.json` is on oxc's
@@ -56,8 +46,10 @@ files.
    `https://oxc-factory.void.app/plans/oxc-project/oxc/<issue>`, works with no website change.
    The build cache needs a `BUILD_CACHE` R2 bucket on the deployment. Today's deployment binds
    none, so a warm logs `status: "unbound"` and nothing is cached until someone binds one.
-5. **The App's permissions on oxc.** Install the `oxc-factory` App on oxc with the permissions it
-   has on oxc-factory, and check the ones the factory relies on:
+5. **The App on oxc.** Install the `oxc-factory` App on oxc with the permissions it has on
+   oxc-factory. Its webhook subscriptions (**Issues**, **Issue comment**, **Pull request** and
+   **Pull request review comment**) are the App's, so they cover oxc once it is installed. Check
+   the permissions the factory relies on:
    - **Workflows**: write, so the App may push a branch that touches `.github/workflows/`; the
      factory's own pull requests leave that path alone;
    - **Checks** and **Commit statuses**: read, so the review agent waits for oxc's CI before it
@@ -80,8 +72,8 @@ files.
      description should be the factory's;
    - keep the bot installed for nothing else, or uninstall it.
 
-The pack adds no runner workflow: the sandbox stays a Cloudflare container, and #236 covers a
-GitHub-hosted runner.
+The pack adds no runner workflow: the sandbox stays the deployment's own, the Void platform's
+sandbox, and #236 covers a GitHub-hosted runner, which a Void deployment cannot allow yet.
 
 ## What the config sets, and why
 

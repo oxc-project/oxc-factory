@@ -1,4 +1,4 @@
-import type { InstanceStatus } from "../server/cloudflare.ts";
+import type { InstanceStatus } from "../server/factory-api.ts";
 
 const TONE: Record<string, "ok" | "bad" | "busy" | "idle"> = {
   complete: "ok",

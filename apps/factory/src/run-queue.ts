@@ -48,7 +48,7 @@ class RunStateUnknown extends Error {}
  * params.
  */
 export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
-  /** The Workflow binding the runs use, e.g. `TRIAGE_WORKFLOW`. */
+  /** The Workflow binding the runs use, e.g. `WORKFLOW_TRIAGE`. */
   protected abstract readonly workflow: string;
   /** Prefixes the queue's log events: `<agent>-started`, `<agent>-queued`, ... */
   protected abstract readonly agentName: string;

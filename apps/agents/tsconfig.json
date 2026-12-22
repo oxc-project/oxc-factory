@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "paths": {
+      "factory/worker": ["./src/factory-worker.d.ts"],
+      "factory/void-sandbox": ["./src/factory-void-sandbox.d.ts"],
+      "factory/log": ["./src/factory-log.d.ts"]
+    }
+  },
+  "include": [
+    "durable-objects",
+    "workflows",
+    "routes",
+    "crons",
+    "src",
+    "env.ts",
+    "void.config.ts",
+    ".void"
+  ]
+}

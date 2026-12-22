@@ -46,7 +46,7 @@ const TRIAGE_DELIVERY = "44444444-4444-4444-8444-444444444444";
 const AMEND_DELIVERY = "55555555-5555-4555-8555-555555555555";
 const MAINTAINER = { login: "maintainer", type: "User" };
 /** The Workflows a webhook delivery can start; nothing else runs work of its own. */
-const WORKFLOWS = ["PLAN_WORKFLOW", "REVIEW_WORKFLOW", "REBASE_WORKFLOW", "TRIAGE_WORKFLOW"];
+const WORKFLOWS = ["WORKFLOW_PLAN", "WORKFLOW_REVIEW", "WORKFLOW_REBASE", "WORKFLOW_TRIAGE"];
 
 /** An `issues.labeled` delivery adding `plan: run` to issue `ISSUE`, before a test bends it. */
 function planLabeled(): WebhookPayload {
@@ -149,7 +149,7 @@ describe("POST /webhook in the Workers runtime", () => {
       deliveryId: PLAN_DELIVERY,
       labeler: "maintainer",
     };
-    const run = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(trigger));
+    const run = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(trigger));
 
     const response = await post({
       event: "issues",
@@ -191,7 +191,7 @@ describe("POST /webhook in the Workers runtime", () => {
       comment: comment.id,
       sha256: planCommandSha256(body),
     };
-    const run = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(trigger));
+    const run = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(trigger));
 
     const response = await post({
       event: "issue_comment",
@@ -264,9 +264,9 @@ describe("POST /webhook in the Workers runtime", () => {
       deliveryId: MERGE_DELIVERY,
       labeler: "maintainer",
     };
-    const run = await trackRun<RebaseTrigger>("REBASE_WORKFLOW", rebaseRunId(trigger));
+    const run = await trackRun<RebaseTrigger>("WORKFLOW_REBASE", rebaseRunId(trigger));
     introspectors = await Promise.all(
-      ["PLAN_WORKFLOW", "REVIEW_WORKFLOW"].map(async (workflow) => await trackAll(workflow)),
+      ["WORKFLOW_PLAN", "WORKFLOW_REVIEW"].map(async (workflow) => await trackAll(workflow)),
     );
 
     const response = await post({
@@ -301,7 +301,7 @@ describe("POST /webhook in the Workers runtime", () => {
     );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
     const trigger: TriageTrigger = { issue: ISSUE, kind: "opened", deliveryId: TRIAGE_DELIVERY };
-    const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
+    const run = await trackRun<TriageTrigger>("WORKFLOW_TRIAGE", triageRunId(trigger));
 
     const routed = await post({
       event: "issues",
@@ -377,7 +377,7 @@ describe("POST /webhook in the Workers runtime", () => {
       deliveryId: TRIAGE_DELIVERY,
       commenter: "bob",
     };
-    const run = await trackRun<TriageTrigger>("TRIAGE_WORKFLOW", triageRunId(trigger));
+    const run = await trackRun<TriageTrigger>("WORKFLOW_TRIAGE", triageRunId(trigger));
 
     const routed = await post(comment(TRIAGE_DELIVERY));
     expect(routed.status).toBe(202);
@@ -574,7 +574,8 @@ describe("POST /webhook in the Workers runtime", () => {
       {
         why: "a bot's label",
         payload: { ...planLabeled(), sender: { login: "oxc-factory[bot]", type: "Bot" } },
-        reason: "sender oxc-factory[bot] is a bot",
+        // Turned away before any route, as the relay the App's webhook replaced did.
+        reason: "sent by a bot",
       },
       {
         why: "an action no route lists",
@@ -607,7 +608,7 @@ describe("POST /triage in the Workers runtime", () => {
       await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
     );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
-    const runs = await trackAll("TRIAGE_WORKFLOW");
+    const runs = await trackAll("WORKFLOW_TRIAGE");
     introspectors = [runs];
 
     const started = await triage({ issue: ISSUE, repo: SECOND_REPO });
@@ -631,7 +632,7 @@ describe("POST /triage in the Workers runtime", () => {
     expect((await triage({ issue: ISSUE, repo: 7 })).status).toBe(400);
     expect(await runs.get()).toHaveLength(1);
 
-    await (await env.TRIAGE_WORKFLOW.get(answer.id)).terminate();
+    await (await env.WORKFLOW_TRIAGE.get(answer.id)).terminate();
   });
 
   it("triages the factory's own repository when the request names none", async () => {
@@ -641,7 +642,7 @@ describe("POST /triage in the Workers runtime", () => {
       await github.seedCommit({ message: "Seed", files: { "README.md": "" } }),
     );
     github.seedIssue({ number: ISSUE, title: "It crashes on a large file", labels: [] });
-    const runs = await trackAll("TRIAGE_WORKFLOW");
+    const runs = await trackAll("WORKFLOW_TRIAGE");
     introspectors = [runs];
 
     const started = await triage({ issue: ISSUE });
@@ -655,6 +656,6 @@ describe("POST /triage in the Workers runtime", () => {
       url: expect.stringContaining(`/repos/${REPO}/issues/${ISSUE}`),
     });
 
-    await (await env.TRIAGE_WORKFLOW.get(answer.id)).terminate();
+    await (await env.WORKFLOW_TRIAGE.get(answer.id)).terminate();
   });
 });

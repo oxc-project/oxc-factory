@@ -282,11 +282,11 @@ describe("a sibling's mergeable, read on the advance that records a merge", () =
     };
     // The round's own run is opened first: the advance starts it, and the id `buildRunId()` names.
     const buildRun = await openTracked<BuildTrigger>(
-      "BUILD_WORKFLOW",
+      "WORKFLOW_BUILD",
       buildRunId(conflictRound(approvedSha, siblingHead)),
     );
     const planRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(trigger),
       params: trigger,

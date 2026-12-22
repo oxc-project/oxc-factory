@@ -1,13 +1,10 @@
 /**
- * Reads runs and logs from the Cloudflare API for the pages' server functions and the `/api`
- * routes. Server-only.
+ * Reads runs and logs from the factory's agents app for the pages' server functions and the
+ * `/api` routes. Server-only.
  */
 import { toLogEntry, toRunView } from "../run-log.ts";
 import type { LogEntry, RunSummary, RunView } from "../run-view.ts";
-import { getInstance, listInstances, queryEvents } from "./cloudflare.ts";
-
-/** Margin around a run's start and end when collecting its logs. */
-const LOG_MARGIN_MS = 60_000;
+import { getRun, listInstances } from "./factory-api.ts";
 
 /** An agent's recent runs, newest first. */
 export async function readRuns(workflow: string): Promise<RunSummary[]> {
@@ -27,10 +24,7 @@ export async function readRun(
   workflow: string,
   runId: string,
 ): Promise<{ run: RunView; logs: LogEntry[]; truncated: boolean }> {
-  const instance = await getInstance(workflow, runId);
-  const start = Date.parse(instance.start ?? instance.queued ?? new Date().toISOString());
-  const end = instance.end ? Date.parse(instance.end) : Date.now();
-  const { events, truncated } = await queryEvents(start - LOG_MARGIN_MS, end + LOG_MARGIN_MS);
+  const { instance, events, truncated } = await getRun(workflow, runId);
   const logs = events.flatMap((event) => toLogEntry(event, runId) ?? []);
   return { run: toRunView(instance), logs, truncated };
 }

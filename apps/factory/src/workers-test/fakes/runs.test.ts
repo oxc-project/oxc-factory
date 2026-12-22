@@ -44,7 +44,7 @@ describe("the run driver", () => {
     fakeGitHub().seedIssue({ number: ISSUE, title: "A bug", body: "It breaks.", user: "reporter" });
     const trigger = opened(ISSUE, "delivery-1");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${ISSUE}` },
       id: triageRunId(trigger),
       params: trigger,
@@ -81,7 +81,7 @@ describe("the run driver", () => {
     const missing = ISSUE + 1;
     const trigger = opened(missing, "delivery-2");
     const run = await startRun({
-      workflow: "TRIAGE_WORKFLOW",
+      workflow: "WORKFLOW_TRIAGE",
       agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${missing}` },
       id: triageRunId(trigger),
       params: trigger,

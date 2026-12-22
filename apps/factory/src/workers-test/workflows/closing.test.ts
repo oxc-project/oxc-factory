@@ -234,7 +234,7 @@ describe("the board's pull requests and the issue", () => {
   /** `startRun()`, kept for the test's end. */
   async function openRun(trigger: PlanTrigger): Promise<RunHandle> {
     const run = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(trigger),
       params: trigger,

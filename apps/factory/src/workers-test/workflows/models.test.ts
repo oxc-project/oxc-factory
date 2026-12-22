@@ -101,7 +101,7 @@ async function startPlan(issue: number, modelsFile: string | null): Promise<RunH
     { toolCalls: [{ name: "think_final_answer", args: PLAN }] },
   );
   return startRun({
-    workflow: "PLAN_WORKFLOW",
+    workflow: "WORKFLOW_PLAN",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${issue}` },
     id: planRunId(trigger(issue)),
     params: trigger(issue),

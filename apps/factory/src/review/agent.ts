@@ -28,7 +28,7 @@ const REVIEW_QUEUE_WAIT_MS = 60 * 60_000;
  */
 export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "review";
-  protected readonly workflow = "REVIEW_WORKFLOW";
+  protected readonly workflow = "WORKFLOW_REVIEW";
   protected readonly agentName = "review";
   /** A writer's command is recorded, so the sweep files one whose run never answered it. */
   protected readonly commandLimitMs = REVIEW_RUN_MS + REVIEW_QUEUE_WAIT_MS;

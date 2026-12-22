@@ -1,6 +1,6 @@
 /**
  * The plan Workflow in workerd: full `plan: run`s from load-direction to cleanup, started the way
- * production starts them (through the plan agent, on the real `PLAN_WORKFLOW` binding), with every
+ * production starts them (through the plan agent, on the real `WORKFLOW_PLAN` binding), with every
  * step running over the real Workflows step machinery.
  *
  * This test pins F6 in workerd: `trackSteps()` (`src/plan/track-steps.ts`) used to call a step
@@ -530,7 +530,7 @@ async function publishQuestions(
   ]);
   const trigger = planTrigger(deliveryId);
   const run = await startRun<PlanTrigger>({
-    workflow: "PLAN_WORKFLOW",
+    workflow: "WORKFLOW_PLAN",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
     id: planRunId(trigger),
     params: trigger,
@@ -578,13 +578,13 @@ async function tasksBoardAfterAnswer(input: {
 }): Promise<string> {
   const answer = tickAnswer(input.deliveryId, input.comment, input.sha, "q1", "b", input.at);
   const tasks = tasksTrigger(answer, input.sha);
-  const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+  const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
   fakeModel().answers([
     { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
     { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: input.plan }] },
   ]);
   const answerRun = await startRun<PlanTrigger>({
-    workflow: "PLAN_WORKFLOW",
+    workflow: "WORKFLOW_PLAN",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
     id: planRunId(answer),
     params: answer,
@@ -620,7 +620,7 @@ async function planBoxAndTasks(input: {
     at: input.at,
   });
   const tasks = tasksTrigger(answer, input.sha);
-  const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+  const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
   fakeModel().answers([
     { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: input.round }] },
     ...(input.plan === undefined
@@ -628,7 +628,7 @@ async function planBoxAndTasks(input: {
       : [{ when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: input.plan }] }]),
   ]);
   const answerRun = await startRun<PlanTrigger>({
-    workflow: "PLAN_WORKFLOW",
+    workflow: "WORKFLOW_PLAN",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
     id: planRunId(answer),
     params: answer,
@@ -681,7 +681,7 @@ function startPlan(
   modify?: (m: RunModifier) => Promise<void>,
 ): Promise<RunHandle> {
   return startRun<PlanTrigger>({
-    workflow: "PLAN_WORKFLOW",
+    workflow: "WORKFLOW_PLAN",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
     id: planRunId(trigger),
     params: trigger,
@@ -1000,7 +1000,7 @@ describe("the plan Workflow", () => {
       createdAt: "2026-01-01T00:00:00Z",
     });
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(TRIGGER),
       params: TRIGGER,
@@ -1115,7 +1115,7 @@ describe("the plan Workflow", () => {
       { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: DESIGN_QUESTIONS }] },
     ]);
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(QUESTIONS_RUN),
       params: QUESTIONS_RUN,
@@ -1221,7 +1221,7 @@ describe("the plan Workflow", () => {
   it("writes a bug hand-off's board, which waits for a writer's plan: approved", async () => {
     seedBug();
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
       id: planRunId(BUG_READY),
       params: BUG_READY,
@@ -1279,7 +1279,7 @@ describe("the plan Workflow", () => {
   it("approves a bug board the hand-off approves, and the reconcile starts the build", async () => {
     seedBug();
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
       id: planRunId(BUG_APPROVED),
       params: BUG_APPROVED,
@@ -1337,7 +1337,7 @@ describe("the plan Workflow", () => {
     fakeGitHub().seedBranch(planBranch(BUG_ISSUE), board);
     const withBoard = bugTrigger("triage-78-run-3", true);
     const first = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE}` },
       id: planRunId(withBoard),
       params: withBoard,
@@ -1366,7 +1366,7 @@ describe("the plan Workflow", () => {
     fakeGitHub().seedBranch("main", broken);
     const trigger = { ...bugTrigger("triage-79-run-1", false), issue: BUG_ISSUE + 1 };
     const second = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${BUG_ISSUE + 1}` },
       id: planRunId(trigger),
       params: trigger,
@@ -1385,7 +1385,7 @@ describe("the plan Workflow", () => {
       { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: DESIGN_QUESTIONS }] },
     ]);
     const plan = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(APPROVE_PLAN),
       params: APPROVE_PLAN,
@@ -1406,7 +1406,7 @@ describe("the plan Workflow", () => {
     });
 
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(APPROVE),
       params: APPROVE,
@@ -1453,9 +1453,9 @@ describe("the plan Workflow", () => {
       at,
     });
     const tasks = tasksTrigger(answer, sha);
-    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -1588,9 +1588,9 @@ describe("the plan Workflow", () => {
       at: "2026-12-10T10:00:00Z",
     });
     const tasks = tasksTrigger(answer, sha);
-    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -1632,9 +1632,9 @@ describe("the plan Workflow", () => {
       at,
     });
     const tasks = tasksTrigger(answer, sha);
-    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -1712,9 +1712,9 @@ describe("the plan Workflow", () => {
       at,
     });
     const tasks = tasksTrigger(answer, sha);
-    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -1743,7 +1743,7 @@ describe("the plan Workflow", () => {
     };
     const asked = fakeModel().requests.length;
     const secondRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(second),
       params: second,
@@ -1907,9 +1907,9 @@ describe("the plan Workflow", () => {
     ]);
     const answer = tickAnswer("delivery-81", comment, sha, "q1", "b", "2026-12-13T10:00:00Z");
     const tasks = tasksTrigger(answer, sha);
-    const tasksRun = await trackRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(tasks));
+    const tasksRun = await trackRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(tasks));
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -2542,7 +2542,7 @@ describe("the plan Workflow", () => {
       tip: sha,
     };
     const run = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(unanswered),
       params: unanswered,
@@ -2564,7 +2564,7 @@ describe("the plan Workflow", () => {
       tip: "0".repeat(40),
     };
     const staleRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(stale),
       params: stale,
@@ -2590,7 +2590,7 @@ describe("the plan Workflow", () => {
     ]);
     const plan = planTrigger("delivery-15");
     const planRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(plan),
       params: plan,
@@ -2616,7 +2616,7 @@ describe("the plan Workflow", () => {
       at,
     });
     const answerRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(answer),
       params: answer,
@@ -2681,7 +2681,7 @@ describe("the plan Workflow", () => {
       comment: other.id,
     };
     const replanRun = await startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(quote),
       params: quote,
@@ -2958,7 +2958,7 @@ describe("the plan Workflow", () => {
   /** Starts the run `trigger` names, with the build its reconcile would start mocked. */
   function startHandOff(trigger: PlanTrigger): Promise<RunHandle> {
     return startRun<PlanTrigger>({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${trigger.issue}` },
       id: planRunId(trigger),
       params: trigger,

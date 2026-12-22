@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isForkPullRequest,
+  sentByBot,
   hasLabel,
   isBot,
   isValidDeliveryId,
@@ -53,6 +55,39 @@ describe("isValidDeliveryId", () => {
     expect(isValidDeliveryId("")).toBe(false);
     expect(isValidDeliveryId("a/b")).toBe(false);
     expect(isValidDeliveryId("x".repeat(65))).toBe(false);
+  });
+});
+
+describe("isForkPullRequest", () => {
+  const pr = (head: string | null) => ({
+    repository: { full_name: "oxc-project/oxc" },
+    pull_request: {
+      number: 1,
+      head: { ref: "x", repo: head === null ? null : { full_name: head } },
+    },
+  });
+
+  it("is a pull request event whose head is in another repository, or in none", () => {
+    expect(isForkPullRequest("pull_request", pr("someone/oxc"))).toBe(true);
+    expect(isForkPullRequest("pull_request_target", pr("someone/oxc"))).toBe(true);
+    expect(isForkPullRequest("pull_request", pr(null))).toBe(true);
+  });
+
+  it("is not a same-repository pull request, in any case", () => {
+    expect(isForkPullRequest("pull_request", pr("oxc-project/oxc"))).toBe(false);
+    expect(isForkPullRequest("pull_request", pr("OXC-Project/OXC"))).toBe(false);
+  });
+
+  it("is not a comment, even on a fork's pull request", () => {
+    expect(isForkPullRequest("issue_comment", pr("someone/oxc"))).toBe(false);
+  });
+});
+
+describe("sentByBot", () => {
+  it("is a delivery whose sender is a bot account, by type as the relay checked", () => {
+    expect(sentByBot({ sender: { login: "oxc-factory[bot]", type: "Bot" } })).toBe(true);
+    expect(sentByBot({ sender: { login: "alice", type: "User" } })).toBe(false);
+    expect(sentByBot({})).toBe(false);
   });
 });
 

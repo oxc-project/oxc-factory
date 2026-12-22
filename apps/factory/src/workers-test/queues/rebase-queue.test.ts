@@ -1,6 +1,6 @@
 /**
  * The rebase queue in workerd: `RebaseQueueAgent` (`src/rebase/queue.ts`), the repository's plain
- * Durable Object, against its real storage, the real `REBASE_WORKFLOW` binding and the fake
+ * Durable Object, against its real storage, the real `WORKFLOW_REBASE` binding and the fake
  * GitHub's live answers.
  *
  * The pure decisions are unit-tested in Node (`src/rebase/queue-decision.test.ts`); what is tested
@@ -106,7 +106,7 @@ describe("the rebase queue in workerd", () => {
   it("admits a writer's entry, starts its run, and starts the next entry when the head ends", async () => {
     const queue = await rebaseQueue();
     for (const id of ["rebase-101-d1", "rebase-102-d1"]) {
-      started.push({ workflow: "REBASE_WORKFLOW", id });
+      started.push({ workflow: "WORKFLOW_REBASE", id });
     }
     const pr = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/101`);
 
@@ -115,7 +115,7 @@ describe("the rebase queue in workerd", () => {
       disposition: "started",
       id: "rebase-101-d1",
     });
-    expect(await runIsActive("REBASE_WORKFLOW", "rebase-101-d1")).toBe(true);
+    expect(await runIsActive("WORKFLOW_REBASE", "rebase-101-d1")).toBe(true);
     expect(await queueStorage(queue)).toMatchObject({
       entries: [{ pr: 101, deliveryId: "d1", labeler: "maintainer" }],
       wait: { pr: 101, workflow: "rebase", runId: "rebase-101-d1" },
@@ -134,7 +134,7 @@ describe("the rebase queue in workerd", () => {
       entries: [{ pr: 101 }, { pr: 102, deliveryId: "d1" }],
       wait: { pr: 101, workflow: "rebase", runId: "rebase-101-d1" },
     });
-    expect(await runStatus("REBASE_WORKFLOW", "rebase-102-d1")).toBeNull();
+    expect(await runStatus("WORKFLOW_REBASE", "rebase-102-d1")).toBeNull();
 
     // The head's pull request ended: the entry behind it becomes the head, and its run starts.
     await queue.entryDone(101, "merged");
@@ -143,7 +143,7 @@ describe("the rebase queue in workerd", () => {
       wait: { pr: 102, workflow: "rebase", runId: "rebase-102-d1" },
       ends: [{ pr: 101, outcome: "merged" }],
     });
-    expect(await runIsActive("REBASE_WORKFLOW", "rebase-102-d1")).toBe(true);
+    expect(await runIsActive("WORKFLOW_REBASE", "rebase-102-d1")).toBe(true);
 
     // A replayed report frees the head once, and starts nothing again.
     await queue.entryDone(101, "merged");
@@ -168,12 +168,12 @@ describe("the rebase queue in workerd", () => {
     });
     // It holds no slot, and nothing runs for it.
     expect(await queueStorage(queue)).toMatchObject({ entries: [], wait: null });
-    expect(await runStatus("REBASE_WORKFLOW", "rebase-103-d1")).toBeNull();
+    expect(await runStatus("WORKFLOW_REBASE", "rebase-103-d1")).toBeNull();
   });
 
   it("hands the head entry to a review run, and frees it when the review reports", async () => {
     const queue = await rebaseQueue();
-    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-106-d1" });
+    started.push({ workflow: "WORKFLOW_REBASE", id: "rebase-106-d1" });
     expect((await queue.add(mergeLabel(106, "d1", "maintainer"))).disposition).toBe("started");
 
     // The rebase run handed the pull request to review: the queue waits for the review run now.
@@ -206,7 +206,7 @@ describe("the rebase queue in workerd", () => {
     await runInDurableObject(queue, async (_agent, state) => {
       await state.storage.deleteAll();
     });
-    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-201-d1" });
+    started.push({ workflow: "WORKFLOW_REBASE", id: "rebase-201-d1" });
     const pr = github.hold("GET", `/repos/${SECOND_REPO}/pulls/201`);
 
     // The labeler is checked against the second repository, not the factory's own.
@@ -225,13 +225,13 @@ describe("the rebase queue in workerd", () => {
     // The run it started works on the second repository: its first step reads the pull request
     // there, and the first repository's queue holds nothing of this entry.
     await pr.reached();
-    expect(await runIsActive("REBASE_WORKFLOW", "rebase-201-d1")).toBe(true);
+    expect(await runIsActive("WORKFLOW_REBASE", "rebase-201-d1")).toBe(true);
     expect(await queueStorage(await rebaseQueue())).toMatchObject({ entries: [], wait: null });
   });
 
   it("records a writer's /merge in the filing object, and clears it when the entry ends", async () => {
     const queue = await rebaseQueue();
-    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-111-d1" });
+    started.push({ workflow: "WORKFLOW_REBASE", id: "rebase-111-d1" });
     const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/111`);
     const command: Trigger = {
       pr: 111,
@@ -249,13 +249,13 @@ describe("the rebase queue in workerd", () => {
         issue: 111,
         comment: 8100,
         run: "rebase-111-d1",
-        workflow: "REBASE_WORKFLOW",
+        workflow: "WORKFLOW_REBASE",
         agent: "rebase",
       },
     ]);
 
     // A label's entry is no command: nothing is recorded for it.
-    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-112-d1" });
+    started.push({ workflow: "WORKFLOW_REBASE", id: "rebase-112-d1" });
     expect((await queue.add(mergeLabel(112, "d1", "maintainer"))).disposition).toBe("queued");
     expect((await filing().commands()).map((one) => one.run)).toEqual(["rebase-111-d1"]);
 
@@ -266,7 +266,7 @@ describe("the rebase queue in workerd", () => {
 
   it("records a /merge under the review run it hands the entry to", async () => {
     const queue = await rebaseQueue();
-    started.push({ workflow: "REBASE_WORKFLOW", id: "rebase-113-d1" });
+    started.push({ workflow: "WORKFLOW_REBASE", id: "rebase-113-d1" });
     const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/113`);
     const command: Trigger = {
       pr: 113,
@@ -278,7 +278,7 @@ describe("the rebase queue in workerd", () => {
 
     expect(await queue.add(command)).toEqual({ disposition: "started", id: "rebase-113-d1" });
     await pull.reached();
-    expect((await filing().commands()).map((one) => one.workflow)).toEqual(["REBASE_WORKFLOW"]);
+    expect((await filing().commands()).map((one) => one.workflow)).toEqual(["WORKFLOW_REBASE"]);
 
     // The rebase handed the pull request to its review run: the record moves to the run that now
     // answers the /merge, under the workflow the sweep reads that run's status through. A record
@@ -290,7 +290,7 @@ describe("the rebase queue in workerd", () => {
         issue: 113,
         comment: 8101,
         run: "review-113-abc",
-        workflow: "REVIEW_WORKFLOW",
+        workflow: "WORKFLOW_REVIEW",
         agent: "rebase",
       },
     ]);

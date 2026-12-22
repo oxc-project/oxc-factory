@@ -140,7 +140,7 @@ describe("a rebase run's skills", () => {
     modify: (m: RunModifier) => Promise<void>,
   ): Promise<RunHandle> {
     const run = await startRun({
-      workflow: "REBASE_WORKFLOW",
+      workflow: "WORKFLOW_REBASE",
       agent: { binding: "REBASE_AGENT", name: `${REPO}#${PR}` },
       id: rebaseRunId(params),
       params,

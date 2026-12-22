@@ -362,14 +362,14 @@ describe("a writer's /fix on a build pull request", () => {
 
     const review = fixTrigger(DELIVERY, PR, comment.id, MAINTAINER.login);
     const advance = advanceTrigger(reviewRunId(review), PR, comment.id);
-    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
+    const reviewRun = await openRun<ReviewTrigger>("WORKFLOW_REVIEW", reviewRunId(review));
     const planRun = await openRun<PlanTrigger>(
-      "PLAN_WORKFLOW",
+      "WORKFLOW_PLAN",
       planRunId(advance),
       mockAfterDispatch,
     );
     const buildRun = await openRun<BuildTrigger>(
-      "BUILD_WORKFLOW",
+      "WORKFLOW_BUILD",
       buildRunId(writerRound(approvedSha, comment.id)),
     );
 
@@ -443,9 +443,9 @@ describe("a writer's /fix on a build pull request", () => {
     const comment = github.seedComment(PR, { body: `/fix ${FIX_TEXT}`, user: OUTSIDER.login });
 
     const review = fixTrigger(OUTSIDER_DELIVERY, PR, comment.id, OUTSIDER.login);
-    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
-    const plans = await openAll("PLAN_WORKFLOW");
-    const builds = await openAll("BUILD_WORKFLOW");
+    const reviewRun = await openRun<ReviewTrigger>("WORKFLOW_REVIEW", reviewRunId(review));
+    const plans = await openAll("WORKFLOW_PLAN");
+    const builds = await openAll("WORKFLOW_BUILD");
 
     await post(fixDelivery(OUTSIDER_DELIVERY, PR, comment, OUTSIDER));
 
@@ -481,9 +481,9 @@ describe("a writer's /fix on a build pull request", () => {
 
     const review = fixTrigger(CAP_DELIVERY, PR, comment.id, MAINTAINER.login);
     const advance = advanceTrigger(reviewRunId(review), PR, comment.id);
-    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
-    const planRun = await openRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(advance));
-    const builds = await openAll("BUILD_WORKFLOW");
+    const reviewRun = await openRun<ReviewTrigger>("WORKFLOW_REVIEW", reviewRunId(review));
+    const planRun = await openRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(advance));
+    const builds = await openAll("WORKFLOW_BUILD");
 
     await post(fixDelivery(CAP_DELIVERY, PR, comment, MAINTAINER));
 
@@ -515,9 +515,9 @@ describe("a writer's /fix on a build pull request", () => {
 
     const review = fixTrigger(NO_TASK_DELIVERY, OTHER_PR, comment.id, MAINTAINER.login);
     const advance = advanceTrigger(reviewRunId(review), OTHER_PR, comment.id);
-    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
-    const planRun = await openRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(advance));
-    const builds = await openAll("BUILD_WORKFLOW");
+    const reviewRun = await openRun<ReviewTrigger>("WORKFLOW_REVIEW", reviewRunId(review));
+    const planRun = await openRun<PlanTrigger>("WORKFLOW_PLAN", planRunId(advance));
+    const builds = await openAll("WORKFLOW_BUILD");
 
     await post(fixDelivery(NO_TASK_DELIVERY, OTHER_PR, comment, MAINTAINER));
 

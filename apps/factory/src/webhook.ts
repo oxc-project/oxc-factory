@@ -83,6 +83,29 @@ export interface WebhookPayload {
   };
 }
 
+/**
+ * Whether a pull request event is for a fork's pull request: its head is in another repository,
+ * or in one that is gone. The factory acts on none of these by itself, as the relay workflow it
+ * used before the App's own webhook never forwarded them; a writer's `/review` comment, an
+ * `issue_comment`, still reviews one.
+ */
+export function isForkPullRequest(event: string, payload: WebhookPayload): boolean {
+  if (event !== "pull_request" && event !== "pull_request_target") return false;
+  const pr = payload.pull_request;
+  if (!pr) return false;
+  const head = pr.head?.repo?.full_name?.toLowerCase();
+  return head === undefined || head !== payload.repository?.full_name?.toLowerCase();
+}
+
+/**
+ * Whether a delivery was sent by a bot account (`sender.type` is `Bot`): the App itself, a merge
+ * queue, another integration. The factory acts on none of these, as the Factory relay never
+ * forwarded them; routes may rely on it, such as `routeBuildClosed()` for the App's own merges.
+ */
+export function sentByBot(payload: WebhookPayload): boolean {
+  return payload.sender?.type === "Bot";
+}
+
 export function isBot(user: User | undefined): boolean {
   return user?.type === "Bot" || (user?.login.endsWith("[bot]") ?? false);
 }

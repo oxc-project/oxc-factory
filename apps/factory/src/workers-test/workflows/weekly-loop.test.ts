@@ -283,13 +283,13 @@ describe("the weekly dependency upgrade's loop", () => {
     });
     answerReview(REVIEW_APPROVED);
 
-    const weekly = await openRun<unknown>("WEEKLY_WORKFLOW", weeklyRunId(REPO, WEEK));
+    const weekly = await openRun<unknown>("WORKFLOW_WEEKLY", weeklyRunId(REPO, WEEK));
     // The bump plan run's id names the issue the cron files, so every plan run is tracked; the
     // advance's writes after a dispatch are mocked, as its own run would outlive the test.
-    await openAll("PLAN_WORKFLOW", mockAfterDispatch);
+    await openAll("WORKFLOW_PLAN", mockAfterDispatch);
     // The build's own hand-over is mocked: this test hands the pull request over itself, once
     // the scheduler recorded it (`reviewTrigger()`).
-    await openAll("BUILD_WORKFLOW", async (m) => {
+    await openAll("WORKFLOW_BUILD", async (m) => {
       await m.mockStepResult({ name: "request-review" }, "mocked");
     });
 
@@ -350,7 +350,7 @@ describe("the weekly dependency upgrade's loop", () => {
     });
     const trigger = reviewTrigger(pull.number, pull.head.sha);
     const review = await startRun<ReviewTrigger>({
-      workflow: "REVIEW_WORKFLOW",
+      workflow: "WORKFLOW_REVIEW",
       agent: { binding: "REVIEW_AGENT", name: `${REPO}#${pull.number}` },
       id: reviewRunId(trigger),
       params: trigger,
@@ -439,13 +439,13 @@ describe("the weekly dependency upgrade's loop", () => {
 
     // The review's hand-back advance starts the fix round; its own writes after the dispatch are
     // mocked, as in the loop's test.
-    await openAll("PLAN_WORKFLOW", mockAfterDispatch);
-    await openAll("BUILD_WORKFLOW", async (m) => {
+    await openAll("WORKFLOW_PLAN", mockAfterDispatch);
+    await openAll("WORKFLOW_BUILD", async (m) => {
       await m.mockStepResult({ name: "request-review" }, "mocked");
     });
     const trigger = reviewTrigger(SEEDED_PR, SEEDED_HEAD);
     const review = await startRun<ReviewTrigger>({
-      workflow: "REVIEW_WORKFLOW",
+      workflow: "WORKFLOW_REVIEW",
       agent: { binding: "REVIEW_AGENT", name: `${REPO}#${SEEDED_PR}` },
       id: reviewRunId(trigger),
       params: trigger,

@@ -34,7 +34,7 @@ The steps:
    - A base branch can require a merge queue. The factory sees this from a `merge_queue` rule, read live from the branch's rulesets. It also sees it when a direct merge is refused by that rule, which covers a queue set in classic branch protection (the API does not list that one). Then the factory adds exactly the reviewed commit to the queue, after the same checks. It waits up to 60 minutes for GitHub to merge it.
    - Each minute, it checks again for a push, a close, a retarget, a draft or `review: skip`. For the factory's own pull requests, it also checks the policy and the plan board. If any of these happens, or when the 60 minutes run out, it takes the pull request out of the queue.
    - It reports the merge, and tells the plan's scheduler, only once GitHub has merged the pull request. If the queue removes it without a merge, it says why on the pull request.
-   - GitHub credits a queue's merge to whoever put the pull request in the queue. Here that is the App, and the relay skips the App's events. So the run is what tells the scheduler.
+   - GitHub credits a queue's merge to whoever put the pull request in the queue. Here that is the App, and the plan's routes ignore a bot's events. So the run is what tells the scheduler.
    - On a base branch that requires no status checks, auto-merge needs the App's read access to Checks and Commit statuses. Without it, the factory never merges and says so.
 
 ## Scope
@@ -122,11 +122,7 @@ A `/review` comment from a maintainer runs the review again. Runs queue per pull
 
 1. Commit a skill at `.agents/skills/review/SKILL.md`. [This repository's skill](../../.agents/skills/review/SKILL.md) is an example.
 2. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.review` on. Without the file, or with an invalid one, every agent is off there.
-3. Add the [Factory relay workflow](../../.github/workflows/relay.yml), as for triage. It forwards these events and never checks out their code:
-   - `pull_request` events for pull requests whose head is in the repository itself;
-   - their `/review`, `/fix` and `/merge` comments, through `issue_comment`.
-
-   Runs for forks get no secrets, so the relay skips them. A fork's pull request is reviewed only when a writer comments `/review` on it. GitHub runs no `pull_request` workflow for a pull request with merge conflicts, so a push to one starts no review until the conflicts are resolved.
+3. The App delivers the repository's pull request events and their `/review`, `/fix` and `/merge` comments to the factory, so the repository adds no workflow for them (step 4 of [Deploy](../../README.md#deploy)). The factory ignores the pull request events of a pull request from a fork: a fork's pull request is reviewed only when a writer comments `/review` on it.
 
 4. Make the default branch require the checks that must pass before anything merges. Without required checks, the review agent waits for every check on the reviewed commit instead. Nothing here needs GitHub's **Allow auto-merge**: the factory merges the reviewed commit itself, or adds it to the base branch's merge queue.
 5. Optionally, commit `.agents/environment.json` with `review.scope: "factory"` to keep the factory's reviews on its own pull requests ([environments](environments.md)).

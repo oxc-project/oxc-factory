@@ -2,10 +2,14 @@
   "name": "factory",
   "private": true,
   "type": "module",
+  "exports": {
+    "./worker": "./src/index.ts",
+    "./void-sandbox": "./src/void-sandbox.ts",
+    "./log": "./src/log.ts"
+  },
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
-    "deploy": "cf deploy",
     "test": "vp test && vp test --config vitest.workers.config.ts --no-fsModuleCache",
     "test:changed": "vp test --changed && vp test --config vitest.workers.config.ts --no-fsModuleCache --changed",
     "typegen": "cf workers types",

@@ -1,6 +1,6 @@
 /**
  * The run queue in workerd: `QueuedSandboxAgent` (`src/run-queue.ts`) as the plan agent's Durable
- * Object, against its real storage and the real `PLAN_WORKFLOW` binding.
+ * Object, against its real storage and the real `WORKFLOW_PLAN` binding.
  *
  * The pure decisions are unit-tested in Node (`src/run-queue-decision.test.ts`); what is tested
  * here is the live object: which run the Workflows API says is active, what the queue keeps in
@@ -163,7 +163,7 @@ describe("the run queue in workerd", () => {
       advanceTrigger(issue, "d2"),
       advanceTrigger(issue, "d3"),
     ]) {
-      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+      started.push({ workflow: "WORKFLOW_PLAN", id: planRunId(trigger) });
     }
     const direction = holdDirection(issue);
 
@@ -174,7 +174,7 @@ describe("the run queue in workerd", () => {
       id: "plan-41-d1",
     });
     await direction.reached();
-    expect(await runIsActive("PLAN_WORKFLOW", "plan-41-d1")).toBe(true);
+    expect(await runIsActive("WORKFLOW_PLAN", "plan-41-d1")).toBe(true);
 
     // The second waits for it: one active run, one pending trigger, and nothing started beside it.
     expect(await stub.enqueue(advanceTrigger(issue, "d2"))).toEqual({
@@ -187,7 +187,7 @@ describe("the run queue in workerd", () => {
       pendingOrder: undefined,
       failures: undefined,
     });
-    expect(await runStatus("PLAN_WORKFLOW", "advance-41-d2")).toBeNull();
+    expect(await runStatus("WORKFLOW_PLAN", "advance-41-d2")).toBeNull();
 
     // A third untrusted trigger is dropped, and the one pending trigger stays: the queue holds
     // exactly one, never two.
@@ -196,7 +196,7 @@ describe("the run queue in workerd", () => {
       id: "advance-41-d3",
     });
     expect(await queueStorage(stub)).toMatchObject({ pending: advanceTrigger(issue, "d2") });
-    expect(await runStatus("PLAN_WORKFLOW", "advance-41-d3")).toBeNull();
+    expect(await runStatus("WORKFLOW_PLAN", "advance-41-d3")).toBeNull();
   });
 
   it("checks a sender's write access live before their trigger takes the pending slot", async () => {
@@ -207,7 +207,7 @@ describe("the run queue in workerd", () => {
       planTrigger(issue, "d2"),
       planTrigger(issue, "d3"),
     ]) {
-      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+      started.push({ workflow: "WORKFLOW_PLAN", id: planRunId(trigger) });
     }
     const direction = holdDirection(issue);
     expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
@@ -237,7 +237,7 @@ describe("the run queue in workerd", () => {
   it("keeps a trigger whose start failed pending, and starts it on the retry", async () => {
     const issue = 43;
     const stub = await planAgent(issue);
-    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-43-d1" });
+    started.push({ workflow: "WORKFLOW_PLAN", id: "plan-43-d1" });
     await failNextStart(stub);
 
     // Nothing is active, so the trigger is tried at once; its start throws, so it is kept, and
@@ -250,11 +250,11 @@ describe("the run queue in workerd", () => {
       pending: planTrigger(issue, "d1"),
       failures: 1,
     });
-    expect(await runStatus("PLAN_WORKFLOW", "plan-43-d1")).toBeNull();
+    expect(await runStatus("WORKFLOW_PLAN", "plan-43-d1")).toBeNull();
 
     // The alarm the failed start scheduled calls this; the next start finds nothing active.
     await stub.retryPendingStart();
-    expect(await runIsActive("PLAN_WORKFLOW", "plan-43-d1")).toBe(true);
+    expect(await runIsActive("WORKFLOW_PLAN", "plan-43-d1")).toBe(true);
     expect(await queueStorage(stub)).toMatchObject({
       pending: undefined,
       failures: undefined,
@@ -266,7 +266,7 @@ describe("the run queue in workerd", () => {
     const issue = 44;
     const stub = await planAgent(issue);
     for (const trigger of [planTrigger(issue, "d1"), advanceTrigger(issue, "d2")]) {
-      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+      started.push({ workflow: "WORKFLOW_PLAN", id: planRunId(trigger) });
     }
     const direction = holdDirection(issue);
     expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
@@ -280,16 +280,16 @@ describe("the run queue in workerd", () => {
     // which starts the trigger it kept.
     fakeGitHub().seedIssue({ number: issue, title: "A direction" });
     direction.release();
-    await waitForRunStatus("PLAN_WORKFLOW", "plan-44-d1", "complete");
+    await waitForRunStatus("WORKFLOW_PLAN", "plan-44-d1", "complete");
 
     // The pending trigger's run is a real one: it starts, and runs to its own end.
-    await waitForRunStatus("PLAN_WORKFLOW", "advance-44-d2", "complete");
+    await waitForRunStatus("WORKFLOW_PLAN", "advance-44-d2", "complete");
     expect(await queueStorage(stub)).toMatchObject({ pending: undefined, failures: undefined });
   });
 
   it("lets another agent's run reach GitHub while one run's token request hangs", async () => {
-    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-45-d1" });
-    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-46-d1" });
+    started.push({ workflow: "WORKFLOW_PLAN", id: "plan-45-d1" });
+    started.push({ workflow: "WORKFLOW_PLAN", id: "plan-46-d1" });
     // The first run's installation token request gets no answer: a request torn down mid-call
     // (a run terminated mid-step) never gets one either.
     const token = fakeGitHub().hold("POST", "/app/installations/1/access_tokens");
@@ -303,8 +303,8 @@ describe("the run queue in workerd", () => {
     fakeGitHub().seedIssue({ number: 46, title: "A direction" });
     const second = await planAgent(46);
     expect((await second.enqueue(planTrigger(46, "d1", "maintainer"))).disposition).toBe("started");
-    await waitForRunStatus("PLAN_WORKFLOW", "plan-46-d1", "complete");
-    expect(await runIsActive("PLAN_WORKFLOW", "plan-45-d1")).toBe(true);
+    await waitForRunStatus("WORKFLOW_PLAN", "plan-46-d1", "complete");
+    expect(await runIsActive("WORKFLOW_PLAN", "plan-45-d1")).toBe(true);
   });
 
   it("records the review queue's accepted /fix and /review, and clears each when its run ends", async () => {
@@ -312,8 +312,8 @@ describe("the run queue in workerd", () => {
     const command = 52;
     const fixStub = await reviewAgent(fix);
     const commandStub = await reviewAgent(command);
-    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-51-d1" });
-    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-52-d1" });
+    started.push({ workflow: "WORKFLOW_REVIEW", id: "review-51-d1" });
+    started.push({ workflow: "WORKFLOW_REVIEW", id: "review-52-d1" });
     const fixPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${fix}`);
     const commandPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${command}`);
 
@@ -348,7 +348,7 @@ describe("the run queue in workerd", () => {
         issue: fix,
         comment: 7001,
         run: "review-51-d1",
-        workflow: "REVIEW_WORKFLOW",
+        workflow: "WORKFLOW_REVIEW",
         agent: "review",
       },
       {
@@ -356,7 +356,7 @@ describe("the run queue in workerd", () => {
         issue: command,
         comment: null,
         run: "review-52-d1",
-        workflow: "REVIEW_WORKFLOW",
+        workflow: "WORKFLOW_REVIEW",
         agent: "review",
       },
     ]);
@@ -364,7 +364,7 @@ describe("the run queue in workerd", () => {
     // A push starts a run too, but it is no command: nothing is recorded for it.
     const pushed = 53;
     const pushStub = await reviewAgent(pushed);
-    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-53-d1" });
+    started.push({ workflow: "WORKFLOW_REVIEW", id: "review-53-d1" });
     const pushPull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${pushed}`);
     const pushTrigger: ReviewTrigger = { pr: pushed, kind: "synchronize", deliveryId: "d1" };
     expect(await pushStub.enqueue(pushTrigger)).toEqual({
@@ -378,17 +378,17 @@ describe("the run queue in workerd", () => {
     ]);
 
     // Each run's end clears its record: an answered command is never filed.
-    await fixStub.onWorkflowComplete("REVIEW_WORKFLOW", "review-51-d1");
+    await fixStub.onWorkflowComplete("WORKFLOW_REVIEW", "review-51-d1");
     expect((await filing().commands()).map((one) => one.run)).toEqual(["review-52-d1"]);
-    await commandStub.onWorkflowComplete("REVIEW_WORKFLOW", "review-52-d1");
+    await commandStub.onWorkflowComplete("WORKFLOW_REVIEW", "review-52-d1");
     expect(await filing().commands()).toEqual([]);
   });
 
   it("records a /fix that waits behind the pull request's active run", async () => {
     const pr = 54;
     const stub = await reviewAgent(pr);
-    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-54-d1" });
-    started.push({ workflow: "REVIEW_WORKFLOW", id: "review-54-d2" });
+    started.push({ workflow: "WORKFLOW_REVIEW", id: "review-54-d1" });
+    started.push({ workflow: "WORKFLOW_REVIEW", id: "review-54-d2" });
     const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${pr}`);
     const first: ReviewTrigger = {
       pr,
@@ -411,22 +411,22 @@ describe("the run queue in workerd", () => {
     // record names the run that will answer it, which is not the one running now.
     expect(await stub.enqueue(second)).toEqual({ disposition: "queued", id: "review-54-d2" });
     expect(await filing().commands()).toMatchObject([
-      { issue: pr, comment: 7010, run: "review-54-d1", workflow: "REVIEW_WORKFLOW" },
-      { issue: pr, comment: 7011, run: "review-54-d2", workflow: "REVIEW_WORKFLOW" },
+      { issue: pr, comment: 7010, run: "review-54-d1", workflow: "WORKFLOW_REVIEW" },
+      { issue: pr, comment: 7011, run: "review-54-d2", workflow: "WORKFLOW_REVIEW" },
     ]);
 
     // The active run's end clears its own record only: the waiting command stays recorded until
     // the run that answers it ends.
-    await stub.onWorkflowComplete("REVIEW_WORKFLOW", "review-54-d1");
+    await stub.onWorkflowComplete("WORKFLOW_REVIEW", "review-54-d1");
     expect((await filing().commands()).map((one) => one.run)).toEqual(["review-54-d2"]);
-    await stub.onWorkflowComplete("REVIEW_WORKFLOW", "review-54-d2");
+    await stub.onWorkflowComplete("WORKFLOW_REVIEW", "review-54-d2");
     expect(await filing().commands()).toEqual([]);
   });
 
   it("records the captain's accepted mention, and clears it when its run ends", async () => {
     const issue = 53;
     const stub = await captainAgent(issue);
-    started.push({ workflow: "CAPTAIN_WORKFLOW", id: "captain-53-d1" });
+    started.push({ workflow: "WORKFLOW_CAPTAIN", id: "captain-53-d1" });
     const comment = fakeGitHub().hold("GET", `/repos/${REPO}/issues/comments/7002`);
     const trigger: CaptainTrigger = {
       issue,
@@ -446,12 +446,12 @@ describe("the run queue in workerd", () => {
         issue,
         comment: 7002,
         run: "captain-53-d1",
-        workflow: "CAPTAIN_WORKFLOW",
+        workflow: "WORKFLOW_CAPTAIN",
         agent: "captain",
       },
     ]);
 
-    await stub.onWorkflowComplete("CAPTAIN_WORKFLOW", "captain-53-d1");
+    await stub.onWorkflowComplete("WORKFLOW_CAPTAIN", "captain-53-d1");
     expect(await filing().commands()).toEqual([]);
   });
 
@@ -459,13 +459,13 @@ describe("the run queue in workerd", () => {
     // A plan run, from a maintainer's label, and a triage run, from a maintainer's /triage: both
     // are writer's commands, and neither queue records one.
     const plan = await planAgent(54);
-    started.push({ workflow: "PLAN_WORKFLOW", id: "plan-54-d1" });
+    started.push({ workflow: "WORKFLOW_PLAN", id: "plan-54-d1" });
     const direction = holdDirection(54);
     expect((await plan.enqueue(planTrigger(54, "d1", "maintainer"))).disposition).toBe("started");
     await direction.reached();
 
     const triage = await triageAgent(55);
-    started.push({ workflow: "TRIAGE_WORKFLOW", id: triageRunId({ issue: 55, deliveryId: "d1" }) });
+    started.push({ workflow: "WORKFLOW_TRIAGE", id: triageRunId({ issue: 55, deliveryId: "d1" }) });
     const triageTrigger: TriageTrigger = {
       issue: 55,
       kind: "command",

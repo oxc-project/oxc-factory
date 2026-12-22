@@ -104,7 +104,7 @@ function captureLogs(): Record<string, unknown>[] {
 
 /** Stops a plan run this test started outside `trackRun()`, as a board's own run is. */
 async function terminatePlan(id: string): Promise<void> {
-  const instance = await env.PLAN_WORKFLOW.get(id);
+  const instance = await env.WORKFLOW_PLAN.get(id);
   const { status } = await instance.status();
   if (status === "complete" || status === "errored" || status === "terminated") return;
   await instance.terminate();
@@ -132,7 +132,7 @@ describe("the sweep Workflow in workerd", () => {
 
   /** Runs one sweep for `tick`, as the cron starts it, and answers its output. */
   async function sweep(tick: number): Promise<SweepResult> {
-    const run = await trackRun<SweepParams>("SWEEP_WORKFLOW", sweepRunId(tick));
+    const run = await trackRun<SweepParams>("WORKFLOW_SWEEP", sweepRunId(tick));
     opened.push(run);
     await startSweep(env, tick);
     await run.waitForStatus("complete");
@@ -148,7 +148,7 @@ describe("the sweep Workflow in workerd", () => {
   it("starts a sweep from the hourly cron, and no weekly upgrade", async () => {
     await seedRepository(configText(5));
     const tick = TICK + 5 * HOUR;
-    const run = await trackRun<SweepParams>("SWEEP_WORKFLOW", sweepRunId(tick));
+    const run = await trackRun<SweepParams>("WORKFLOW_SWEEP", sweepRunId(tick));
     opened.push(run);
     // The Worker's own fetcher runs `scheduled()` too, but its type names only `fetch()`.
     const worker = exports.default as unknown as {
@@ -163,7 +163,7 @@ describe("the sweep Workflow in workerd", () => {
     });
     // The week's upgrade starts from the Monday cron alone, so this tick started none.
     const week = new Date(tick).toISOString().slice(0, 10);
-    await expect(env.WEEKLY_WORKFLOW.get(weeklyRunId(REPO, week))).rejects.toThrow();
+    await expect(env.WORKFLOW_WEEKLY.get(weeklyRunId(REPO, week))).rejects.toThrow();
   });
 
   it("records main's checks, and releases the hold only after two green sweeps in a row", async () => {
@@ -344,10 +344,10 @@ describe("the sweep Workflow in workerd", () => {
     });
 
     // The idle board's advance carries the sweep's run id, so one tick is one advance of a board.
-    await expect(env.PLAN_WORKFLOW.get(advanceId)).resolves.toBeDefined();
+    await expect(env.WORKFLOW_PLAN.get(advanceId)).resolves.toBeDefined();
     // The busy board got no advance of the release at all.
     await expect(
-      env.PLAN_WORKFLOW.get(`advance-${BOARD}-${sweepRunId(TICK + 2 * HOUR)}`),
+      env.WORKFLOW_PLAN.get(`advance-${BOARD}-${sweepRunId(TICK + 2 * HOUR)}`),
     ).rejects.toThrow();
 
     // The busy board's own pending advance is still there: the release took nothing from it.

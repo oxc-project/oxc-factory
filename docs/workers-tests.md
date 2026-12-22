@@ -16,9 +16,11 @@ The first request into a freshly booted workerd compiles the whole Worker, which
 
 `apps/factory/vitest.workers.config.ts` is the second Vitest config. It adds `cloudflareTest()` from `@cloudflare/vitest-plugin`, pointing at `src/workers-test/cloudflare.config.ts`, includes `src/workers-test/**/*.test.ts`, and raises the test timeout to 30 seconds for that first-request compile. `apps/factory/vite.config.ts` keeps every other `*.test.ts` in Node: it leaves the Workers plugin out in test mode and excludes `src/workers-test/**`.
 
-`src/workers-test/cloudflare.config.ts` is a test-only Cloudflare config (`cf/config`), not the deployed one. It declares the production Worker under the same name (`factory`), with the same export and binding names — the agent and Workflow bindings, the repository bindings, the six secrets as fake text — and two differences:
+`src/workers-test/cloudflare.config.ts` is a test-only Cloudflare config (`cf/config`), not the deployed one: the deployment is the Void app `apps/agents` (`void.config.ts`), which registers the same code. It declares the production Worker under the same name (`factory`), with the same export and binding names — the agent and Workflow bindings, the repository bindings, the six secrets as fake text — and these differences:
 
 - The six sandbox agent Durable Objects are declared without containers. The plugin runs a container-backed Durable Object only with a local Docker engine, and the factory's sandbox and CI have none.
+- It binds no `AI`, so the model calls go to the Workers AI REST path with the fake `AI_GATEWAY_ACCOUNT_ID` and `AI_GATEWAY_API_TOKEN` (`aiAccess()` in `src/model.ts`), which the fake model answers.
+- It registers no Void sandbox (`useVoidSandboxes()`), so the agents take the container path, whose accessor the tests fake. `VoidSandbox` has Node unit tests of its own (`src/void-sandbox.test.ts`).
 - The entrypoint is `src/workers-test/worker.ts`, which re-exports the production `src/index.ts` (the default export, the Workflows, `RebaseQueueAgent`, `SnapshotRegistry`) and subclasses each of the six agent classes to override only `SandboxAgent`'s `container` accessor. That accessor is the single read of `this.ctx.container`, and here it returns the fake sandbox, so the production `prepare()`, command and snapshot paths run unchanged.
 
 Triggers and observability are left out: the tests call the entrypoint themselves, through `exports.default.fetch()` from `cloudflare:workers`.
@@ -48,7 +50,7 @@ describe("the plan Workflow", () => {
     fakeSandbox().scriptPrepare({ headSha: head });
 
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: "oxc-project/oxc-factory#7" },
       id: "plan-7-delivery-1",
       params: { issue: 7, kind: "plan", deliveryId: "delivery-1", labeler: "maintainer" },
@@ -80,7 +82,7 @@ The driver already disables sleeps and retry delays, so a run that would wait mi
 
 ```ts
 const run = await startRun({
-  workflow: "PLAN_WORKFLOW",
+  workflow: "WORKFLOW_PLAN",
   agent: { binding: "PLAN_AGENT", name: "oxc-project/oxc-factory#7" },
   id: "plan-7-delivery-1",
   params: trigger,

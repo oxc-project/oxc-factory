@@ -174,7 +174,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     }
     const answer = await this.ctx.blockConcurrencyWhile(() => this.#keep(entry));
     if (command && (answer.disposition === "started" || answer.disposition === "queued")) {
-      await this.#recordCommand(entry, answer.id, "REBASE_WORKFLOW");
+      await this.#recordCommand(entry, answer.id, "WORKFLOW_REBASE");
     }
     return answer;
   }
@@ -237,7 +237,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
       // under the review workflow the sweep reads its status through, so the sweep judges the run
       // that is still working, not the rebase that handed it over.
       await this.#clearCommand(head);
-      await this.#recordCommand(head, runId, "REVIEW_WORKFLOW");
+      await this.#recordCommand(head, runId, "WORKFLOW_REVIEW");
       await this.ctx.storage.put(WAIT_KEY, { pr, workflow: "review", runId } satisfies Wait);
       await this.#arm();
       log("rebase-queue-with-review", { pr, runId });
@@ -326,7 +326,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
       return;
     }
     const binding =
-      wait.workflow === "rebase" ? this.env.REBASE_WORKFLOW : this.env.REVIEW_WORKFLOW;
+      wait.workflow === "rebase" ? this.env.WORKFLOW_REBASE : this.env.WORKFLOW_REVIEW;
     const state = await this.#runState(binding, wait.runId);
     if (state === "active" || state === "unknown") {
       await this.#arm();
@@ -378,7 +378,7 @@ export class RebaseQueueAgent extends DurableObject<Env> {
     if (disposition === "duplicate") {
       // The run exists already: it is live and will report, or it ended without reporting (a
       // redelivery of an old label). The Workflows API tells them apart.
-      const state = await this.#runState(this.env.REBASE_WORKFLOW, runId);
+      const state = await this.#runState(this.env.WORKFLOW_REBASE, runId);
       if (state === "ended" || state === "gone") {
         await this.#recordEnd({ pr: head.pr, outcome: "failed", at: Date.now() });
         await this.#pop();

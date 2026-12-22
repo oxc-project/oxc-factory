@@ -16,7 +16,7 @@ import { rebaseRunId, type Trigger } from "./webhook.ts";
  */
 export class RebaseAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "rebase";
-  protected readonly workflow = "REBASE_WORKFLOW";
+  protected readonly workflow = "WORKFLOW_REBASE";
   protected readonly agentName = "rebase";
 
   override getSystemPrompt() {

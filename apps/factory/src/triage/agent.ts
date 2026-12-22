@@ -14,7 +14,7 @@ const FAILED_RUNS_KEY = "failedRuns";
  */
 export class TriageAgent extends QueuedSandboxAgent<Trigger> {
   protected readonly snapshotName = "triage";
-  protected readonly workflow = "TRIAGE_WORKFLOW";
+  protected readonly workflow = "WORKFLOW_TRIAGE";
   protected readonly agentName = "triage";
 
   override getSystemPrompt() {

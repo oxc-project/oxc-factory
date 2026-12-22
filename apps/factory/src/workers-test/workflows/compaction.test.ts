@@ -140,7 +140,7 @@ describe("a turn that overflows its context window", () => {
 
   it("compacts the conversation and re-runs the turn, which reports", async () => {
     const run = await startRun({
-      workflow: "PLAN_WORKFLOW",
+      workflow: "WORKFLOW_PLAN",
       agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
       id: planRunId(TRIGGER),
       params: TRIGGER,

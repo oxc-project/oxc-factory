@@ -6,14 +6,10 @@
  *   vpx apps/factory/scripts/logs.ts <run-id> -v  # full command output
  *
  * The workflow is taken from the run id's prefix (`RUN_ID_PREFIXES`); pass `--workflow <name>`
- * for any other id. Uses the local `cf` login (`vpx cf auth login`). Set
- * CLOUDFLARE_ACCOUNT_ID if the login can reach more than one account.
+ * for any other id. Reads the agents app's public `/api/runs` (`apps/agents`), so it needs no
+ * login; set FACTORY_AGENTS_URL to read another deployment.
  */
-import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+const AGENTS_URL = process.env.FACTORY_AGENTS_URL || "https://oxc-factory-agents.void.app";
 const WORKFLOWS = ["weekly", "triage", "captain", "review", "rebase", "plan", "build"] as const;
 /**
  * The prefixes of each workflow's run ids: a plan run's id starts with its trigger's kind
@@ -29,19 +25,14 @@ const RUN_ID_PREFIXES: Record<(typeof WORKFLOWS)[number], string[]> = {
   plan: ["plan-", "approve-", "implement-", "answer-", "advance-", "bug-", "amend-", "bump-"],
   build: ["build-"],
 };
-/** Margin around the run's start and end when querying logs. */
-const MARGIN_MS = 60_000;
-const QUERY_LIMIT = 2000;
 
-function cf(args: string[]): unknown {
-  const out = execFileSync(join(APP_DIR, "node_modules/.bin/cf"), args, {
-    cwd: APP_DIR,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  // List commands print a `result_info: {...}` line before the JSON.
-  return JSON.parse(out.slice(out.search(/^[[{]/m)));
+async function api(path: string): Promise<unknown> {
+  const response = await fetch(`${AGENTS_URL}/api/runs/${path}`);
+  const body = (await response.json().catch(() => null)) as { error?: string } | null;
+  if (!response.ok || body === null) {
+    throw new Error(`GET ${AGENTS_URL}/api/runs/${path}: ${body?.error ?? response.status}`);
+  }
+  return body;
 }
 
 interface Step {
@@ -64,8 +55,7 @@ interface Instance {
 interface LogEvent {
   timestamp: number;
   source?: Record<string, unknown> | string;
-  $workers?: { instanceId?: string };
-  $metadata: { level?: string; message?: string; type?: string; trigger?: string };
+  $metadata: { level?: string };
 }
 
 /** The workflow a run id belongs to: run ids start with the agent's name. */
@@ -79,13 +69,12 @@ function workflowFor(runId: string): string {
   return workflow;
 }
 
-function listRuns(): void {
+async function listRuns(): Promise<void> {
   for (const workflow of WORKFLOWS) {
-    const runs = cf(["workflows", "instances", "list", "--workflow-name", workflow]) as {
+    const runs = (await api(workflow)) as {
       id: string;
       status: string;
       created_on?: string;
-      modified_on?: string;
     }[];
     console.log(`${workflow}:`);
     for (const run of runs.slice(0, 20)) {
@@ -108,11 +97,7 @@ function render(event: LogEvent, verbose: boolean): string | null {
   const head = `${time(event.timestamp)} ${level}`;
   const source = event.source;
   if (typeof source !== "object" || source === null || !("event" in source)) {
-    // Platform events: show container exits, skip bare invocation records.
-    const message = event.$metadata.message;
-    return event.$metadata.type === "cf-container" && message
-      ? `${head} container  ${message}`
-      : null;
+    return null;
   }
   const { event: name, runId: _runId, ...fields } = source;
   if (name !== "exec") return `${head} ${String(name)}  ${JSON.stringify(fields)}`;
@@ -131,17 +116,10 @@ function render(event: LogEvent, verbose: boolean): string | null {
   return lines.join("\n");
 }
 
-function showRun(runId: string, workflow: string, verbose: boolean): void {
-  const instance = cf([
-    "workflows",
-    "instances",
-    "get",
-    runId,
-    "--workflow-name",
-    workflow,
-  ]) as Instance;
-  const start = Date.parse(instance.start ?? new Date().toISOString());
-  const end = instance.end ? Date.parse(instance.end) : Date.now();
+async function showRun(runId: string, workflow: string, verbose: boolean): Promise<void> {
+  const { instance, events, truncated } = (await api(
+    `${workflow}/${encodeURIComponent(runId)}`,
+  )) as { instance: Instance; events: LogEvent[]; truncated: boolean };
 
   console.log(`Run ${runId}: ${instance.status}`);
   for (const step of instance.steps ?? []) {
@@ -153,38 +131,12 @@ function showRun(runId: string, workflow: string, verbose: boolean): void {
   if (instance.output) console.log(`  output: ${JSON.stringify(instance.output)}`);
   console.log("");
 
-  // Filtering by our fields server-side does not match, so query the window and filter here.
-  const body = {
-    queryId: `factory-logs-${runId}`,
-    timeframe: { from: start - MARGIN_MS, to: end + MARGIN_MS },
-    view: "events",
-    limit: QUERY_LIMIT,
-    parameters: {},
-  };
-  const result = cf(["o11y", "telemetry", "query", "--body", JSON.stringify(body)]) as {
-    events?: { events?: LogEvent[] };
-  };
-  const all = result.events?.events ?? [];
-  const events = all
-    .filter((event) => {
-      const source = event.source;
-      const tagged = typeof source === "object" && source !== null && source.runId === runId;
-      return (
-        tagged || event.$workers?.instanceId === runId || event.$metadata.type === "cf-container"
-      );
-    })
-    .sort((a, b) => a.timestamp - b.timestamp);
-
   for (const event of events) {
     const line = render(event, verbose);
     if (line) console.log(line);
   }
-  if (all.length >= QUERY_LIMIT) {
-    console.log(`\n(Hit the ${QUERY_LIMIT}-event query limit; later entries may be missing.)`);
-  }
-  if (events.length === 0) {
-    console.log("No log entries yet. Logs can take a minute to arrive after a run.");
-  }
+  if (truncated) console.log("\n(The run logged more events than the API returns.)");
+  if (events.length === 0) console.log("No log entries yet.");
 }
 
 const args = process.argv.slice(2);
@@ -194,5 +146,4 @@ const workflow = workflowFlag === -1 ? undefined : args[workflowFlag + 1];
 const runId = args.find(
   (arg, i) => !arg.startsWith("-") && (workflowFlag === -1 || i !== workflowFlag + 1),
 );
-if (runId) showRun(runId, workflow ?? workflowFor(runId), verbose);
-else listRuns();
+await(runId ? showRun(runId, workflow ?? workflowFor(runId), verbose) : listRuns());

@@ -120,7 +120,7 @@ function overdue(overrides: Partial<CommandRecord> = {}): CommandRecord {
     issue: 7,
     comment: 7002,
     run: "captain-7-d1",
-    workflow: "CAPTAIN_WORKFLOW",
+    workflow: "WORKFLOW_CAPTAIN",
     agent: "captain",
     at: TICK - LIMIT - COMMAND_GRACE_MS - MINUTE,
     limit: LIMIT,
@@ -184,14 +184,14 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
       await run.terminate().catch(() => undefined);
       await run.dispose();
     }
-    await terminateRun("CAPTAIN_WORKFLOW", "captain-7-d1").catch(() => undefined);
-    await terminateRun("CAPTAIN_WORKFLOW", "captain-8-d1").catch(() => undefined);
+    await terminateRun("WORKFLOW_CAPTAIN", "captain-7-d1").catch(() => undefined);
+    await terminateRun("WORKFLOW_CAPTAIN", "captain-8-d1").catch(() => undefined);
     vi.restoreAllMocks();
   });
 
   /** Runs one sweep for `tick`, as the cron starts it, and answers its output. */
   async function sweep(tick: number): Promise<SweepResult> {
-    const run = await trackRun<SweepParams>("SWEEP_WORKFLOW", sweepRunId(tick));
+    const run = await trackRun<SweepParams>("WORKFLOW_SWEEP", sweepRunId(tick));
     opened.push(run);
     await startSweep(env, tick);
     await run.waitForStatus("complete");
@@ -210,7 +210,7 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
     // whose run ended without answering.
     await liveCaptainRun(7, 7002, "d1");
     await liveCaptainRun(8, 7003, "d1");
-    await terminateRun("CAPTAIN_WORKFLOW", "captain-8-d1");
+    await terminateRun("WORKFLOW_CAPTAIN", "captain-8-d1");
     // The captain queue recorded both; the test ages them, so both are past their limits.
     await filing().recordCommand(overdue());
     await filing().recordCommand(overdue({ issue: 8, comment: 7003, run: "captain-8-d1" }));
@@ -247,7 +247,7 @@ describe("the sweep's commands and idle pull requests in workerd", () => {
         issue: 9,
         comment: 7010,
         run: "review-9-d2",
-        workflow: "REVIEW_WORKFLOW",
+        workflow: "WORKFLOW_REVIEW",
         agent: "review",
         at: TICK,
       }),

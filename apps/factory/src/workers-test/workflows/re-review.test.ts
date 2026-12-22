@@ -391,7 +391,7 @@ describe("a re-review of a fix round's head", () => {
     modify?: (m: RunModifier) => Promise<void>,
   ): Promise<RunHandle> {
     const run = await startRun({
-      workflow: "REVIEW_WORKFLOW",
+      workflow: "WORKFLOW_REVIEW",
       agent: { binding: "REVIEW_AGENT", name: `${REPO}#${PR}` },
       id: reviewRunId(params),
       params,

@@ -25,7 +25,7 @@ function record(overrides: Partial<CommandRecord> = {}): CommandRecord {
     issue: 12,
     comment: 900,
     run: "review-12-d1",
-    workflow: "REVIEW_WORKFLOW",
+    workflow: "WORKFLOW_REVIEW",
     agent: "review",
     at: NOW,
     limit: 2 * HOUR,
@@ -88,7 +88,7 @@ describe("a command with no answer", () => {
   });
 
   it("is overdue by its own agent's limits, not another's", () => {
-    const captain = record({ run: "captain-12-d1", workflow: "CAPTAIN_WORKFLOW", limit: HOUR });
+    const captain = record({ run: "captain-12-d1", workflow: "WORKFLOW_CAPTAIN", limit: HOUR });
     expect(overdueCommand(captain, NOW + HOUR + COMMAND_GRACE_MS + 1, false)).toBe(true);
     expect(overdueCommand(record(), NOW + HOUR + COMMAND_GRACE_MS + 1, false)).toBe(false);
   });

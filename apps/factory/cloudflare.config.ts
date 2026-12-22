@@ -171,43 +171,43 @@ export default defineConfig({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
       }),
-      TRIAGE_WORKFLOW: bindings.workflow({
+      WORKFLOW_TRIAGE: bindings.workflow({
         name: "triage",
         worker: WORKER,
         exportName: "TriageWorkflow",
       }),
-      REVIEW_WORKFLOW: bindings.workflow({
+      WORKFLOW_REVIEW: bindings.workflow({
         name: "review",
         worker: WORKER,
         exportName: "ReviewWorkflow",
       }),
-      CAPTAIN_WORKFLOW: bindings.workflow({
+      WORKFLOW_CAPTAIN: bindings.workflow({
         name: "captain",
         worker: WORKER,
         exportName: "CaptainWorkflow",
       }),
-      PLAN_WORKFLOW: bindings.workflow({
+      WORKFLOW_PLAN: bindings.workflow({
         name: "plan",
         worker: WORKER,
         exportName: "PlanWorkflow",
       }),
-      BUILD_WORKFLOW: bindings.workflow({
+      WORKFLOW_BUILD: bindings.workflow({
         name: "build",
         worker: WORKER,
         exportName: "BuildWorkflow",
       }),
-      REBASE_WORKFLOW: bindings.workflow({
+      WORKFLOW_REBASE: bindings.workflow({
         name: "rebase",
         worker: WORKER,
         exportName: "RebaseWorkflow",
       }),
-      WEEKLY_WORKFLOW: bindings.workflow({
+      WORKFLOW_WEEKLY: bindings.workflow({
         name: "weekly",
         worker: WORKER,
         exportName: "WeeklyWorkflow",
       }),
       /** The hourly sweep, one run per cron tick (`src/sweep/workflow.ts`). */
-      SWEEP_WORKFLOW: bindings.workflow({
+      WORKFLOW_SWEEP: bindings.workflow({
         name: "sweep",
         worker: WORKER,
         exportName: "SweepWorkflow",
@@ -297,9 +297,9 @@ export default defineConfig({
        * repository of its owner the factory serves.
        */
       FACTORY_APP_ID: bindings.secret(),
-      /** The App's key as PKCS#8 PEM; the Deploy workflow converts GitHub's PKCS#1 `.pem`. */
+      /** The App's key as PKCS#8 PEM (`openssl pkey` converts GitHub's PKCS#1 `.pem`). */
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),
-      /** Verifies every delivery to `POST /webhook`, which the Factory relay workflow signs with it. */
+      /** Verifies every delivery to `POST /webhook`: the GitHub App's webhook secret. */
       FACTORY_WEBHOOK_SECRET: bindings.secret(),
       /** Bearer token for `POST /run` and `POST /triage`, which start runs by hand. */
       FACTORY_RUN_TOKEN: bindings.secret(),

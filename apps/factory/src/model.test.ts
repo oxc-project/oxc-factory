@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import {
+  aiAccess,
   BUILD_MODELS,
   chooseModels,
   DEEPSEEK_V4_1_FLASH,
@@ -16,6 +17,29 @@ import {
   type ModelInputs,
 } from "./model.ts";
 import type { ModelCall } from "./turn-metrics.ts";
+
+describe("aiAccess", () => {
+  const binding = { run: () => undefined } as unknown as Ai;
+
+  test("uses the AI binding when one is bound, even beside account credentials", () => {
+    expect(aiAccess({ AI: binding })).toEqual({ binding });
+    expect(
+      aiAccess({ AI: binding, AI_GATEWAY_ACCOUNT_ID: "a", AI_GATEWAY_API_TOKEN: "t" }),
+    ).toEqual({ binding });
+  });
+
+  test("falls back to an account id and token without a binding", () => {
+    expect(aiAccess({ AI_GATEWAY_ACCOUNT_ID: "a", AI_GATEWAY_API_TOKEN: "t" })).toEqual({
+      accountId: "a",
+      apiToken: "t",
+    });
+  });
+
+  test("refuses with a reason when neither is set", () => {
+    expect(() => aiAccess({})).toThrow(/bind AI/);
+    expect(() => aiAccess({ AI_GATEWAY_ACCOUNT_ID: "a" })).toThrow(/bind AI/);
+  });
+});
 
 describe("servedModel", () => {
   test("reads the model that answered from the Cloudflare metadata", () => {
