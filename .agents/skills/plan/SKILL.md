@@ -15,6 +15,7 @@ Write in simple English: short sentences and common words, so a reader whose fir
 - Tasks that a reviewer can review each on its own. Each task has one deliverable, usually one pull request. Its size is S (under an hour), M (a few hours) or L (a day or more). Split an L task when its parts can land on their own.
 - Dependencies only where a task needs another task's code. Tasks without a dependency may run at the same time, so their file areas must not overlap.
 - Questions only when the plan depends on the answer. Give a recommendation with each one. A maintainer answers by ticking an option, or with their own text. Then the factory has you plan again, with the answers on the previous board. So make each question possible to answer in one line, and keep the options clearly different. An answered question is settled: it rides the board's `settled` list, whole, with its answer, so plan by the answer and do not ask it again. A new question takes an id no settled entry uses.
+- A value that the direction or a writer's comment asks for and does not give — a cap, a limit, a threshold, a default, a name — is a detail question: give it 2 to 4 options and a recommendation, and write the briefs its answer changes as `per qN`, so the answer reaches the build beside the brief. A value a writer already gave is used as given: ask nothing for it and record no pick. A value that only shapes how a task's code is written inside its area, such as a local name or a test fixture, stays with the build. When the plan cannot ask — its open questions reach the cap, or a fix turn asks no question — record the value in `picks` instead: one entry with its `id` (`p1`, `p2`, ...), the `task` it affects, the `value`, what the ask `follows` in the direction, and a `reason`. A `value` is at most 100 characters, and `follows` and `reason` are at most 200 each. A new pick takes the next id no pick on the previous board used: ids never restart at `p1`. A pick a writer answered is a value a writer gave, so plan by it and record no pick for it.
 
 ## A re-plan that only task feedback asks for
 
@@ -28,7 +29,7 @@ Return only these:
 - the tasks to drop, each with a `reason`. Only a task the feedback names as a whole may go: a done item is changed in its task, never dropped;
 - a new summary, when the feedback changes it.
 
-Everything else stays as it was: the other tasks, the questions, the answers and the out-of-scope list. Do not reword a question, and do not rename a task, to make room for the change.
+Everything else stays as it was: the other tasks, the questions, the answers, the picks and the out-of-scope list. A pick on the board stays as it is: record no new pick. Do not reword a question, and do not rename a task, to make room for the change.
 
 A done item's quote names that item alone. You may change only that item: give the task back with every other field and every other done item as the previous board has them.
 

@@ -640,3 +640,90 @@ describe("fixAmendPrompt", () => {
     expect(prompt).toContain("Do not return the whole plan");
   });
 });
+
+describe("the rule for a value a writer left open", () => {
+  /** The sentences both prompts carry beside the detail-question rule. */
+  function expectOpenValueRule(text: string): void {
+    // A value the direction or a comment asks for and does not give is a detail question.
+    expect(text).toContain("asks for a value without giving it");
+    expect(text).toContain("a cap, a limit, a threshold, a default, a name");
+    expect(text).toContain("2 to 4 options and the letter you recommend");
+    expect(text).toContain("as `per qN`, so the answer reaches the build beside the brief");
+    // A turn that cannot ask returns it in `picks`, within the schema's caps.
+    expect(text).toContain("or a fix turn asks no question");
+    expect(text).toContain("`picks` instead");
+    expect(text).toContain(
+      "one entry with its `id` (`p1`, `p2`, ...), the `task` it affects, the `value`, what the ask `follows` in the direction, and your `reason`",
+    );
+    expect(text).toContain(
+      "A `value` is at most 100 characters; `follows` and `reason` are at most 200 each.",
+    );
+    expect(text).toContain(
+      "A new pick takes the next id no pick on the previous board used, and ids never restart at `p1`.",
+    );
+    // A value a writer gave is used as given; a local detail stays with the build.
+    expect(text).toContain(
+      "A value the direction or a writer already gave is used as given: ask no question for it, and record no pick.",
+    );
+    expect(text).toContain(
+      "A value that only shapes how a task's code is written inside its area — a local name, a test fixture — stays with the build.",
+    );
+    expect(text).toContain(
+      "A pick on the previous board that a writer answered is a value a writer gave: plan by it, and record no pick for it.",
+    );
+  }
+
+  it("asks a detail question, in the system prompt", () => {
+    expectOpenValueRule(SYSTEM_PROMPT);
+    expect(SYSTEM_PROMPT).toContain("the open questions already reach their cap");
+    expect(SYSTEM_PROMPT).toContain("return the value in `picks` instead");
+  });
+
+  it("asks a detail question, in the questions round", () => {
+    const prompt = questionsPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      direction: DIRECTION,
+      previousBoard: null,
+    });
+    expectOpenValueRule(prompt);
+    // The round asks no detail question of its own: the plan's `questions` carries it.
+    expect(prompt).toContain("Ask it in the plan's `questions`");
+    expect(prompt).toContain("its open questions already reach their cap");
+    expect(prompt).toContain("return the value in the plan's `picks` instead");
+  });
+
+  it("keeps an approved board's picks as values a writer gave", () => {
+    const line =
+      "The board's `picks` are values a writer gave too: plan by them, and record none of them again.";
+    expect(planPrompt({ ...PROMPT_INPUT, approval: APPROVAL })).toContain(line);
+    expect(questionsPrompt({ ...PROMPT_INPUT, approval: APPROVAL })).toContain(line);
+    // Without an approval the line is not there: the picks ride the previous board as they are.
+    expect(planPrompt(PROMPT_INPUT)).not.toContain("values a writer gave too");
+  });
+
+  it("keeps the picks through a carry and an amend, and records no new one", () => {
+    const carry = carryPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      direction: CARRY_DIRECTION,
+      previousBoard: JSON.stringify(CARRY_BOARD),
+    });
+    expect(carry).toContain("its answers, its picks, its out-of-scope list");
+    expect(carry).toContain("A pick on the board stays as it is: record no new pick.");
+    const amend = amendPrompt({
+      repo: "o/r",
+      headSha: "b".repeat(40),
+      skill: "Plan well.",
+      direction: CARRY_DIRECTION,
+      board: JSON.stringify(CARRY_BOARD),
+      command: "edit",
+      task: "t02",
+      instruction: "Use the merge label.",
+    });
+    expect(amend).toContain("its answers, its picks, its out-of-scope list");
+    expect(amend).toContain("A pick on the board stays as it is: record no new pick.");
+  });
+});
