@@ -75,7 +75,9 @@ export function reportPhrase(report: Report): string {
     case "plan":
       return failureSummary(report.cause);
     case "review":
-      return "the review found its sandbox gone on every retry, so it posted no review";
+      return report.why === "sandbox"
+        ? "the review found its sandbox gone on every retry, so it posted no review"
+        : "the review's report had no usable assessment on every turn, so it posted no review";
     case "main":
       return "the default branch's own checks are red, so every build would fail the same way";
     case "stuck":

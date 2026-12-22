@@ -248,7 +248,8 @@ const BUILD_REPORT = {
 
 const REVIEW = {
   verdict: "approve",
-  summary: "The change does what the task asks.",
+  summary:
+    "The change does what the task asks, and the test it adds covers the new path, so it is fine as it stands.",
   findings: [],
   checks: ["vp run ready"],
 };
