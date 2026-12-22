@@ -4,11 +4,11 @@ name: Factory relay
 # webhook secret the way a GitHub App delivery is: `plan: run`, `plan: approved`, `plan: stop` and
 # `implement: run` added to an issue, a tick in a plan's status comment, a quote-reply of a
 # plan's question or task, a writer's `/plan add`, `/plan edit tNN`, `/plan drop tNN` or
-# `/plan confirm tNN` on a `plan:` issue, a build branch's pull request closing and a merged
-# pull request's closing (the close-out of the person task its body names) go to the plan agent,
-# other issue events to triage, `merge: run` added to a pull request or a `/merge` comment on one
-# to the rebase queue, a writer's `/fix` comment on a build pull request to review, which hands
-# it to the plan agent, other pull requests to review.
+# `/plan confirm tNN` on a `plan:` issue, a person's deleted comment on a `plan:` issue, a build
+# branch's pull request closing and a merged pull request's closing (the close-out of the person
+# task its body names) go to the plan agent, other issue events to triage, `merge: run` added to a
+# pull request or a `/merge` comment on one to the rebase queue, a writer's `/fix` comment on a
+# build pull request to review, which hands it to the plan agent, other pull requests to review.
 # It needs no App webhook, and it can reach a Worker behind Cloudflare Access: when
 # CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET are set, it sends that service token.
 #
@@ -52,6 +52,12 @@ name: Factory relay
 # own config (`triage.rerun` in `.agents/environment.json`: its commands, the author's reply to
 # `triage: needs info`, or any comment), which only triage's route reads.
 #
+# A person's deleted comment on a `plan:` issue is forwarded too, as `issue_comment` `deleted`: a
+# comment can be gone before the run reads it, and the plan agent's route decides what a deletion
+# means. A deletion anywhere else starts nothing: on a pull request, or on an issue without a
+# `plan:` label, the `if` drops it. The sender is filtered as every other event's is, and the run
+# checks the comment's author live.
+#
 # A mention of `@oxc-captain` reaches the factory the same way: `issue_comment` `created` on an
 # issue or a pull request, and `pull_request_review_comment` `created` for a reply under a review
 # thread. The `if` only looks for the mention; the captain's route decides which comments start a
@@ -60,7 +66,7 @@ on:
   issues:
     types: [opened, reopened, labeled]
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, closed]
   pull_request_review_comment:
@@ -91,6 +97,7 @@ jobs:
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(join(github.event.issue.labels.*.name, ','), 'plan:') &&
       ((github.event.action == 'edited' && github.event.comment.user.type == 'Bot') ||
+      github.event.action == 'deleted' ||
       (github.event.action == 'created' && (contains(github.event.comment.body, 'Question q') ||
       contains(github.event.comment.body, 'Task t') ||
       contains(github.event.comment.body, '/plan'))))) ||
