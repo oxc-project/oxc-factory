@@ -628,17 +628,6 @@ function answeredPick(id: string, task = "t01"): PlanPick {
   };
 }
 
-/** A plan whose tasks are each at their caps: twelve of them, eight 300-character done items each. */
-function atCapsPlan(): PlanOutput {
-  return plan([], {
-    tasks: Array.from({ length: 12 }, (_, index) => ({
-      ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
-      title: "T".repeat(100),
-      done: Array.from({ length: 8 }, () => "x".repeat(300)),
-    })),
-  });
-}
-
 /** A plan's question as the plan output asks it. */
 function askedQuestion(id: string, text = "Which way?"): PlanOutput["questions"][number] {
   return { id, text, options: ["this", "that"], recommended: "a" };
@@ -749,6 +738,68 @@ describe("the picks in the status comment", () => {
     expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(
       worstStatusBytes({ ...checked.plan, picks }),
     );
+  });
+
+  it("bounds a pick by its own text, escaped, so < and CJK never render past it", () => {
+    const checked = checkPlan(plan(["brief"]), NO_POLICY);
+    if (!checked.ok) throw new Error(checked.errors.join("; "));
+    const bytes = (text: string): number => new TextEncoder().encode(text).length;
+    const render = (picks: PlanPick[]): string =>
+      renderStatus({
+        repo: "o/r",
+        board: { ...boardOf(checked.plan), picks },
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: null,
+        links: worstLinks(checked.plan),
+      });
+    // A field at its cap of ASCII, the bound the old filler measured.
+    const ascii = ["p1", "p2", "p3"].map((id) => pickOutput(id));
+    const asciiBound = worstStatusBytes({ ...checked.plan, picks: ascii });
+    const filled = (filler: string): PickOut[] =>
+      ["p1", "p2", "p3"].map((id) =>
+        pickOutput(id, "t01", {
+          value: filler.repeat(MAX_PICK_VALUE_CHARS),
+          follows: filler.repeat(MAX_PICK_FOLLOWS_CHARS),
+          reason: filler.repeat(MAX_PICK_REASON_CHARS),
+        }),
+      );
+    // A `<` escapes to `&lt;` and a CJK character takes three bytes: both render larger than
+    // ASCII, and the bound follows each pick's own text instead of ASCII filler.
+    for (const filler of ["<", "字"]) {
+      const picks = filled(filler);
+      const bound = worstStatusBytes({ ...checked.plan, picks });
+      expect(bound).toBeGreaterThan(asciiBound);
+      // The longest real render of these picks stays within the bound, and under GitHub's limit.
+      expect(bytes(render(picks))).toBeLessThanOrEqual(bound);
+      expect(bytes(render(picks))).toBeLessThanOrEqual(MAX_STATUS_BYTES);
+      // Escaped text costs its escaped bytes, so three such picks still fit the budget and are
+      // planned, never refused.
+      expect(bound).toBeLessThanOrEqual(STATUS_BUDGET);
+      expect(checkPlan(plan(["brief"], { picks }), NO_POLICY).ok).toBe(true);
+    }
+    // Escaping never makes a character shorter, so any text within the caps fits the bound: code
+    // spans, links, closing keywords, mentions, HTML and newlines included.
+    const tricky = ["`a<b`", "[x](y)", "fixes #7 @name", "<!--", "line\nbreak", "😀".repeat(2)];
+    for (const text of tricky) {
+      const picks = [pickOutput("p1", "t01", { value: text, follows: text, reason: text })];
+      expect(bytes(render(picks))).toBeLessThanOrEqual(
+        worstStatusBytes({ ...checked.plan, picks }),
+      );
+    }
+    // Sixteen `<` picks render past `MAX_STATUS_BYTES`, so the bound refuses the plan before it is
+    // published, and names the escaped bytes each pick costs: 4 bytes a character, 500 a pick.
+    const sixteen = Array.from({ length: 16 }, (_, index) =>
+      pickOutput(`p${index + 1}`, "t01", {
+        value: "<".repeat(MAX_PICK_VALUE_CHARS),
+        follows: "<".repeat(MAX_PICK_FOLLOWS_CHARS),
+        reason: "<".repeat(MAX_PICK_REASON_CHARS),
+      }),
+    );
+    const refused = checkPlan(plan(["brief"], { picks: sixteen }), NO_POLICY);
+    expect(refused.ok).toBe(false);
+    const [error] = refused.ok ? [] : refused.errors;
+    expect(error).toMatch(/the pick p\d+ is 2,000 bytes/);
   });
 
   it("shows every answered pick a checked plan carries that the room holds", () => {

@@ -474,11 +474,33 @@ const PICK_NOTE =
   "Values the planner picked for an open ask it could not ask about. To answer one, someone who can push quote-replies its line `Pick pN:` and writes the value below the quote; the factory records it and plans again, never a patch.";
 
 /**
+ * A pick's field `text` at its worst, as `fit.ts`'s bound counts it (`worstPick()`): the text
+ * itself, then `<` repeated to `cap` characters. A `<` takes the most bytes a character can take
+ * once the comment escapes it (`&lt;`, four), and escaping the text then padding it never renders
+ * shorter than escaping the text alone, so a field that escapes (`<`) or takes several bytes a
+ * character (a CJK character, an emoji) renders no larger than this, and neither does one at its
+ * cap. `fit.ts` fills a pick's fields with it, so the bound covers the text the plan actually
+ * holds, never ASCII filler alone.
+ */
+export function worstPickField(text: string, cap: number): string {
+  return `${text}${"<".repeat(Math.max(0, cap - text.length))}`;
+}
+
+/**
+ * The UTF-8 bytes a pick's field `text` takes in the status comment at its worst
+ * (`worstPickField()`), escaped as `openPickLine()` escapes it: what `fit.ts`'s `planParts()`
+ * counts for a pick, so the advice names the bytes the bound does.
+ */
+export function worstPickFieldBytes(text: string, cap: number): number {
+  return utf8Bytes(inline(worstPickField(text, cap)));
+}
+
+/**
  * One open pick's line: `Pick p1: <task> — <value> (from <follows>): <reason>`, which a writer
  * quote-replies to answer it (`pickLine()`, `answers.ts`). Each part is escaped as the comment's
  * helpers escape it, and shown whole: `fit.ts`'s bound counts every open pick's line, each field
- * at its cap (`worstStatusBytes()`), so a plan whose open picks would not fit the comment is
- * refused before it is published.
+ * at its cap and escaped (`worstPickField()`, `worstStatusBytes()`), so a plan whose open picks
+ * would not fit the comment is refused before it is published.
  */
 function openPickLine(pick: PlanPick): string {
   return `${pickLine(inline(pick.id))} ${cell(pick.task)} — ${inline(pick.value)} (from ${inline(pick.follows)}): ${inline(pick.reason)}`;

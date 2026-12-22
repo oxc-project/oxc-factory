@@ -60,6 +60,8 @@ import {
   MAX_STATUS_BYTES,
   renderStatus,
   STATUS_BUDGET,
+  worstPickField,
+  worstPickFieldBytes,
   type StatusLinks,
 } from "./report.ts";
 import type { BuildStatus, TaskStatus } from "./status.ts";
@@ -155,17 +157,21 @@ function worstAmends(): AmendEntry[] {
 /**
  * A pick at its longest, as the status comment counts it. A pick the plan leaves open keeps no
  * answer, so the render shows the section's note and its line whole, with `value`, `follows` and
- * `reason` each at their cap (`pickLines()` in `report.ts`). A pick a writer answered — one the
- * previous board carries on — renders in the room the rest of the comment leaves, so only the
- * section's floor counts it; it takes the longest answer (`WORST_TEXT`, shown cut to
- * `SHOWN_TEXT_CHARS`) and the longest comment link, in case the room shows it.
+ * `reason` each at their cap (`pickLines()` in `report.ts`). Each keeps the pick's own text,
+ * escaped the way the comment escapes it, then `<` to its cap: a `<` takes the most bytes a
+ * character can take once escaped (`&lt;`), so a field of `<`s, or of characters of several bytes,
+ * never renders larger than this bound, and a real render never outgrows it
+ * (`worstPickField()` in `report.ts`). A pick a writer answered — one the previous board carries
+ * on — renders in the room the rest of the comment leaves, so only the section's floor counts it;
+ * it takes the longest answer (`WORST_TEXT`, shown cut to `SHOWN_TEXT_CHARS`) and the longest
+ * comment link, in case the room shows it.
  */
 function worstPick(pick: PlanPick): PlanPick {
   const capped = {
     ...pick,
-    value: "v".repeat(MAX_PICK_VALUE_CHARS),
-    follows: "f".repeat(MAX_PICK_FOLLOWS_CHARS),
-    reason: "r".repeat(MAX_PICK_REASON_CHARS),
+    value: worstPickField(pick.value, MAX_PICK_VALUE_CHARS),
+    follows: worstPickField(pick.follows, MAX_PICK_FOLLOWS_CHARS),
+    reason: worstPickField(pick.reason, MAX_PICK_REASON_CHARS),
   };
   if (pick.answer === undefined) return capped;
   return {
@@ -300,11 +306,13 @@ export function worstConfirmTask(id: string): TaskStatus {
  * after every check here, so the section is bounded by its own caps, not by the plan.
  *
  * Every render shows the picks the board carries too (`plan.picks`): the plan's own open picks
- * whole, each line at its caps (`value`, `follows` and `reason`), and the answered picks a re-plan
- * carries at the picks section's floor — its heading and one count line, never every answered pick
- * whole — because they render in the room the rest of the comment leaves (`pickLines()` in
- * `report.ts`, `worstPick()`). There is no count cap on picks: the budget is the only bound, and it
- * bounds the open ones.
+ * whole, each line with `value`, `follows` and `reason` at their caps, escaped as the comment
+ * escapes them and padded to the cap with the character that escapes longest (`worstPickField()`,
+ * so text of `<`s or of several bytes a character is never larger than the bound), and the answered
+ * picks a re-plan carries at the picks section's floor — its heading and one count line, never
+ * every answered pick whole — because they render in the room the rest of the comment leaves
+ * (`pickLines()` in `report.ts`, `worstPick()`). There is no count cap on picks: the budget is the
+ * only bound, and it bounds the open ones.
  */
 export function worstStatusBytes(
   plan: ValidPlan & {
@@ -509,13 +517,17 @@ function planParts(plan: ValidPlan): Part[] {
       bytes: utf8Bytes(question.text + Object.values(question.options).join("")),
     })),
     // An open pick's line is shown whole: its value, the ask it follows from and its reason
-    // (`pickLines()` in `report.ts`). An answered pick the plan carries renders at the section's
-    // floor, so it is no part to cut.
+    // (`pickLines()` in `report.ts`), each escaped as the comment escapes it and padded to its cap
+    // (`worstPickField()`), so the part counts the bytes the bound does, not the raw text's. An
+    // answered pick the plan carries renders at the section's floor, so it is no part to cut.
     ...(plan.picks ?? [])
       .filter((pick) => pick.answer === undefined)
       .map((pick) => ({
         name: `the pick ${pick.id} is`,
-        bytes: utf8Bytes(pick.value + pick.follows + pick.reason),
+        bytes:
+          worstPickFieldBytes(pick.value, MAX_PICK_VALUE_CHARS) +
+          worstPickFieldBytes(pick.follows, MAX_PICK_FOLLOWS_CHARS) +
+          worstPickFieldBytes(pick.reason, MAX_PICK_REASON_CHARS),
       })),
   ];
 }
