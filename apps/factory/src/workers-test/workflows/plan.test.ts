@@ -28,6 +28,12 @@
  * its remaining recommendations as the approver's `accepted` answers, at the approval time, and
  * both prompts say the board was approved: an approval recorded by this run's own approval run,
  * and one whose `approval.json` predates the carry, settle the same way.
+ *
+ * And the picks (`carriedPicks()`): a plan's own pick is stamped with the board's `planned_at` as
+ * its `asked_at` and shown in the status comment, a writer's quote-reply of its line records the
+ * value with `replan: true`, the comment re-renders with the answer, and the re-plan carries the
+ * answered pick onto a tasks revision and onto a questions revision. An unrecorded pick answer
+ * blocks an approval, which names the pick.
  */
 import { loadSkillCatalog } from "agents/skills";
 import { env } from "cloudflare:workers";
@@ -194,6 +200,34 @@ const DETAIL_PLAN = {
   ],
   out_of_scope: [],
 };
+
+/**
+ * The value a planner picked for an open ask it could not ask about: one of `PlanPick`, which a
+ * writer answers by quote-replying its line.
+ */
+const PICK = {
+  id: "p1",
+  task: "t01",
+  value: "/about",
+  follows: "the page's route, which the direction leaves open",
+  reason: "the direction's example names /about",
+};
+
+/** A plan `checkPlan()` accepts whose one task carries the value the planner picked. */
+const PICK_PLAN = { ...PLAN, picks: [PICK] };
+
+/**
+ * `PICK_PLAN` planned on the value a writer gave p1: the plan returns no pick again, and the
+ * factory carries the answered one onto the revision.
+ */
+const PICK_ANSWERED_PLAN = {
+  ...PLAN,
+  summary: "Add a page to the website at /contact.",
+  tasks: [{ ...PLAN.tasks[0]!, brief: "Add the page at /contact." }],
+};
+
+/** The line the status comment shows a pick's value on, which a writer quote-replies to answer. */
+const PICK_LINE = `Pick p1: t01 — /about (from ${PICK.follows}): ${PICK.reason}`;
 
 /** A second round's design question, asked over a board whose q1 a writer answered. */
 const SECOND_ROUND = {
@@ -495,12 +529,25 @@ function tasksTrigger(answer: PlanTrigger, tip: string): PlanTrigger {
 interface WrittenBoard {
   phase?: string;
   questions_round?: number;
+  planned_at: string;
   replan: boolean;
-  tasks: { id: string }[];
+  tasks: { id: string; brief?: string }[];
   questions: { id: string; text: string; kind?: string }[];
   settled?: SettledBoardEntry[];
+  picks?: WrittenPick[];
   answers: unknown[];
   carry?: unknown;
+}
+
+/** One pick of `board.json`: the planner's fields, its stamp, and a writer's answer. */
+interface WrittenPick {
+  id: string;
+  task: string;
+  value: string;
+  follows: string;
+  reason: string;
+  asked_at?: string;
+  answer?: { text: string; by: string; at: string; comment: number };
 }
 
 /** One settled entry of `board.json`: a question whole, with the answer it got. */
@@ -2089,6 +2136,142 @@ describe("the plan Workflow", () => {
         ?.comments.map((entry) => entry.body)
         .join("\n") ?? "";
     expect(bodies).toContain(`quote-replies not recorded yet (comments ${reopen.id})`);
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
+    await run.dispose();
+  }, 180_000);
+
+  it("publishes a plan's pick, records a writer's answer with a re-plan, and carries it onto both revisions", async () => {
+    // A plan with one value the planner picked for an open ask it could not ask about.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: PICK_PLAN }] },
+    ]);
+    const planRun = await startPlan(planTrigger("delivery-200"));
+    await planRun.waitForStatus("complete");
+    const published = (await planRun.output()) as { status: string; sha: string };
+    expect(published.status).toBe("published");
+    await planRun.dispose();
+
+    // The published board stamps the pick with its own `planned_at` as the pick's `asked_at`, as
+    // it stamps a question's, and the status comment shows the line a writer quote-replies.
+    const planned = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, published.sha) ?? "",
+    ) as WrittenBoard;
+    expect(planned.picks).toEqual([{ ...PICK, asked_at: planned.planned_at }]);
+    expect(statusComment().body).toContain(PICK_LINE);
+
+    // A writer quote-replies the pick's line with a value: the answer run records it on the pick
+    // and plans again, since a pick has no patch path.
+    const answer = fakeGitHub().seedComment(ISSUE, {
+      body: `> ${PICK_LINE}\nUse /contact instead.`,
+      user: "maintainer",
+      createdAt: "2030-01-01T00:00:00Z",
+    });
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: PICK_ANSWERED_PLAN }] },
+    ]);
+    const answerRun = await startPlan(feedbackTrigger("delivery-201", answer));
+    const recorded = (await answerRun.step("record-answers")) as string;
+    const recordedBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, recorded) ?? "",
+    ) as WrittenBoard;
+    expect(recordedBoard.replan).toBe(true);
+    expect(recordedBoard.picks).toEqual([
+      {
+        ...PICK,
+        asked_at: planned.planned_at,
+        answer: {
+          text: "Use /contact instead.",
+          by: "maintainer",
+          at: "2030-01-01T00:00:00Z",
+          comment: answer.id,
+        },
+      },
+    ]);
+    // The status comment is re-rendered with the answer, and the run plans again from this
+    // revision, which the previous board the planner reads holds.
+    await answerRun.step("status-answers");
+    const rerendered = statusComment().body;
+    expect(rerendered).toContain("Pick p1:");
+    expect(rerendered).toContain("answered by `maintainer`");
+    expect(rerendered).toContain("Use /contact instead.");
+    await answerRun.step("plan-started");
+    await answerRun.waitForStatus("complete");
+    const replanned = (await answerRun.output()) as { status: string; sha: string };
+    expect(replanned.status).toBe("published");
+    await answerRun.dispose();
+    const revision = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, replanned.sha) ?? "",
+    ) as WrittenBoard;
+    expect(revision.picks).toEqual(recordedBoard.picks);
+    expect(revision.tasks[0]?.brief).toBe("Add the page at /contact.");
+
+    // A second answer to the same pick, on the tasks revision the re-plan published: its re-plan
+    // asks a design question, so the questions revision carries the answered pick too.
+    const second = fakeGitHub().seedComment(ISSUE, {
+      body: `> ${PICK_LINE}\nServe /contact from a redirect.`,
+      user: "maintainer",
+      createdAt: "2030-02-01T00:00:00Z",
+    });
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: DESIGN_QUESTIONS }] },
+    ]);
+    const questionsRun = await startPlan(feedbackTrigger("delivery-202", second));
+    await questionsRun.waitForStatus("complete");
+    const asked = (await questionsRun.output()) as { status: string; sha: string };
+    expect(asked.status).toBe("published");
+    await questionsRun.dispose();
+    const questionsBoard = JSON.parse(
+      fakeGitHub().fileAt(BOARD_FILE, asked.sha) ?? "",
+    ) as WrittenBoard;
+    expect(questionsBoard.phase).toBe("questions");
+    expect(questionsBoard.picks).toEqual([
+      {
+        ...PICK,
+        asked_at: planned.planned_at,
+        answer: {
+          text: "Serve /contact from a redirect.",
+          by: "maintainer",
+          at: "2030-02-01T00:00:00Z",
+          comment: second.id,
+        },
+      },
+    ]);
+  }, 240_000);
+
+  it("refuses to approve a board whose pick answer is not recorded", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: PICK_PLAN }] },
+    ]);
+    const planRun = await startPlan(planTrigger("delivery-210"));
+    await planRun.waitForStatus("complete");
+    expect(await planRun.output()).toMatchObject({ status: "published" });
+    await planRun.dispose();
+
+    // A writer quote-replies the pick's line, and no answer run has recorded it.
+    const answer = fakeGitHub().seedComment(ISSUE, {
+      body: `> ${PICK_LINE}\nUse /contact instead.`,
+      user: "maintainer",
+      createdAt: "2030-03-01T00:00:00Z",
+    });
+    approveBoard();
+
+    const run = await startPlan(approveTrigger("delivery-211"));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({
+      status: "label-refused",
+      reason: expect.stringContaining("are not all recorded on"),
+    });
+    // The unrecorded pick answer is named, and no approval was recorded.
+    const bodies =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.map((entry) => entry.body)
+        .join("\n") ?? "";
+    expect(bodies).toContain("pick p1: a quote-reply answers it, which the board does not record");
+    expect(bodies).toContain(`quote-replies not recorded yet (comments ${answer.id})`);
     expect(fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE)).toBeNull();
     await run.dispose();
   }, 180_000);
