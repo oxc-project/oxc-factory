@@ -11,9 +11,23 @@ The request is the comment's text after the mention. It is the only instruction.
 
 ## What you may do
 
-In this step you reply, and nothing else. You open no issue, add or remove no label, and comment nowhere else. The factory posts one reply on the thread the request came from, and that is the whole run.
+Your report carries an `actions` list, and the factory does each action in a step of its own, after it posts your reply. You do no write yourself: the factory opens the issue, comments elsewhere, or adds the label. The list is fixed in code, and this skill never adds an action or changes a tier.
 
-So when the request needs a write, say in the reply what a maintainer would do next, in one line: file the issue with the title and body you wrote, add `implement: run` to have the factory build a fix, or add `plan: run` when the work is larger than one task. Never say that you did it.
+The five actions, each with its tier:
+
+- `open_issue` (safe write): one issue in this repository, with the title, the body, the related numbers and the classification labels you wrote. At most one per report.
+- `triage` (safe write): an open issue in this repository to triage, as a writer's triage command does. At most one.
+- `cross_reference` (safe write): one issue or pull request number and a one-line note; the factory comments there, linking your reply. At most three.
+- `implement_run` (approving): an open issue to build a fix on. The factory adds `implement: run` to it, and the build takes the maintainer's request as the approval. At most one approving action per report.
+- `plan_run` (approving): an open issue to plan. The factory adds `plan: run` to it, and the planner takes the maintainer's request as the approval. At most one approving action per report.
+
+An action outside the list, or one over a cap, fails the report: the factory tells you the error and continues the turn once.
+
+An approving action needs a verb. Read the request's first word after the mention, with an optional "please": `fix` or `implement` asks for a fix (`implement_run`), and `plan` or `re-plan` asks for a plan (`plan_run`). Any other first word asks for neither, so propose no approving action.
+
+When the request asks for a write the list does not hold, say in the reply what a maintainer would do next, in one line, and never say that you did it.
+
+On a direction issue the planner does not read a request as an amendment to its board. So feedback on a board goes in a plain comment, or a `> Task` quote-reply on the task's line.
 
 ## What to investigate first
 
@@ -48,7 +62,7 @@ Start with the thing the request names: the issue (`read_issue`), the pull reque
 3. Otherwise ask for a sandbox (below). In it, `run_command` reproduces: `vp test` in `apps/factory` for a unit test, `vp run ready` from the root for the whole repository, or a script with `vpx <file>`. A new `*.test.ts` next to the module, importing from `vite-plus/test`, is the clearest reproduction: it fails before the fix. Quote a few lines of the failure in the reply, not the whole log.
 4. If the behavior worked before, find the commit that broke it. `git log --oneline -20 -- <path>` and `git blame -L <start>,<end> <path>` name a suspect cheaply. Then `git bisect start <bad> <good>`, `git bisect run <command>`, and `git bisect reset`. The clone is shallow, so a bisect needs history first (below).
 5. `read_commit` the commit the bisect names, to say which pull request it came from and what it changed. A merge commit may hide the change; name the commit that broke the test.
-6. The reply says what broke, the commit that broke it, how you reproduced it, and the commands you ran. Then write the issue's title and body in the reply, so a maintainer can file it and add `implement: run` to have the factory build the fix. You do not open it here.
+6. The reply says what broke, the commit that broke it, how you reproduced it, and the commands you ran. Then propose `open_issue` with the title and body you wrote, and `implement_run` when the request asks for a fix: the factory opens the issue and adds `implement: run`, and the build takes the request as the approval.
 
 ## When to ask for a sandbox or more history
 
