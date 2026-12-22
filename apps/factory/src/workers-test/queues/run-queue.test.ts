@@ -140,6 +140,35 @@ async function failNextStart(stub: DurableObjectStub<PlanAgent>): Promise<void> 
   });
 }
 
+/**
+ * Reports run `id` of `workflow` as errored, as a run does when its turn fails: the SDK marks
+ * its row `errored`, while the Workflows API still reports the run as going, because the engine
+ * wakes it when the turn's event arrives. Calling `onWorkflowError()` directly leaves that row
+ * active, which hides the bug the tests below cover.
+ */
+async function reportRunError(
+  stub: DurableObjectStub<PlanAgent>,
+  workflow: string,
+  id: string,
+): Promise<void> {
+  await stub._workflow_handleCallback({
+    workflowName: workflow,
+    workflowId: id,
+    type: "error",
+    error: "The turn timed out.",
+    timestamp: Date.now(),
+  });
+}
+
+/** The jobs the agent has scheduled, as the queue set them up. */
+async function scheduledJobs(
+  stub: DurableObjectStub<PlanAgent>,
+): Promise<{ callback: string; payload: unknown }[]> {
+  return await runInDurableObject(stub, (agent: PlanAgent) =>
+    agent.getSchedules().map((job) => ({ callback: job.callback, payload: job.payload })),
+  );
+}
+
 describe("the run queue in workerd", () => {
   /** The runs each test started, stopped after it: none may keep running into the next test. */
   const started: { workflow: string; id: string }[] = [];
@@ -285,6 +314,100 @@ describe("the run queue in workerd", () => {
     // The pending trigger's run is a real one: it starts, and runs to its own end.
     await waitForRunStatus("PLAN_WORKFLOW", "advance-44-d2", "complete");
     expect(await queueStorage(stub)).toMatchObject({ pending: undefined, failures: undefined });
+  });
+
+  it("keeps the queued run waiting while a run that reported an error is still going", async () => {
+    const issue = 47;
+    const stub = await planAgent(issue);
+    for (const trigger of [planTrigger(issue, "d1"), advanceTrigger(issue, "d2")]) {
+      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+    }
+    const direction = holdDirection(issue);
+    expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
+      "started",
+    );
+    await direction.reached();
+    expect((await stub.enqueue(advanceTrigger(issue, "d2"))).disposition).toBe("queued");
+
+    // The run reports an error while it is still parked mid-step: the engine wakes it when the
+    // turn's event arrives, so the Workflows API still has it running. The queued run must not
+    // start beside it, or the two would share the agent's conversation.
+    await reportRunError(stub, "PLAN_WORKFLOW", "plan-47-d1");
+    expect(await runIsActive("PLAN_WORKFLOW", "plan-47-d1")).toBe(true);
+    expect(await runStatus("PLAN_WORKFLOW", "advance-47-d2")).toBeNull();
+
+    // A retry looks again, and finds it still going: the queued run keeps waiting, and the timer
+    // that looks once more is set.
+    await stub.retryPendingStart();
+    expect(await runStatus("PLAN_WORKFLOW", "advance-47-d2")).toBeNull();
+    expect(await scheduledJobs(stub)).toContainEqual({
+      callback: "retryPendingStart",
+      payload: { errored: "plan-47-d1", at: expect.any(Number) },
+    });
+
+    // The run ends, reporting its completion: the trigger it kept starts then.
+    fakeGitHub().seedIssue({ number: issue, title: "A direction" });
+    direction.release();
+    await waitForRunStatus("PLAN_WORKFLOW", "plan-47-d1", "complete");
+    await waitForRunStatus("PLAN_WORKFLOW", "advance-47-d2", "complete");
+    expect(await queueStorage(stub)).toMatchObject({ pending: undefined });
+  });
+
+  it("starts the queued run once a run that reported an error has really failed", async () => {
+    const issue = 48;
+    const stub = await planAgent(issue);
+    for (const trigger of [planTrigger(issue, "d1"), advanceTrigger(issue, "d2")]) {
+      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+    }
+    const direction = holdDirection(issue);
+    expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
+      "started",
+    );
+    await direction.reached();
+    expect((await stub.enqueue(advanceTrigger(issue, "d2"))).disposition).toBe("queued");
+    await reportRunError(stub, "PLAN_WORKFLOW", "plan-48-d1");
+    expect(await runStatus("PLAN_WORKFLOW", "advance-48-d2")).toBeNull();
+
+    // This one really failed: it is terminated, so the API says it ended, and the retry the
+    // queue scheduled starts the trigger it kept.
+    fakeGitHub().seedIssue({ number: issue, title: "A direction" });
+    await terminateRun("PLAN_WORKFLOW", "plan-48-d1");
+    await stub.retryPendingStart();
+    await waitForRunStatus("PLAN_WORKFLOW", "advance-48-d2", "complete");
+    expect(await queueStorage(stub)).toMatchObject({ pending: undefined });
+  });
+
+  it("queues a trigger that arrives while a run that reported an error is still going", async () => {
+    const issue = 49;
+    const stub = await planAgent(issue);
+    for (const trigger of [planTrigger(issue, "d1"), advanceTrigger(issue, "d2")]) {
+      started.push({ workflow: "PLAN_WORKFLOW", id: planRunId(trigger) });
+    }
+    const direction = holdDirection(issue);
+    expect((await stub.enqueue(planTrigger(issue, "d1", "maintainer"))).disposition).toBe(
+      "started",
+    );
+    await direction.reached();
+
+    // The error comes with nothing queued, so there is no timer to set yet.
+    await reportRunError(stub, "PLAN_WORKFLOW", "plan-49-d1");
+    expect(await scheduledJobs(stub)).toEqual([]);
+
+    // A trigger that arrives while the run is still going is queued, and a timer is set for it:
+    // the run reports nothing more, so only the timer can notice its end.
+    expect((await stub.enqueue(advanceTrigger(issue, "d2"))).disposition).toBe("queued");
+    expect(await runStatus("PLAN_WORKFLOW", "advance-49-d2")).toBeNull();
+    expect(await scheduledJobs(stub)).toContainEqual({
+      callback: "retryPendingStart",
+      payload: { errored: "plan-49-d1", at: expect.any(Number) },
+    });
+
+    // Once the run is really gone, the timer's retry starts the queued trigger.
+    fakeGitHub().seedIssue({ number: issue, title: "A direction" });
+    await terminateRun("PLAN_WORKFLOW", "plan-49-d1");
+    await stub.retryPendingStart();
+    await waitForRunStatus("PLAN_WORKFLOW", "advance-49-d2", "complete");
+    expect(await queueStorage(stub)).toMatchObject({ pending: undefined });
   });
 
   it("lets another agent's run reach GitHub while one run's token request hangs", async () => {

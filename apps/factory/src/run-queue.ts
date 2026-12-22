@@ -23,6 +23,12 @@ const ORDER_KEY = "triggerOrder";
  * response was lost, so the SDK never recorded it. It still reports when it finishes.
  */
 const UNTRACKED_KEY = "untrackedRun";
+/**
+ * A run that reported an error but may still be going: the engine wakes a run whose turn timed
+ * out when the turn's event arrives, so its error is not its end. The queue keeps it in view
+ * until the Workflows API says it ended, so nothing starts beside it.
+ */
+const ERRORED_KEY = "erroredRun";
 const ACTIVE_STATUSES = ["queued", "running", "paused", "waiting", "waitingForPause"] as const;
 const ACTIVE = new Set<string>(ACTIVE_STATUSES);
 
@@ -40,6 +46,22 @@ export type IdleDisposition = "started" | "busy" | "duplicate";
  * may have finished. It is kept in view (`UNTRACKED_KEY`) so nothing starts beside it.
  */
 class RunStateUnknown extends Error {}
+
+/** The run `ERRORED_KEY` holds, and how many timers have looked for its end already. */
+interface ErroredRun {
+  id: string;
+  tries: number;
+}
+
+/**
+ * What `retryPendingStart` was scheduled for: a failed start, a status that could not be read,
+ * or a run that reported an error and may still be going. The payload only makes each try's
+ * timer distinct (see `#scheduleRetry`).
+ */
+type RetryAttempt =
+  | { failures: number }
+  | { statusRetries: number }
+  | { errored: string; at: number };
 
 /**
  * A sandbox agent whose runs queue: one active and at most one pending, so runs never overlap
@@ -238,9 +260,11 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           queued: id,
           replaced: decision.replaces ?? undefined,
         });
-        // A confirmed run starts the pending one when it reports. This one's status could not be
-        // read, so it may have ended without reporting: look again later.
-        if (activeRun && !activeRun.confirmed) await this.#retryStatusLater(activeRun.id);
+        // A confirmed run starts the pending one when it reports. One that reported an error
+        // reports nothing more, and one whose status could not be read may have ended without
+        // reporting: look again later for both.
+        if (activeRun?.errored) await this.#retryErrored(activeRun.id);
+        else if (activeRun && !activeRun.confirmed) await this.#retryStatusLater(activeRun.id);
         return "queued";
       case "keep-pending":
         log(`${this.agentName}-dropped`, { runId: active, dropped: id, pending: pendingId });
@@ -300,18 +324,20 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   ): Promise<void> {
     if (workflowName !== this.workflow) return;
     log(`${this.agentName}-run-failed`, { runId: workflowId, error }, "warn");
+    // First, before the filing call: that is remote, and a trigger arriving during it would
+    // otherwise see an idle queue. The run may still be going, so it is not excluded here: the
+    // queue waits until the Workflows API says it ended.
+    await this.ctx.storage.put(ERRORED_KEY, { id: workflowId, tries: 0 } satisfies ErroredRun);
     await this.#clearCommand(workflowId);
-    await this.#startPending(workflowId);
+    await this.#startPending();
   }
 
   /**
    * Scheduled after a pending trigger fails to start, or while it waits on a run whose status
-   * could not be read; tries again if nothing is running. The payload only makes each try's
-   * timer distinct (see `#scheduleRetry`).
+   * could not be read or which reported an error; tries again if nothing is running. The
+   * payload only makes each try's timer distinct (see `#scheduleRetry`).
    */
-  async retryPendingStart(
-    _attempt?: { failures: number } | { statusRetries: number },
-  ): Promise<void> {
+  async retryPendingStart(_attempt?: RetryAttempt): Promise<void> {
     await this.#startPending();
   }
 
@@ -329,6 +355,10 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
         const active = await this.#activeRun(finished);
         if (!active) {
           await this.#startPendingNow(pending);
+        } else if (active.errored) {
+          // It reported an error, which a run does once, and it may still be going: only a
+          // timer notices when it ends.
+          await this.#retryErrored(active.id);
         } else if (!active.confirmed) {
           // A confirmed run starts the pending one when it reports. This one's status could not
           // be read, so it may have ended without reporting: look again later.
@@ -439,6 +469,20 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
+   * Schedules another look at the pending trigger, which waits on run `id` that reported an
+   * error and may still be going. No start was tried, so it does not count as a failed start,
+   * and it never gives up: a run that is still active is looked at again, at most hourly.
+   */
+  async #retryErrored(id: string): Promise<void> {
+    const stored = await this.ctx.storage.get<ErroredRun>(ERRORED_KEY);
+    const tries = (stored?.tries ?? 0) + 1;
+    await this.ctx.storage.put(ERRORED_KEY, { id, tries } satisfies ErroredRun);
+    const delay = retryDelay(tries) ?? 3600;
+    log(`${this.agentName}-errored-wait`, { runId: id, tries, retryIn: delay }, "warn");
+    await this.#scheduleRetry(delay, { errored: id, at: Date.now() });
+  }
+
+  /**
    * Schedules another look at the pending trigger, which waits on run `id` whose status could
    * not be read. No start was tried, so it does not count as a failed start.
    */
@@ -461,10 +505,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * again schedules the next one from inside its own job, which an identical payload would
    * dedupe onto and then delete when the job ends.
    */
-  async #scheduleRetry(
-    delay: number | null,
-    attempt: { failures: number } | { statusRetries: number },
-  ): Promise<void> {
+  async #scheduleRetry(delay: number | null, attempt: RetryAttempt): Promise<void> {
     if (delay === null) return;
     try {
       await this.schedule(delay, "retryPendingStart", attempt, { idempotent: true });
@@ -511,12 +552,16 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
 
   /**
    * The running run, if any, other than `except`; `confirmed` is false when its status could
-   * not be read and it is only assumed to run. The Agents SDK marks a run done when it
-   * reports; terminated runs never report, so each candidate is checked with the Workflows API
-   * too. A run the SDK lost track of (`UNTRACKED_KEY`) is a candidate as well. A confirmed run
-   * is preferred to one whose status could not be read.
+   * not be read and it is only assumed to run, and `errored` is true when the run reported an
+   * error and may still be going. The Agents SDK marks a run done when it reports, which an
+   * error also does; terminated runs never report, so each candidate is checked with the
+   * Workflows API too. A run the SDK lost track of (`UNTRACKED_KEY`) and one that reported an
+   * error (`ERRORED_KEY`) are candidates as well. A confirmed run is preferred to one whose
+   * status could not be read.
    */
-  async #activeRun(except?: string): Promise<{ id: string; confirmed: boolean } | null> {
+  async #activeRun(
+    except?: string,
+  ): Promise<{ id: string; confirmed: boolean; errored: boolean } | null> {
     const { workflows } = this.getWorkflows({
       workflowName: this.workflow,
       status: [...ACTIVE_STATUSES] satisfies WorkflowStatus[],
@@ -526,15 +571,24 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const untracked = await this.ctx.storage.get<string>(UNTRACKED_KEY);
     if (untracked === except) await this.ctx.storage.delete(UNTRACKED_KEY);
     else if (untracked && !ids.includes(untracked)) ids.push(untracked);
+    const erroredRun = await this.ctx.storage.get<ErroredRun>(ERRORED_KEY);
+    const errored = erroredRun?.id;
+    if (errored === except) await this.ctx.storage.delete(ERRORED_KEY);
+    else if (errored && !ids.includes(errored)) ids.push(errored);
     let unconfirmed: string | null = null;
     for (const id of ids) {
       if (id === except) continue;
       const state = await this.#runState(id);
-      if (state === "active") return { id, confirmed: true };
+      if (state === "active") return { id, confirmed: true, errored: id === errored };
       if (state === "unknown") unconfirmed ??= id;
-      else if (id === untracked) await this.ctx.storage.delete(UNTRACKED_KEY);
+      else {
+        if (id === untracked) await this.ctx.storage.delete(UNTRACKED_KEY);
+        if (id === errored) await this.ctx.storage.delete(ERRORED_KEY);
+      }
     }
-    return unconfirmed === null ? null : { id: unconfirmed, confirmed: false };
+    return unconfirmed === null
+      ? null
+      : { id: unconfirmed, confirmed: false, errored: unconfirmed === errored };
   }
 
   /** `unknown` when the status could not be read and the run might be live. */
