@@ -58,7 +58,7 @@ The file is also what makes the factory serve a repository at all. It serves one
 | `triage.fast_path_max_open`  | The most unfinished fast-path boards open at once, from 1 to 20. A board counts while the bug hand-off approved it, its issue is open and its task is not done. See [triage](triage.md#the-bug-fast-path).                                                                                                                               | none: no cap                       |
 | `triage.shadow`              | Whether triage only investigates and records: such a run writes nothing to GitHub. See [triage](triage.md#shadow-mode).                                                                                                                                                                                                                  | `false`                            |
 | `triage.skill`               | The folder under `.agents/skills/` whose `SKILL.md` is the triage agent's core skill. Name another folder, such as `factory-triage`, when `triage` belongs to another tool, like a bot you compare in shadow mode. It may not be another agent's folder or `shared`. See [triage](triage.md#beside-another-bot).                         | `triage`                           |
-| `agents`                     | Which agents act on the repository: `triage`, `review`, `plan`, `rebase`, `captain` and `bump-deps` turn that agent's deliveries or its weekly upgrade off, and `self_filing` turns the factory's own issue filing on. `build` parses, but nothing reads it yet: a board builds while the deployment binds `BUILD_AGENT`.                | all on; `self_filing` off          |
+| `agents`                     | Which agents act on the repository: `triage`, `review`, `plan`, `rebase`, `captain` and `bump-deps` turn that agent's deliveries or its weekly upgrade off, and `self_filing` opens `main:red`, `env:broken` and `idle` issues. `build` parses, but nothing reads it yet: a board builds while the deployment binds `BUILD_AGENT`.       | all on; `self_filing` off          |
 | `review.scope`               | What review handles: `all` reviews every pull request; `factory` starts a review only on the factory's own pull requests, and leaves a person's alone, unless a hand-over reaches it. See [review](review.md#scope).                                                                                                                     | `all`                              |
 
 A file may hold only these keys. One the schema does not name is an invalid file, which the factory logs as `environment-invalid` and treats as no file at all: every agent off. A retired key is the exception: `self_filing_max_per_day`, the old day's cap on self-filed issues, is accepted and ignored, so an older file stays valid (`RETIRED_CONFIG_KEYS` in `src/environment.ts`). A run's `environment-unread-keys` warning names it, so it can be taken out.
@@ -78,7 +78,9 @@ A binding that is absent or invalid falls back to the code default.
 
 ## Self filing
 
-`agents.self_filing` turns the factory's own issue filing on for the repository. The switch is off by default. There is no daily cap on the issues it files: one problem's key opens one issue, and a repeat of that key comments on it or reopens it, at most once a day per issue.
+`agents.self_filing` lets the factory open its `main:red`, `env:broken` and `idle` issues in the repository: the three kinds that are a problem with the repository itself. It is off by default, and with it off the factory files none of them. The factory's own failures — `build`, `plan`, `review`, `stuck` and `command` — always file in the factory's own repository, whatever the switch says, and a report filed away from the repository it is about names its issues `owner/repo#12` in code. There is no daily cap on the issues it files: one problem's key opens one issue, and a repeat of that key comments on it or reopens it, at most once a day per issue.
+
+The red default branch's hold is not the switch's: the sweep keeps the record and releases the hold whatever the repository says, so with `agents.self_filing` off a red main still holds new builds and two green sweeps in a row still release them. There is just no `main:red` issue.
 
 The limits of what gets filed are the factory's own, and a repository cannot change them:
 
@@ -86,7 +88,7 @@ The limits of what gets filed are the factory's own, and a repository cannot cha
 - a command with no answer: 2 hours past its run's own timeouts (`COMMAND_GRACE_MS` in `src/filing/command.ts`);
 - a stuck run: past its stage's own step timeout, plus the wait a turn may take on a transient model error (`stageLimits()` in `src/sweep/stuck.ts`).
 
-Turn `agents.self_filing` on only after the deployment that carries the sweep is live: the `sweep` Workflow and its `0 * * * *` cron (#237's t07, the sweep's own task). Nothing releases a hold before the sweep, so a repository that turns filing on with no sweep holds its new builds for good. [Self-filing and the sweep](self-filing.md) has the rest: the label, the kinds, the repeats, the hold and the sweep.
+[Self-filing and the sweep](self-filing.md) has the rest: the label, the kinds, the repeats, the hold and the sweep.
 
 ## The build cache
 

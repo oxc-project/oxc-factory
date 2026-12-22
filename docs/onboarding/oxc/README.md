@@ -146,8 +146,10 @@ GitHub-hosted runner.
 - **Agents.** Only `triage` is on during the shadow week: `build`, `plan` and `review` are off
   until step 7, so nothing but the shadow investigation runs on oxc, and a `plan:` label or a pull
   request there starts no run. `bump-deps` stays off (oxc has Renovate), and so do `rebase`,
-  `captain` and `self_filing`. `review.scope` is `factory`, so once review is on it handles only
-  the factory's own pull requests and never a maintainer's.
+  `captain` and `self_filing`. That switch would let the factory open only oxc's own
+  `main:red`, `env:broken` and `idle` issues, since the factory's own failures file in the
+  factory's own repository whatever it says. `review.scope` is `factory`, so once review is on
+  it handles only the factory's own pull requests and never a maintainer's.
 - **`formatter_bots`.** `autofix-ci[bot]` pushes `just fmt` commits to pull request branches; its
   commits do not refuse a fix round on a build branch, while a person's still do.
 - **`policy.json`.** bump-deps may not change oxc's source (it is off, but a deployment that
