@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 0,
-      "reviews": 5,
-      "suggestion": 8,
+      "reviews": 6,
+      "suggestion": 10,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -80,7 +80,7 @@
       "id": "t04",
       "pr": 390,
       "reason": "someone else committed to its branch",
-      "review_counted": "7bfe9ef27b3bf34399b54d540538b7e5bc8a9930",
+      "review_counted": "2d09bb833c0c3075e6e7b9e71c586ccd6f41a462",
       "state": "needs-person"
     },
     {
