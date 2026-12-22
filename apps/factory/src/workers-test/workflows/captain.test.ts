@@ -1396,17 +1396,38 @@ describe("the captain Workflow", () => {
         ],
       },
     ]);
-    // The first read of the issue's events fails, so the label step retries after it added the
-    // label: the retry finds the request it recorded and reads the events instead.
-    fakeGitHub().failNext("GET", `/repos/${REPO}/issues/${ISSUE}/events`, 422);
+    // The label step's own read of the issue's events fails, so the step retries after it added
+    // the label: the retry finds the request it recorded and reads the events instead. The add is
+    // held first, and the failure registered once the events read is the step's next request,
+    // after the context read the run already made of the same path.
+    const added = fakeGitHub().hold("POST", `/repos/${REPO}/issues/${ISSUE}/labels`);
     const deliveryId = captainDeliveryId(runIdOf("w14"), 0);
     const plan = await trackHandOff("implement", deliveryId);
     const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("w14"));
     started.push(run);
     await post(commentDelivery({ deliveryId: "w14", comment, body: FIX }));
+    await added.reached();
+    fakeGitHub().failNext("GET", `/repos/${REPO}/issues/${ISSUE}/events`, 422);
+    added.release();
     await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("w14"), "complete");
 
-    expect(appPosts(`/repos/${REPO}/issues/${ISSUE}/labels`)).toBe(1);
+    // The label step's adds: those before the run's reply. The build the hand-on starts after the
+    // reply adds labels of its own (`plan: approved`), which may land before this reads.
+    const requests = fakeGitHub().requests;
+    const reply = requests.findIndex(
+      (request) =>
+        request.method === "POST" &&
+        request.url === `https://api.github.com/repos/${REPO}/issues/${ISSUE}/comments`,
+    );
+    expect(reply).toBeGreaterThan(-1);
+    const adds = requests
+      .slice(0, reply)
+      .filter(
+        (request) =>
+          request.method === "POST" &&
+          request.url === `https://api.github.com/repos/${REPO}/issues/${ISSUE}/labels`,
+      );
+    expect(adds).toHaveLength(1);
     expect(await run.step("label-0")).toMatchObject({ outcome: "added" });
     const writes = await (await captainAgent(ISSUE)).writes(runIdOf("w14"));
     expect(writes.filter((write) => write.name === "label requested")).toHaveLength(1);
