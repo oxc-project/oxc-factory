@@ -91,6 +91,8 @@ const FULL_CONFIG = {
   triage: {
     rerun: { commands: ["/triage", "/retriage"], author_reply: true, any_comment: true },
     fast_path: true,
+    fast_path_paths: ["crates/oxc_linter/**", "crates/oxc_parser/src/*.rs"],
+    fast_path_max_open: 5,
     shadow: true,
     skill: "factory-triage",
   },
@@ -142,6 +144,8 @@ describe("parseEnvironment", () => {
     expect(parsed.environment.triage).toEqual({
       rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
       fast_path: false,
+      fast_path_paths: null,
+      fast_path_max_open: null,
       shadow: false,
       skill: "triage",
     });
@@ -404,6 +408,53 @@ describe("parseEnvironment", () => {
   it("refuses a switch that is not a boolean", () => {
     expect(errorOf({ setup: "x", triage: { shadow: "yes" } })).toMatch(/triage\.shadow/);
     expect(errorOf({ setup: "x", triage: { fast_path: 1 } })).toMatch(/triage\.fast_path/);
+  });
+
+  it("takes the fast path's area and cap, and counts every path with no cap without them", () => {
+    const paths = ["crates/oxc_linter/**", "crates/oxc_parser/src/*.rs", "apps/website/"];
+    const set = parseEnvironment(
+      JSON.stringify({ setup: "x", triage: { fast_path_paths: paths, fast_path_max_open: 5 } }),
+    );
+    if (!set.ok) throw new Error(set.error);
+    expect(set.environment.triage.fast_path_paths).toEqual(paths);
+    expect(set.environment.triage.fast_path_max_open).toBe(5);
+
+    const bare = parseEnvironment('{"setup": "x"}');
+    if (!bare.ok) throw new Error(bare.error);
+    expect(bare.environment.triage.fast_path_paths).toBeNull();
+    expect(bare.environment.triage.fast_path_max_open).toBeNull();
+  });
+
+  it("refuses a fast path cap outside 1 to 20, an empty area, and a pattern no area holds", () => {
+    for (const fast_path_max_open of [0, 21, 1.5, "5", true]) {
+      expect(errorOf({ setup: "x", triage: { fast_path_max_open } })).toMatch(
+        /triage\.fast_path_max_open/,
+      );
+    }
+    expect(errorOf({ setup: "x", triage: { fast_path_paths: [] } })).toMatch(
+      /triage\.fast_path_paths/,
+    );
+    for (const pattern of [
+      "",
+      " ",
+      " crates/oxc_linter/**",
+      "/crates/oxc_linter/**",
+      "../crates/**",
+      "crates/[ab]/**",
+      "crates/oxc_linter/**.rs",
+      "crates\\oxc_linter\\**",
+      1,
+    ]) {
+      expect(errorOf({ setup: "x", triage: { fast_path_paths: [pattern] } })).toMatch(
+        /triage\.fast_path_paths/,
+      );
+    }
+    expect(
+      errorOf({
+        setup: "x",
+        triage: { fast_path_paths: Array.from({ length: 17 }, () => "a/**") },
+      }),
+    ).toMatch(/triage\.fast_path_paths/);
   });
 
   it("takes the triage skill's folder only as one folder that is no other agent's", () => {
