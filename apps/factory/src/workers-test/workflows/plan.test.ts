@@ -81,6 +81,7 @@ import {
   teardownFakes,
   trackRun,
   type RunHandle,
+  type RunModifier,
 } from "../fakes/runs.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -667,13 +668,20 @@ function planAgent(name: string): DurableObjectStub<PlanAgent> {
   return namespace.getByName(name);
 }
 
-/** Starts a plan run of `trigger`, as the webhook or the queue starts it. */
-function startPlan(trigger: PlanTrigger): Promise<RunHandle> {
+/**
+ * Starts a plan run of `trigger`, as the webhook or the queue starts it. `modify` mocks steps of
+ * the run before it starts, such as the advance that would start a build this test does not drive.
+ */
+function startPlan(
+  trigger: PlanTrigger,
+  modify?: (m: RunModifier) => Promise<void>,
+): Promise<RunHandle> {
   return startRun<PlanTrigger>({
     workflow: "PLAN_WORKFLOW",
     agent: { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
     id: planRunId(trigger),
     params: trigger,
+    modify,
   });
 }
 
@@ -2172,7 +2180,12 @@ describe("the plan Workflow", () => {
       { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: reworded }] },
       { when: PLAN_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: reworded }] },
     ]);
-    const refused = await startPlan(planTrigger("delivery-123"));
+    const refused = await startPlan(planTrigger("delivery-123"), async (m) => {
+      // The branch still holds the approval, so the refused run's reconcile would start the
+      // approved board's build. That build is the build agent's run, which this test does not
+      // drive: left running, it calls the model beside later tests in this file.
+      await m.mockStepResult({ name: "advance-dispatch" }, "mocked");
+    });
     await refused.waitForStatus("complete");
     const output = (await refused.output()) as { status: string; errors: string[] };
     expect(output.status).toBe("plan-invalid");
@@ -2186,8 +2199,8 @@ describe("the plan Workflow", () => {
         ?.comments.map((comment) => comment.body)
         .join("\n") ?? "";
     expect(bodies).toContain("failed the factory's checks twice");
-    // Nothing was published: the branch still holds the approved board as it was (its
-    // reconcile's advance writes a status on top, never a board).
+    // Nothing was published: the branch still holds the approved board as it was (the mocked
+    // advance writes nothing, and an advance never writes a board).
     expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(approvedText);
     await refused.dispose();
   }, 240_000);
