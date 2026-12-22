@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 388,
+  "direction": {
+    "title": "A model turn longer than 5 minutes is sometimes cancelled, because a broken wait is taken for a timeout",
+    "sha256": "5264353248089a6acde5002ab2520a875aca8f1ec623bbb4fd00eec0cd7efc4b",
+    "updated_at": "2026-12-22T10:25:00Z"
+  },
+  "base_sha": "ffa9de6441ddf1daa4e2f30f08a4c4208811a57c",
+  "plan_run": "plan-388-actions-51033519354",
+  "planned_at": "2026-12-22T10:34:22.389Z",
+  "summary": "A model turn must end when it finishes or when its own limit is reached, never because the Workflow waiting on it was put to sleep. A shared helper wraps every `step.prompt()`: it passes `cancelOnTimeout: false` and cancels a turn itself, in a step, only once it truly passed its limit; all six workflows use it and a drift test keeps them to it, so long builds and `/fix` rounds stop dying at 5 minutes. The run queue keeps a run that reported an error a candidate until the Workflows API says it ended, so a queued run never starts beside a live one.",
+  "questions": [],
+  "out_of_scope": [
+    "The extra `build-run-failed` log line from the code that was waiting, which the direction itself lists as out of scope.",
+    "Reporting the bug to `cloudflare/agents`, or fixing it upstream in `@cloudflare/think`.",
+    "Upgrading `@cloudflare/think`; the pinned 0.26.0 already ships `cancelOnTimeout`.",
+    "Changing the fix-round retry rule: a round a person asked for is still never retried.",
+    "A custom lint rule against direct `step.prompt()` calls; the drift test is the guard."
+  ],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "A shared prompt helper that never cancels a live turn",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/turn-prompt.ts",
+        "apps/factory/src/turn-prompt.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/turn-prompt.ts",
+        "apps/factory/src/turn-prompt.test.ts"
+      ],
+      "brief": "Read first: the direction's *Why*, and `@cloudflare/think` 0.26.0's `dist/workflows.js` in node_modules. `_waitForPromptEvent` treats every error from `step.waitForEvent` as a timeout: it cancels the live submission with `Workflow prompt wait timed out` and throws `ThinkPromptTimeoutError`. When the Workflows engine shuts down after 5 minutes of pure waiting and restarts on the event, that cancel kills a turn that was working normally. `ThinkPromptOptions` already has `cancelOnTimeout?: boolean` (`dist/workflows.d.ts`), and the installed version reads it.\n\nBuild a new shared module `apps/factory/src/turn-prompt.ts`, beside `turn-error.ts` and `turn-metrics.ts`. One exported helper, say `promptTurn(step, agent, name, options)`, generic over the zod output schema, returning the parsed report:\n\n- Call `step.prompt(name, ...)` as a method of the `step` it is given — a `trackSteps()`-wrapped step must still see the call — and pass every option through unchanged, with `cancelOnTimeout: false` added. Prompt step names stay exactly as given, so runs in progress during the deploy carry on.\n- Record the time before the call.\n- When the call throws `ThinkPromptTimeoutError` (check by `name`, as `build/workflow.ts` and `captain/workflow.ts` do today), run a `step.do()` of its own — a new step name after the prompt's own — whose callback cancels the submission with `agent.cancelSubmission(submissionId, \"Workflow prompt wait timed out\")` only when the turn has used up its time limit: the time since the recorded start is at least the prompt's `timeout`. That `timeout` is a `WorkflowSleepDuration`: a string such as `60 minutes`, or a plain number of milliseconds (the build's resume turns pass raw ms from `resumePlan()`), so parse both forms.\n- If that `step.do` itself fails — the engine may be going down, `RPC stub used after being disposed` — swallow it and change nothing else.\n- Always rethrow the original error, so the captain's `#turn` still sees `ThinkPromptTimeoutError` by name and `timedOut()` in build and plan still matches it. A wait that broke early never cancels the turn, whether or not that step can run.\n\nNode unit tests in `turn-prompt.test.ts` (a fake step with `prompt` and `do`, a fake agent with `cancelSubmission`):\n\n1. the wait fails early while no step can run (the `do` throws): the turn is not cancelled, the original error is rethrown;\n2. the wait fails early while steps still can run: the elapsed time is under the limit, the turn is not cancelled, the original error is rethrown;\n3. the wait times out: the cancel runs exactly once, inside a step, and the helper still throws `ThinkPromptTimeoutError`.",
+      "done": [
+        "`vp run ready` passes.",
+        "`turn-prompt.test.ts` shows that a wait which fails early never cancels the turn, both when the cancel step itself fails and when it can run.",
+        "`turn-prompt.test.ts` shows that a real timeout cancels the turn exactly once, inside a step, and that the helper still throws `ThinkPromptTimeoutError`.",
+        "The helper passes `cancelOnTimeout: false`, calls `step.prompt()` as a method of the step it is given, and keeps prompt step names unchanged."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t02",
+      "title": "Every workflow's turn runs through the helper",
+      "depends_on": [
+        "t01"
+      ],
+      "files": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/turn-prompt-drift.test.ts"
+      ],
+      "changes": [
+        "apps/factory/src/build/workflow.ts",
+        "apps/factory/src/captain/workflow.ts",
+        "apps/factory/src/plan/workflow.ts",
+        "apps/factory/src/rebase/workflow.ts",
+        "apps/factory/src/review/workflow.ts",
+        "apps/factory/src/triage/workflow.ts",
+        "apps/factory/src/turn-prompt-drift.test.ts"
+      ],
+      "brief": "All 13 `step.prompt()` call sites go through t01's helper: build `#turn` (`build/workflow.ts`, one site), captain `#turn` (`captain/workflow.ts`), plan's eight (`plan/workflow.ts`: `plan`, `fix-plan`, `carry`, `fix-carry`, `questions`, `fix-questions`, `<prefix>-amend`, `<prefix>-fix-amend`), rebase (`rebase/workflow.ts`, `rebase`), review `#reviewTurn` (`review/workflow.ts`), and triage (`triage/workflow.ts`, `investigate`). Each site passes its workflow's `this.agent` beside the step, so the helper can cancel. Nothing else changes: the step names stay as they are, and every workflow's error handling keeps seeing the same errors — the helper rethrows the original one, so build's resume logic, captain's `out-of-time` shortfall, and `timedOut()` in build and plan all work unchanged. No other code calls `step.prompt()` today; keep it that way.\n\nAdd a Node drift test, `apps/factory/src/turn-prompt-drift.test.ts`, in the shape of `commands-drift.test.ts`: import the six workflow sources with `?raw` and fail when any of them calls `step.prompt(` directly (the helper's own call in `turn-prompt.ts` is the one allowed). This is the direction's guard: a workflow that goes back to a bare `step.prompt()` fails the test.\n\n`workers-test/workflows/plan.test.ts` pins how `trackSteps()` calls a step method (F6); the helper keeps calling the step it is given, so that test must keep passing. The workers tests drive real prompt steps with the fake model, so `vp run ready` covers all six workflows end to end.",
+      "done": [
+        "`vp run ready` passes, the Workers-runtime group included.",
+        "No workflow calls `step.prompt()` outside the helper: `turn-prompt-drift.test.ts` fails on a direct call and passes with all 13 sites converted.",
+        "The prompt step names of all 13 sites are unchanged.",
+        "After the deploy, a maintainer checks that builds longer than 5 minutes no longer end with `Workflow prompt wait timed out` unless the turn reached its own limit."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t03",
+      "title": "The run queue keeps an errored run a candidate until the API says ended",
+      "depends_on": [],
+      "files": [
+        "apps/factory/src/run-queue.ts",
+        "apps/factory/src/workers-test/queues/run-queue.test.ts",
+        "apps/factory/src/workers-test/queues/support.ts"
+      ],
+      "changes": [
+        "apps/factory/src/run-queue.ts",
+        "apps/factory/src/workers-test/queues/run-queue.test.ts",
+        "apps/factory/src/workers-test/queues/support.ts"
+      ],
+      "brief": "Read first: `run-queue.ts` — `onWorkflowError`, `#startPending`, `#activeRun` with its `UNTRACKED_KEY` pattern, `#retryStatusLater`, `#scheduleRetry`, `retryPendingStart`, `retryDelay` — and the existing tests in `workers-test/queues/run-queue.test.ts` with `support.ts`.\n\nToday `onWorkflowError` starts the pending trigger with the errored run excluded, so the queue looks idle and the next run starts at once. With t01 and t02 landed, a run that reported an error may still be going — the engine wakes it when the turn's event arrives — and a second run on the same agent would clear its conversation.\n\nChange: after an error report the run stays a candidate in `#activeRun()` until the Workflows API says it has ended. Mirror the `UNTRACKED_KEY` pattern: remember the errored run's id in a new storage key when `onWorkflowError` fires; `#activeRun()` pushes that id into the ids it checks (the SDK's tracking row already says `errored` by then, so the live `#runState()` read decides); clear the key when the API says the run ended, and when the run reports completion (`onWorkflowComplete` excludes it as today). The queued run starts then, not before. One check at the moment of the report is not enough — a run that really failed is also still running when it reports — so schedule re-checks while the remembered run stays active, reusing the queue's existing retry scheduling (a counter beside `STATUS_RETRIES_KEY`, `#scheduleRetry`, `retryPendingStart`); the run's own completion report and the sweep still back this up. Keep the `*-run-failed` log and `#clearCommand` as they are.\n\nWorkers-runtime tests in `workers-test/queues/run-queue.test.ts` (real `PLAN_WORKFLOW` binding; `holdDirection` in the test file, `runIsActive`, `runStatus`, `waitForRunStatus`, `terminateRun` in `support.ts`, and `stub.retryPendingStart()`):\n\n1. hold the first run mid-step so it is still going, queue a second trigger, then call the queue's `onWorkflowError` for the first run: the queued run does not start; once the first run ends, the queued one starts;\n2. a run that really failed: report its error, then let the Workflows API say it ended (terminate it, or let it fail for real); the re-check starts the queued run.\n\nThe rule that a person's `/fix` round is never retried stays: do not touch `plan/schedule.ts` or any retry count.",
+      "done": [
+        "`vp run ready` passes, the Workers-runtime group included.",
+        "A workers queue test reports an error for a run that is still going, and the queued run does not start until that run ends.",
+        "A workers queue test shows a run that really failed — the Workflows API says it ended — still lets the queued run start, on the re-check.",
+        "`plan/schedule.ts`, and the rule that a person's `/fix` round is never retried, are unchanged."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    },
+    {
+      "id": "t04",
+      "title": "Docs: the code map and adding-agents name the helper",
+      "depends_on": [
+        "t01",
+        "t02",
+        "t03"
+      ],
+      "files": [
+        "AGENTS.md",
+        "docs/adding-agents.md"
+      ],
+      "changes": [
+        "AGENTS.md",
+        "docs/adding-agents.md"
+      ],
+      "brief": "Builds after t01, t02 and t03 merged, so the clone holds their code. Bring the map and the guide up to date:\n\n- AGENTS.md's code map (the `apps/factory` section's shared-module list): a new line for the module t01 added — the helper that runs every `step.prompt()` with `cancelOnTimeout: false` and cancels a turn in its own step only once it passed its time limit — beside `run-queue.ts`'s line. Update the `run-queue.ts` line: an error report now keeps the run a candidate in `#activeRun()` until the Workflows API says it ended, and the queued run starts then. Name the helper in the Workflows rules bullet that says `step.prompt` is not a `step.do` and its result is logged in the next step.\n- `docs/adding-agents.md`: the agent-folder checklist's `workflow.ts` item (the agent's turn, `step.prompt`) and the `Log inside step.do` security bullet tell a new agent to run every turn through the helper and never call `step.prompt()` itself.",
+      "done": [
+        "`vp run ready` passes.",
+        "AGENTS.md's code map names the new module and the run queue's error-report rule, and the Workflows rules name the helper.",
+        "`docs/adding-agents.md` tells a new agent to use the helper for every turn, in the agent-folder checklist and in the security rules."
+      ],
+      "size": "S",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "settled": [],
+  "replan": false,
+  "answers_read_through": 0
+}
