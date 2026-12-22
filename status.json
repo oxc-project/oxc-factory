@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 2,
-      "tasks": 5
+      "tasks": 6
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 10
     }
   },
@@ -76,12 +76,12 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "7bfe9ef27b3bf34399b54d540538b7e5bc8a9930",
+      "head": "7e1a1f41e1eff58918be94b556860ea45a2f4767",
       "id": "t04",
       "pr": 390,
-      "reason": "someone else committed to its branch",
+      "reason": null,
       "review_counted": "2d09bb833c0c3075e6e7b9e71c586ccd6f41a462",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
       "attempt": 1,
@@ -113,7 +113,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -124,17 +124,7 @@
       "id": "t07",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/advance.test.ts",
-          "apps/factory/src/plan/advance.ts",
-          "apps/factory/src/plan/webhook.test.ts",
-          "apps/factory/src/plan/webhook.ts",
-          "apps/factory/src/workers-test/fakes/github.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
