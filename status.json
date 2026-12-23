@@ -78,7 +78,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "run_key": "c05880a90d7a0a1749b96eae0dcd858f0b62b69c",
+      "run_key": "026de4e016560834a484d1bacc8a0de6f10a7105",
       "state": "needs-confirm"
     },
     {
@@ -93,7 +93,8 @@
       "id": "t05",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "run_key": "026de4e016560834a484d1bacc8a0de6f10a7105",
+      "state": "needs-confirm"
     },
     {
       "attempt": 0,
@@ -107,7 +108,7 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "run_key": "c05880a90d7a0a1749b96eae0dcd858f0b62b69c",
+      "run_key": "026de4e016560834a484d1bacc8a0de6f10a7105",
       "state": "needs-confirm"
     },
     {
