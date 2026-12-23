@@ -5,6 +5,7 @@ import {
   describeChanges,
   fileMode,
   baseMergeCandidates,
+  factoryPullRequest,
   foreignCommits,
   isContentFreeMerge,
   forceBranch,
@@ -506,6 +507,15 @@ describe("choosePullRequest", () => {
   it("does not match the App's login by prefix or case", () => {
     expect(choosePullRequest([pull(5, "oxc-factory")], [bot]).kind).toBe("theirs");
     expect(choosePullRequest([pull(6, "OXC-factory[bot]")], [bot]).kind).toBe("theirs");
+  });
+
+  it("tells the factory's own pull requests from people's, as a status comment needs", () => {
+    // The same check `choosePullRequest()` makes, for one pull request: only the App's get a
+    // status comment (Q9 a), a former App's included, and a deleted account's never does.
+    expect(factoryPullRequest(pull(1, bot), [bot])).toBe(true);
+    expect(factoryPullRequest(pull(7, "old-factory[bot]"), [bot, "old-factory[bot]"])).toBe(true);
+    expect(factoryPullRequest(pull(2, "octocat"), [bot])).toBe(false);
+    expect(factoryPullRequest(pull(3, null), [bot])).toBe(false);
   });
 });
 

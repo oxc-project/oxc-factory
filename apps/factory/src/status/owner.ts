@@ -74,6 +74,8 @@ export interface StatusComments {
   list(): Promise<readonly StatusComment[]>;
   create(body: string): Promise<StatusCommentWritten>;
   update(id: number, body: string): Promise<StatusCommentWritten>;
+  /** Deletes one of the current App's own comments: a second status comment (`#settle()`). */
+  remove(id: number): Promise<void>;
   /** Minimizes comments `nodeIds` name as outdated (`minimize.ts`), and answers how many. */
   minimize(nodeIds: readonly string[]): Promise<number>;
 }
@@ -228,8 +230,10 @@ export class StatusOwner {
             (comment) => (comment.body ?? "").includes(this.marker()),
           );
     const mine = live !== null && live.user?.login === this.botLogin ? live : null;
-    const written =
+    const posted =
       mine === null ? await this.comments.create(body) : await this.comments.update(mine.id, body);
+    const written =
+      mine === null && this.ref.kind === "pull-request" ? await this.#settle(posted, body) : posted;
     const request: MinimizeRequest = {
       comments,
       own: this.own,
@@ -246,6 +250,26 @@ export class StatusOwner {
         return 0;
       });
     return { ...written, minimized };
+  }
+
+  /**
+   * One comment where two writers may have posted the first at the same time: the review run and the
+   * advance of the build that handed the pull request over both find none. Each reads the comments
+   * again after it posted; the oldest stays, and the writer of a newer one deletes its own and edits
+   * the oldest, as the Builds comment settles.
+   */
+  async #settle(posted: StatusCommentWritten, body: string): Promise<StatusCommentWritten> {
+    const older = (await this.comments.list())
+      .filter(
+        (comment) =>
+          comment.id < posted.id &&
+          comment.user?.login === this.botLogin &&
+          (comment.body ?? "").includes(this.marker()),
+      )
+      .map((comment) => comment.id);
+    if (older.length === 0) return posted;
+    await this.comments.remove(posted.id);
+    return await this.comments.update(Math.min(...older), body);
   }
 }
 
@@ -284,6 +308,9 @@ export function githubStatusComments(
       written(await github.rest.issues.createComment({ ...ref, issue_number: number, body })),
     update: async (id, body) =>
       written(await github.rest.issues.updateComment({ ...ref, comment_id: id, body })),
+    remove: async (id) => {
+      await github.rest.issues.deleteComment({ ...ref, comment_id: id });
+    },
     minimize: (nodeIds) => minimizeComments(github, nodeIds),
   };
 }

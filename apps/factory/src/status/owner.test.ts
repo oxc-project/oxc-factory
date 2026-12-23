@@ -121,6 +121,12 @@ function fakeComments(
       if (found !== undefined) found.body = body;
       return { id, url: `https://github.com/${REPO}/issues/42#issuecomment-${id}` };
     },
+    remove: async (id) => {
+      comments.splice(
+        comments.findIndex((item) => item.id === id),
+        1,
+      );
+    },
     minimize: async (nodeIds) => {
       fake.minimized.push([...nodeIds]);
       return nodeIds.length;
@@ -322,5 +328,23 @@ describe("StatusOwner", () => {
     expect(fake.created[0]).toContain("The last plan run failed.");
     // The owner's sections sit above the notice, as above a board.
     expect(fake.created[0]).toContain("**Now:**");
+  });
+});
+
+describe("two writers of a pull request's first comment", () => {
+  it("settle on the oldest comment", async () => {
+    const PULL = { kind: "pull-request", repo: REPO, number: 7 } as const;
+    const { fake, api } = fakeComments();
+    const owner = new StatusOwner(reader(store()), PULL, api, OWN, BOT, true);
+    // The other writer posts between this one's read and its post, so both found no comment.
+    const before = { ...api };
+    api.create = async (body) => {
+      fake.comments.push(comment(50, statusCommentMarker(PULL)));
+      return await before.create(body);
+    };
+    const result = await owner.writeStatusComment({ status: null, website: WEBSITE });
+    expect(result.id).toBe(50);
+    expect(fake.comments.map((item) => item.id)).toEqual([50]);
+    expect(fake.comments[0]?.body).toContain("**Now:** Nothing is running.");
   });
 });

@@ -48,6 +48,16 @@ export type Disposition = "started" | "queued" | "duplicate" | "dropped";
 export type IdleDisposition = "started" | "busy" | "duplicate";
 
 /**
+ * What `#enqueue()` decided, and the status boundaries the decision makes true: a trigger that now
+ * waits, and one whose wait is over because a newer trigger replaced it or its run had finished.
+ * `enqueue()` records them once the queue's block has ended, never inside it.
+ */
+interface Enqueued {
+  disposition: Disposition;
+  events: StatusEvent[];
+}
+
+/**
  * The trigger's run already exists, but its status could not be read: it may be running, or it
  * may have finished. It is kept in view (`UNTRACKED_KEY`) so nothing starts beside it.
  */
@@ -108,6 +118,15 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
+   * The status boundary a trigger shows while it waits for a slot, before its run starts: its agent
+   * and the phase its line names (`status/events.ts`). Null, the default, when this queue's comment
+   * shows no such boundary; the review queue is the one that does (t06).
+   */
+  protected queuedStatus(_trigger: T): { agent: string; phase: string } | null {
+    return null;
+  }
+
+  /**
    * Records one run boundary in this object's status owner (`recordStatusEvent()` in
    * `status/owner.ts`): it needs the storage alone, so no GitHub client and no step result, and
    * the queue and `enqueue()` call it outside any Workflow step (t05, t06). Two records at once
@@ -145,11 +164,12 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const first = await this.ctx.blockConcurrencyWhile(async () => {
       const order = ((await this.ctx.storage.get<number>(ORDER_KEY)) ?? 0) + 1;
       await this.ctx.storage.put(ORDER_KEY, order);
-      return { order, disposition: await this.#enqueue(trigger, id, authority.kind, order) };
+      return { order, decided: await this.#enqueue(trigger, id, authority.kind, order) };
     });
-    if (first.disposition) {
-      await this.#recordCommand(trigger, id, authority, first.disposition);
-      return { disposition: first.disposition, id };
+    if (first.decided) {
+      await this.#recordStatusEvents(first.decided.events);
+      await this.#recordCommand(trigger, id, authority, first.decided.disposition);
+      return { disposition: first.decided.disposition, id };
     }
     // A command would take or displace the pending slot. The check calls GitHub, so it runs
     // outside blockConcurrencyWhile, and the queue is read again after it.
@@ -167,9 +187,55 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     const second = await this.ctx.blockConcurrencyWhile(() =>
       this.#enqueue(trigger, id, authority.kind, first.order, canPush),
     );
-    const disposition = second ?? "dropped";
-    await this.#recordCommand(trigger, id, authority, disposition, canPush);
-    return { disposition, id };
+    const decided = second ?? { disposition: "dropped" as Disposition, events: [] };
+    await this.#recordStatusEvents(decided.events);
+    await this.#recordCommand(trigger, id, authority, decided.disposition, canPush);
+    return { disposition: decided.disposition, id };
+  }
+
+  /**
+   * The boundary `trigger` shows while it waits for a slot (`queuedStatus()`), or null when this
+   * queue records none. Recorded by `enqueue()` once the queue's block ended, so no storage call
+   * runs inside it, and the run's first step replaces it.
+   */
+  #queuedEvent(trigger: T, at: string): StatusEvent | null {
+    const queued = this.queuedStatus(trigger);
+    if (queued === null) return null;
+    return {
+      runId: this.runId(trigger),
+      agent: queued.agent,
+      kind: "phase",
+      phase: queued.phase,
+      at,
+    };
+  }
+
+  /**
+   * The boundary that ends `trigger`'s wait, so a queued line never outlives its run: a newer
+   * trigger replaced it, or its run had already finished.
+   */
+  #endedWait(trigger: T, at: string): StatusEvent | null {
+    const queued = this.queuedStatus(trigger);
+    if (queued === null) return null;
+    return { runId: this.runId(trigger), agent: queued.agent, kind: "ended", at };
+  }
+
+  /**
+   * Records the boundaries a queue decision makes true, outside the queue's own block: best effort,
+   * so a failed record is logged and never fails the delivery, which the comment catches up on.
+   */
+  async #recordStatusEvents(events: readonly StatusEvent[]): Promise<void> {
+    for (const event of events) {
+      try {
+        await this.recordStatusEvent(event);
+      } catch (error) {
+        log(
+          `${this.agentName}-status-record-failed`,
+          { runId: event.runId, ...describeError(error) },
+          "warn",
+        );
+      }
+    }
   }
 
   /**
@@ -245,7 +311,7 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    */
   async enqueueIfIdle(trigger: T): Promise<IdleDisposition> {
     const id = this.runId(trigger);
-    return await this.ctx.blockConcurrencyWhile(async () => {
+    const idle = await this.ctx.blockConcurrencyWhile(async (): Promise<IdleDisposition> => {
       if (await this.#activeRun()) return "busy";
       if (await this.ctx.storage.get<T>(PENDING_KEY)) return "busy";
       try {
@@ -260,6 +326,10 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
         throw error;
       }
     });
+    // Its run already finished, so a wait it never had would stay on the comment: end it.
+    const ended = idle === "duplicate" ? this.#endedWait(trigger, new Date().toISOString()) : null;
+    if (ended !== null) await this.#recordStatusEvents([ended]);
+    return idle;
   }
 
   /** Applies `decide()`; null when it asks for the live check first. */
@@ -269,7 +339,8 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     authority: Authority["kind"],
     order: number,
     canPush?: boolean,
-  ): Promise<Disposition | null> {
+  ): Promise<Enqueued | null> {
+    const at = () => new Date().toISOString();
     const activeRun = await this.#activeRun();
     const active = activeRun?.id ?? null;
     const pending = await this.ctx.storage.get<T>(PENDING_KEY);
@@ -284,10 +355,12 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       authority === "event" || (needsLiveCheck(authority) && canPush !== false) ? order : undefined;
     switch (decision.action) {
       case "duplicate":
-        return "duplicate";
+        // The trigger is the run going or the one waiting (a redelivery, a retried hand-over): its
+        // line is still true, so nothing ends.
+        return { disposition: "duplicate", events: [] };
       case "check":
         return null;
-      case "queue":
+      case "queue": {
         await this.#setPending(trigger, rank);
         log(`${this.agentName}-queued`, {
           runId: active,
@@ -299,12 +372,20 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
         // reporting: look again later for both.
         if (activeRun?.errored) await this.#retryErrored(activeRun.id);
         else if (activeRun && !activeRun.confirmed) await this.#retryStatusLater(activeRun.id);
-        return "queued";
+        // A trigger whose wait this one replaced no longer waits: its line ends with the wait.
+        return {
+          disposition: "queued",
+          events: this.#waits([
+            pending && decision.replaces === pendingId ? this.#endedWait(pending, at()) : null,
+            this.#queuedEvent(trigger, at()),
+          ]),
+        };
+      }
       case "keep-pending":
         log(`${this.agentName}-dropped`, { runId: active, dropped: id, pending: pendingId });
-        return "dropped";
+        return { disposition: "dropped", events: [] };
       case "start": {
-        if (!decision.dropPending || !pending) return this.#startOrKeep(trigger, rank);
+        if (!decision.dropPending || !pending) return this.#started(trigger, rank, at());
         let disposition: Disposition;
         try {
           disposition = await this.#start(trigger);
@@ -312,35 +393,77 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           if (!(error instanceof RunStateUnknown)) {
             await this.#setPending(trigger, rank);
             await this.#startFailed(id, error);
-            return "queued";
+            return {
+              disposition: "queued",
+              events: this.#waits([this.#queuedEvent(trigger, at())]),
+            };
           }
           // This trigger's run exists and may have finished (a redelivery), so it must not
-          // replace the pending trigger. That one starts once the run is seen to have ended.
+          // replace the pending trigger. That one starts once the run is seen to have ended. Its
+          // own line stays: a run whose status could not be read may be the one going.
           await this.#retryStatusLater(id);
-          return "duplicate";
+          return { disposition: "duplicate", events: [] };
         }
         if (disposition === "started") {
           await this.#clearPending();
           log(`${this.agentName}-pending-replaced`, { runId: id, replaced: pendingId });
-        } else {
-          // This trigger's run already exists, so nothing runs yet: the pending one may.
-          await this.#startPendingNow(pending);
+          return { disposition, events: this.#waits([this.#endedWait(pending, at())]) };
         }
-        return disposition;
+        // This trigger's run already exists, so nothing runs yet: the pending one may.
+        const next = await this.#startPendingNow(pending);
+        return {
+          disposition,
+          events: this.#waits([
+            this.#endedWait(trigger, at()),
+            next === "duplicate" ? this.#endedWait(pending, at()) : null,
+          ]),
+        };
       }
       case "start-pending": {
         const started = pending ? await this.#startPendingNow(pending) : "duplicate";
         if (started === false || !decision.queueAfter) {
           log(`${this.agentName}-dropped`, { dropped: id, pending: pendingId });
-          return "dropped";
+          return { disposition: "dropped", events: [] };
         }
         // The pending run already existed, so nothing runs yet: this one may start.
-        if (started === "duplicate") return this.#startOrKeep(trigger, rank);
+        if (started === "duplicate") {
+          const kept = await this.#startOrKeep(trigger, rank);
+          return {
+            disposition: kept,
+            events: this.#waits([
+              pending ? this.#endedWait(pending, at()) : null,
+              kept === "duplicate" ? this.#endedWait(trigger, at()) : null,
+            ]),
+          };
+        }
         await this.#setPending(trigger, rank);
         log(`${this.agentName}-queued`, { runId: pendingId, queued: id });
-        return "queued";
+        return { disposition: "queued", events: this.#waits([this.#queuedEvent(trigger, at())]) };
       }
     }
+  }
+
+  /** The boundaries that are not null, in the order the decision made them true. */
+  #waits(events: readonly (StatusEvent | null)[]): StatusEvent[] {
+    return events.filter((event): event is StatusEvent => event !== null);
+  }
+
+  /**
+   * `#startOrKeep()`'s decision, with its boundary: a run that already finished ends the wait, and
+   * a start that failed leaves the trigger waiting, which its queued line shows.
+   */
+  async #started(trigger: T, rank: number | undefined, at: string): Promise<Enqueued> {
+    const disposition = await this.#startOrKeep(trigger, rank);
+    return {
+      disposition,
+      events: this.#waits([
+        disposition === "duplicate"
+          ? this.#endedWait(trigger, at)
+          : disposition === "queued"
+            ? this.#queuedEvent(trigger, at)
+            : null,
+      ]),
+    };
   }
 
   // The Agents SDK has already marked the run done in its tracking table when these run.
@@ -381,14 +504,17 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * completion report is a retried workflow step.
    */
   async #startPending(finished?: string): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
+    const ended = await this.ctx.blockConcurrencyWhile(async (): Promise<StatusEvent | null> => {
       let pending: T | undefined;
       try {
         pending = await this.ctx.storage.get<T>(PENDING_KEY);
-        if (!pending) return;
+        if (!pending) return null;
         const active = await this.#activeRun(finished);
         if (!active) {
-          await this.#startPendingNow(pending);
+          // Its run had already finished, so its wait is over with no run to say so.
+          if ((await this.#startPendingNow(pending)) === "duplicate") {
+            return this.#endedWait(pending, new Date().toISOString());
+          }
         } else if (active.errored) {
           // It reported an error, which a run does once, and it may still be going: only a
           // timer notices when it ends.
@@ -410,7 +536,9 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           });
         }
       }
+      return null;
     });
+    if (ended !== null) await this.#recordStatusEvents([ended]);
   }
 
   /**

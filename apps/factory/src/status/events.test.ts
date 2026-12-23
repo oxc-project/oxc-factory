@@ -4,7 +4,10 @@ import {
   MAX_EVENT_CHARS,
   MAX_STATUS_HISTORY,
   MAX_STATUS_RUNS,
+  REVIEW_QUEUED,
   applyEvent,
+  fixRoundOf,
+  fixRoundPhase,
   latestRuns,
   nowRun,
   planningRuns,
@@ -41,6 +44,12 @@ describe("applyEvent", () => {
       ended: true,
       revision: null,
       result: null,
+      issue: null,
+      verdict: null,
+      review: null,
+      why: null,
+      merge: null,
+      round: null,
       startedAt: "2026-12-04T09:03:00Z",
       at: "2026-12-04T09:20:00Z",
     });
@@ -190,5 +199,87 @@ describe("a plan run's line", () => {
     );
     expect(state.runs[0]?.revision).toHaveLength(MAX_EVENT_CHARS);
     expect(state.runs[0]?.result).toHaveLength(MAX_EVENT_CHARS);
+  });
+});
+
+describe("a pull request's lines", () => {
+  it("keeps the issue, the verdict, the review, why and the merge a run recorded", () => {
+    const state = applyEvent(
+      EMPTY_STATUS,
+      event({
+        runId: "review-7-a1",
+        agent: "review",
+        task: null,
+        kind: "ended",
+        issue: 42,
+        verdict: "approved",
+        review: "https://github.com/oxc-project/oxc-factory/pull/7#pullrequestreview-1",
+        why: "the review's findings",
+        merge: "merged",
+      }),
+    );
+    expect(state.runs[0]).toMatchObject({
+      issue: 42,
+      verdict: "approved",
+      review: "https://github.com/oxc-project/oxc-factory/pull/7#pullrequestreview-1",
+      why: "the review's findings",
+      merge: "merged",
+    });
+    expect(state.history[0]).toMatchObject({ issue: 42, verdict: "approved", merge: "merged" });
+  });
+
+  it("records no issue for a number that is not a positive integer", () => {
+    for (const issue of [0, -1, 1.5, Number.NaN]) {
+      const state = applyEvent(EMPTY_STATUS, event({ issue }));
+      expect(state.runs[0]?.issue).toBeNull();
+    }
+  });
+
+  it("cuts the new fields as it cuts the other fields", () => {
+    const long = "x".repeat(MAX_EVENT_CHARS + 40);
+    const state = applyEvent(
+      EMPTY_STATUS,
+      event({ verdict: long, review: long, why: long, merge: long }),
+    );
+    expect(state.runs[0]?.verdict).toHaveLength(MAX_EVENT_CHARS);
+    expect(state.runs[0]?.review).toHaveLength(MAX_EVENT_CHARS);
+    expect(state.runs[0]?.why).toHaveLength(MAX_EVENT_CHARS);
+    expect(state.runs[0]?.merge).toHaveLength(MAX_EVENT_CHARS);
+  });
+
+  it("renders again when a verdict, a review, why or the merge moves", () => {
+    const first = applyEvent(EMPTY_STATUS, event({ kind: "ended", verdict: "approved" }));
+    const second = applyEvent(first, event({ kind: "ended", verdict: "changes requested" }));
+    expect(stateVersion(second)).not.toBe(stateVersion(first));
+    expect(stateVersion(applyEvent(first, event({ kind: "ended", verdict: "approved" })))).toBe(
+      stateVersion(first),
+    );
+  });
+
+  it("keeps a finished review's line when the queue ends its wait again", () => {
+    const review = { runId: "review-7-a1", agent: "review", task: null } as const;
+    const done = applyEvent(
+      EMPTY_STATUS,
+      event({ ...review, kind: "ended", verdict: "approve", merge: "merged" }),
+    );
+    // A redelivered webhook: `#start()` answers `duplicate`, and the queue records a bare end.
+    const again = applyEvent(done, event({ ...review, kind: "ended", at: "2026-12-04T11:00:00Z" }));
+    expect(again).toBe(done);
+  });
+
+  it("never lets a wait replace what the run recorded", () => {
+    const review = { runId: "review-7-a1", agent: "review", task: null } as const;
+    const started = applyEvent(EMPTY_STATUS, event({ ...review, kind: "started" }));
+    expect(applyEvent(started, event({ ...review, kind: "phase", phase: REVIEW_QUEUED }))).toBe(
+      started,
+    );
+  });
+
+  it("names the fix round a build run's phase holds, and nothing else", () => {
+    expect(fixRoundPhase(2)).toBe("fix round 2");
+    expect(fixRoundOf(fixRoundPhase(2))).toBe(2);
+    expect(fixRoundOf("fix round 12")).toBe(12);
+    expect(fixRoundOf("Review queued")).toBeNull();
+    expect(fixRoundOf("fix round x")).toBeNull();
   });
 });

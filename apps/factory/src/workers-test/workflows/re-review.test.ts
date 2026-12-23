@@ -36,6 +36,8 @@ import { NO_POLICY } from "../../policy.ts";
 import type { ReviewAgent } from "../../review/agent.ts";
 import { answerMarker } from "../../review/answer.ts";
 import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
+import { fixRoundPhase, REVIEW_QUEUED } from "../../status/events.ts";
+import { statusCommentMarker } from "../../status/owner.ts";
 import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type SeedThread } from "../fakes/github.ts";
@@ -384,6 +386,17 @@ function postedReviews(): string[] {
   return (fakeGitHub().pullRequest(PR)?.reviews ?? []).map((review) => review.body);
 }
 
+/**
+ * The comments the review run posted on the pull request, without its status comment, which the
+ * owner keeps there (t06): the notes a run that posted no review leaves.
+ */
+function reviewNotes(): string[] {
+  const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+  return (fakeGitHub().issue(PR)?.comments ?? [])
+    .map((comment) => comment.body)
+    .filter((body) => !body.includes(marker));
+}
+
 describe("a re-review of a fix round's head", () => {
   /** The runs each test opened, released after it: none may keep its introspector into the next. */
   const opened: RunHandle[] = [];
@@ -417,6 +430,243 @@ describe("a re-review of a fix round's head", () => {
     opened.push(run);
     return run;
   }
+
+  it("keeps one status comment on the factory's pull request, with each section's line", async () => {
+    // A head of its own: every test's run id names its head.
+    const STATUS_HEAD = "b2".repeat(20);
+    const head = await seedRepository(STATUS_HEAD, THREADS, STATUS_HEAD);
+    await seedApprovedBoard(STATUS_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: STATUS_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary:
+              "The fix round addressed every suggestion, and the change is right as it stands now: the note says why it exists, and it names the reader.",
+            findings: [],
+            previous: [
+              { finding: 1, state: "resolved", reason: "The note says why it exists now." },
+              { finding: 2, state: "resolved", reason: "It names the reader now." },
+            ],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+    // The build run that opened the pull request, and the fix round this review reads (t04's
+    // events): the sections show what the review run itself never records.
+    const BUILD_RUN = `build-${ISSUE}-${TASK}-1`;
+    const FIX_RUN = `${BUILD_RUN}-fix-1`;
+    await runInDurableObject(reviewAgent(), async (agent: ReviewAgent) => {
+      await agent.recordStatusEvent({
+        runId: BUILD_RUN,
+        agent: "build",
+        task: TASK,
+        issue: ISSUE,
+        kind: "ended",
+        at: AT,
+      });
+      await agent.recordStatusEvent({
+        runId: FIX_RUN,
+        agent: "build",
+        task: TASK,
+        issue: ISSUE,
+        kind: "phase",
+        phase: fixRoundPhase(1),
+        why: "the review's findings",
+        at: AT,
+      });
+      await agent.recordStatusEvent({
+        runId: FIX_RUN,
+        agent: "build",
+        task: TASK,
+        issue: ISSUE,
+        kind: "ended",
+        at: AT,
+      });
+    });
+
+    const run = await start(trigger(STATUS_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // Exactly one status comment, above its own marker, with every section the pull request shows.
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) =>
+      comment.body.includes(marker),
+    );
+    expect(statuses).toHaveLength(1);
+    const body = statuses[0]!.body;
+    const website = env.WEBSITE_URL;
+    expect(body).toContain("**Now:** ");
+    expect(body).toContain("#### Built from");
+    expect(body).toContain(
+      `- Built from #${ISSUE} [\`${TASK}\`](${website}/plans/${REPO}/${ISSUE}#${TASK}), [build run](${website}/agents/build/runs/${BUILD_RUN}).`,
+    );
+    expect(body).toContain("#### Reviews");
+    // The fake's review carries no page, so the line names its verdict and its run page alone.
+    expect(body).toContain(
+      `- [review run](${website}/agents/review/runs/${reviewRunId(trigger(STATUS_HEAD))}): approve.`,
+    );
+    expect(body).toContain("#### Rebuilds");
+    expect(body).toContain(
+      `- [F\u200bix round 1](${website}/agents/build/runs/${FIX_RUN}): the review's findings.`,
+    );
+    // The review made no merge step, so no line claims one.
+    expect(body).not.toContain("#### Rebase and merge");
+    expect(body).not.toContain("### Plan");
+  }, 120_000);
+
+  it("ends the waiting line of a review that finds the pull request a draft", async () => {
+    const DRAFT_HEAD = "a3".repeat(20);
+    await seedRepository(DRAFT_HEAD);
+    fakeGitHub().seedPullRequest({
+      number: PR,
+      title: `Build ${TASK}`,
+      head: buildBranch(ISSUE, TASK),
+      headSha: DRAFT_HEAD,
+      draft: true,
+    });
+    const runId = reviewRunId(trigger(DRAFT_HEAD));
+    await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.recordStatusEvent({
+        runId,
+        agent: "review",
+        kind: "phase",
+        phase: REVIEW_QUEUED,
+        at: AT,
+      }),
+    );
+
+    const run = await start(trigger(DRAFT_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    expect(await run.output()).toMatchObject({ status: "skipped" });
+    const { runs } = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.statusState(),
+    );
+    expect(runs.find((one) => one.runId === runId)).toMatchObject({ ended: true });
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) =>
+      comment.body.includes(marker),
+    );
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!.body).not.toContain("Review queued");
+  }, 120_000);
+
+  it("ends the line of a review whose merge step fails", async () => {
+    const FAILED_HEAD = "a4".repeat(20);
+    const head = await seedRepository(FAILED_HEAD, THREADS, FAILED_HEAD);
+    await seedApprovedBoard(FAILED_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: FAILED_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary:
+              "The fix round addressed every suggestion, and the change is right as it stands now: the note says why it exists, and it names the reader.",
+            findings: [],
+            previous: [],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+    const run = await start(trigger(FAILED_HEAD), async (m) => {
+      await mockOutside(m);
+      await m.mockStepResult(
+        { name: "post-review" },
+        { url: "https://github.com/x/y/pull/9", verdict: "approve", decision: { merge: true } },
+      );
+      await m.mockStepError({ name: "merge-check-1" }, new Error("GitHub is down"));
+    });
+    await run.waitForStatus("errored");
+
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) =>
+      comment.body.includes(marker),
+    );
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!.body).toContain("**Now:** Nothing is running.");
+    expect(statuses[0]!.body).toContain("approve ([review](https://github.com/x/y/pull/9)).");
+    expect(statuses[0]!.body).toContain("not merged: the run failed.");
+  }, 120_000);
+
+  it("finishes a review whose status writes fail or hang", async () => {
+    const UNWRITTEN_HEAD = "a5".repeat(20);
+    const head = await seedRepository(UNWRITTEN_HEAD, THREADS, UNWRITTEN_HEAD);
+    await seedApprovedBoard(UNWRITTEN_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: UNWRITTEN_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary:
+              "The fix round addressed every suggestion, and the change is right as it stands now: the note says why it exists, and it names the reader.",
+            findings: [],
+            previous: [],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+    const run = await start(trigger(UNWRITTEN_HEAD), async (m) => {
+      await mockOutside(m);
+      await m.mockStepResult(
+        { name: "post-review" },
+        {
+          url: "https://github.com/x/y/pull/9",
+          verdict: "approve",
+          decision: { merge: false, reason: "a person merges it" },
+        },
+      );
+      await m.mockStepError({ name: "status-started" }, new Error("The step timed out"));
+      await m.mockStepError({ name: "status-end" }, new Error("The step timed out"));
+    });
+    await run.waitForStatus("complete");
+
+    expect(await run.output()).toMatchObject({ status: "reviewed" });
+  }, 120_000);
+
+  it("writes no status comment on a factory pull request that merged before its next review", async () => {
+    const MERGED_HEAD = "a1".repeat(20);
+    const head = await seedRepository(MERGED_HEAD);
+    await seedApprovedBoard(MERGED_HEAD);
+    // Merged since: the run that would review it finds it closed and leaves it untouched.
+    fakeGitHub().seedPullRequest({
+      number: PR,
+      title: `Build ${TASK}`,
+      head: buildBranch(ISSUE, TASK),
+      headSha: MERGED_HEAD,
+      state: "closed",
+      merged: true,
+      mergedAt: AT,
+    });
+    fakeSandbox().scriptPrepare({ headSha: head });
+
+    const run = await start(trigger(MERGED_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    expect(await run.output()).toMatchObject({ status: "skipped" });
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    expect(
+      (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) => comment.body.includes(marker)),
+    ).toEqual([]);
+  }, 120_000);
 
   it("reads the verdict on the head the round started from and records its judgements", async () => {
     const head = await seedRepository();
@@ -968,7 +1218,7 @@ describe("a re-review of a fix round's head", () => {
 
     // No review at all, and no merge: only the fixed note, which names the reason.
     expect(postedReviews()).toEqual([]);
-    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    const notes = reviewNotes();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("its report had no usable assessment");
     expect(notes[0]).not.toContain("placeholder");
@@ -1004,7 +1254,7 @@ describe("a re-review of a fix round's head", () => {
     // One retry in all, and the last turn's reason: no review, no verdict, no merge.
     expect(fakeSandbox().starts).toHaveLength(2);
     expect(postedReviews()).toEqual([]);
-    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    const notes = reviewNotes();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("its report had no usable assessment");
     expect(notes[0]).not.toContain("sandbox");
@@ -1037,7 +1287,7 @@ describe("a re-review of a fix round's head", () => {
 
     expect(fakeSandbox().starts).toHaveLength(2);
     expect(postedReviews()).toEqual([]);
-    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    const notes = reviewNotes();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("its sandbox stopped");
     expect(notes[0]).not.toContain("assessment");
@@ -1182,7 +1432,7 @@ describe("a re-review of a fix round's head", () => {
     await run.waitForStatus("complete");
 
     expect(postedReviews()).toEqual([]);
-    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    const notes = reviewNotes();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("is incomplete");
     expect(notes[0]).toContain("`/review`");
@@ -1213,7 +1463,7 @@ describe("a re-review of a fix round's head", () => {
     await run.waitForStatus("complete");
 
     // The note, and one self-filed issue the filing object maps the report's key to.
-    const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+    const notes = reviewNotes();
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain("is incomplete");
     const filed = selfFiled();
@@ -1255,7 +1505,7 @@ describe("a re-review of a fix round's head", () => {
       await run.waitForStatus("complete");
 
       expect(await run.output()).toMatchObject({ status: "incomplete" });
-      const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+      const notes = reviewNotes();
       expect(notes).toHaveLength(1);
       expect(selfFiled()).toEqual([]);
       expect(JSON.stringify(warnings)).toContain("filing-failed");
@@ -1547,7 +1797,7 @@ describe("a re-review of a fix round's head", () => {
         chars: "placeholder".length,
       });
       expect(postedReviews()).toEqual([]);
-      const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+      const notes = reviewNotes();
       expect(notes).toHaveLength(1);
       expect(notes[0]).toContain("its report had no usable assessment");
       expect(await run.output()).toMatchObject({

@@ -639,6 +639,15 @@ export function choosePullRequest<P extends PullRequestAuthor>(
   return ours ? { kind: "ours", pull: ours } : { kind: "none" };
 }
 
+/**
+ * Whether the factory's App opened `pull`, the current App's or a former one's: `choosePullRequest()`'s
+ * own check for one pull request. A pull request the App opened itself (a build's, a triage fix's)
+ * is the factory's, and gets a status comment; a person's is theirs, and gets none (Q9 a).
+ */
+export function factoryPullRequest<P extends PullRequestAuthor>(pull: P, own: OwnLogins): boolean {
+  return choosePullRequest([pull], own).kind === "ours";
+}
+
 /** How undoing a move ended, or `failed: <error>` when the restore itself threw. */
 export type RestoreResult = RestoreOutcome | `failed: ${string}`;
 

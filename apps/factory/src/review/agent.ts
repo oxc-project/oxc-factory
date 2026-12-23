@@ -1,6 +1,7 @@
 import { repositoryOf } from "../agents.ts";
 import type { Authority } from "../run-queue-decision.ts";
 import { QueuedSandboxAgent } from "../run-queue.ts";
+import { REVIEW_QUEUED } from "../status/events.ts";
 import type { RecordedVerdict } from "./planned.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
 import { reviewAuthority, reviewRunId, type Trigger } from "./webhook.ts";
@@ -89,6 +90,15 @@ export class ReviewAgent extends QueuedSandboxAgent<Trigger> {
 
   protected describeTrigger(trigger: Trigger): Record<string, unknown> {
     return { pr: trigger.pr, trigger: trigger.kind };
+  }
+
+  /**
+   * A review waiting for a slot shows as waiting on the pull request's status comment, so it never
+   * reads as no review at all (t06). A writer's `/fix` starts no review — its run answers the
+   * request or hands it to the plan agent — so it records no such line.
+   */
+  protected override queuedStatus(trigger: Trigger): { agent: string; phase: string } | null {
+    return trigger.kind === "fix-command" ? null : { agent: "review", phase: REVIEW_QUEUED };
   }
 
   /**

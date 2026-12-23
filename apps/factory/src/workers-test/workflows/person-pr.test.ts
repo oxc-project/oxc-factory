@@ -12,6 +12,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { reviewAgent } from "../../agents.ts";
 import { buildBranch } from "../../branches.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
@@ -21,6 +22,8 @@ import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
 import { closingMarker, statusMarker } from "../../plan/report.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "../../plan/status.ts";
 import { planRunId, type PlanTrigger } from "../../plan/webhook.ts";
+import { REVIEW_QUEUED } from "../../status/events.ts";
+import { statusCommentMarker } from "../../status/owner.ts";
 import { NO_POLICY } from "../../policy.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { reset, setupFakes, startRun, teardownFakes, type RunHandle } from "../fakes/runs.ts";
@@ -286,6 +289,43 @@ describe("a person's merged pull request", () => {
       taskStatus("t01", { state: "person-builds", attempt: 0, pr: null, head: null }),
     ]);
   }
+
+  it("writes no status comment on a person's pull request", async () => {
+    await seedRepository();
+    // A person's pull request, open, which a task's status names: the factory opened none.
+    fakeGitHub().seedPullRequest({
+      number: PERSON_PR,
+      title: "Add the workflow",
+      head: "person/add-the-workflow",
+      headSha: PERSON_HEAD,
+      user: MAINTAINER,
+    });
+    await seedApprovedBoard([{ files: ["apps/website/src/"] }], () => [
+      taskStatus("t01", { state: "in-review", pr: PERSON_PR, head: PERSON_HEAD }),
+    ]);
+    // Its review agent holds a wait, as a review of it would: only the App-own check stops the
+    // write, since a person's pull request gets no status comment (Q9 a).
+    await (
+      await reviewAgent(env, REPO, PERSON_PR)
+    ).recordStatusEvent({
+      runId: `review-${PERSON_PR}-1`,
+      agent: "review",
+      kind: "phase",
+      phase: REVIEW_QUEUED,
+      at: AT,
+    });
+
+    const run = await openRun(personTrigger("person-status-1"));
+    expect(await run.step("advance")).toMatchObject({ kind: "ok" });
+    await run.waitForStatus("complete");
+
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PERSON_PR });
+    expect(
+      (fakeGitHub().issue(PERSON_PR)?.comments ?? []).filter((comment) =>
+        comment.body.includes(marker),
+      ),
+    ).toEqual([]);
+  }, 120_000);
 
   it("closes the task out with no tick, and records the pull request", async () => {
     const github = fakeGitHub();
