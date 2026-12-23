@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 2,
-      "tasks": 6
+      "tasks": 7
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 10
     }
   },
@@ -120,15 +120,15 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "a425ccb8f12715f17428d6c6aa1a147a61ea6835",
+      "head": "ad29257a8232af563a639406c76c10bd02815ebd",
       "id": "t07",
       "pr": 404,
-      "reason": "someone else committed to its branch",
+      "reason": null,
       "review_counted": "a425ccb8f12715f17428d6c6aa1a147a61ea6835",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -139,16 +139,7 @@
       "id": "t08",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/plan/schedule.ts",
-          "apps/factory/src/review/planned.test.ts",
-          "apps/factory/src/review/planned.ts",
-          "apps/factory/src/workers-test/workflows/fix-command.test.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
