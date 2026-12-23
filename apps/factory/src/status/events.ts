@@ -94,14 +94,20 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
 /**
  * `state` with `event` recorded: the run's latest boundary replaces its earlier one, and the
  * boundary joins the history. Both lists keep their newest entries, so a long-lived owner's
- * storage stays bounded. An event that names no boundary changes nothing.
+ * storage stays bounded. An event that names no boundary changes nothing, and neither does one that
+ * repeats the run's latest boundary (a retried step sends it again) or arrives after the run ended.
  */
 export function applyEvent(state: StatusState | null | undefined, event: StatusEvent): StatusState {
   const current = state ?? EMPTY_STATUS;
   const boundary = boundaryOf(event);
   if (boundary === null) return current;
   const index = current.runs.findIndex((run) => run.runId === boundary.runId);
-  const previous = index === -1 ? null : current.runs[index];
+  const previous = current.runs[index] ?? null;
+  if (previous !== null) {
+    const ended = boundary.kind === "ended";
+    if (previous.ended && !ended) return current;
+    if (previous.ended === ended && previous.phase === boundary.phase) return current;
+  }
   const run: StatusRun = {
     runId: boundary.runId,
     agent: boundary.agent,

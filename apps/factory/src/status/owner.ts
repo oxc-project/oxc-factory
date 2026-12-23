@@ -1,7 +1,7 @@
 /**
  * The owner of a status comment: one agent per comment — the plan agent on an issue, the review
  * agent on a pull request — that alone renders it and writes it. The other agents send the owner
- * their run boundaries (`recordEvent()`), which it keeps in its Durable Object with no GitHub
+ * their run boundaries (`recordStatusEvent()`), which it keeps in its Durable Object with no GitHub
  * client and no step result; a Workflow step then calls `writeStatusComment()`, which renders the
  * latest state, writes it, and writes again when another agent recorded a boundary while its fetch
  * to GitHub was out. Rules: [AGENTS.md](AGENTS.md).
@@ -25,7 +25,7 @@ import {
   type StatusComment,
   type MinimizeRequest,
 } from "./minimize.ts";
-import { renderStatusComment, type StatusNow } from "./render.ts";
+import { composeStatusComment, renderStatusComment, type StatusNow } from "./render.ts";
 
 /** How many times one write may render and write, so the last writer never leaves the comment behind. */
 export const STATUS_WRITES = 3;
@@ -64,8 +64,11 @@ export interface StatusComments {
 
 /** What one write renders the comment from. */
 export interface StatusWriteInput {
-  /** The board at the revision the comment shows, as `renderStatus()` takes it. */
-  status: StatusInput;
+  /**
+   * The board at the revision the comment shows, as `renderStatus()` takes it; null for a pull
+   * request's owner, which has no board.
+   */
+  status: StatusInput | null;
   /** The website's base URL (`websiteUrl()`), or null when the deployment sets none. */
   website: string | null;
   /** What the Now line says; the state's newest run says it when this is absent. */
@@ -86,6 +89,24 @@ export function statusCommentMarker(ref: StatusOwnerRef): string {
   return ref.kind === "issue"
     ? statusMarker(ref.number)
     : `<!-- oxc-factory:pr-status pr=${ref.number} -->`;
+}
+
+/**
+ * Records one run boundary in the owner's storage and answers the state it leaves. It needs the
+ * Durable Object's storage alone, no GitHub client and no step result: the run queue and
+ * `enqueue()` call it outside any Workflow step (t05, t06), and a caller in a step never returns
+ * what this answers. Two records at once are serialized by the object's `blockConcurrencyWhile`,
+ * so neither boundary is lost.
+ */
+export async function recordStatusEvent(
+  store: StatusStore,
+  event: StatusEvent,
+): Promise<StatusState> {
+  return store.blockConcurrencyWhile(async () => {
+    const state = applyEvent(await store.get<StatusState>(STATE_KEY), event);
+    await store.put(STATE_KEY, state);
+    return state;
+  });
 }
 
 /**
@@ -115,18 +136,26 @@ export class StatusOwner {
     return (await this.store.get<StatusState>(STATE_KEY)) ?? EMPTY_STATUS;
   }
 
-  /**
-   * Records one run boundary in the owner's storage and answers the state it leaves. No GitHub
-   * client and no step result: the run queue and `enqueue()` call it outside any Workflow step
-   * (t05, t06), and a caller in a step never returns what this answers. Two records at once are
-   * serialized by the object's `blockConcurrencyWhile`, so neither boundary is lost.
-   */
+  /** `recordStatusEvent()` on this owner's storage. */
   async recordEvent(event: StatusEvent): Promise<StatusState> {
-    return this.store.blockConcurrencyWhile(async () => {
-      const state = applyEvent(await this.state(), event);
-      await this.store.put(STATE_KEY, state);
-      return state;
-    });
+    return recordStatusEvent(this.store, event);
+  }
+
+  /**
+   * The comment's body: the owner's sections above the board on an issue, and above this owner's
+   * own marker on a pull request, by which the next write finds the comment again.
+   */
+  #render(input: StatusWriteInput, state: StatusState): string {
+    const sections = {
+      owner: this.ref,
+      state,
+      website: input.website,
+      sha: input.status?.sha ?? null,
+      now: input.now ?? null,
+    };
+    if (this.ref.kind === "pull-request") return composeStatusComment(sections, this.marker());
+    if (input.status === null) throw new Error("An issue's status comment needs its board.");
+    return renderStatusComment({ ...sections, status: input.status });
   }
 
   /**
@@ -140,15 +169,7 @@ export class StatusOwner {
     let minimized = 0;
     let written: StatusCommentWritten = { id: 0, url: "" };
     for (let round = 0; round < STATUS_WRITES; round++) {
-      const body = renderStatusComment({
-        owner: this.ref,
-        state,
-        website: input.website,
-        sha: input.status.sha,
-        now: input.now ?? null,
-        status: input.status,
-      });
-      const result = await this.#write(body);
+      const result = await this.#write(this.#render(input, state));
       written = { id: result.id, url: result.url };
       minimized += result.minimized;
       writes++;

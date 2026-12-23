@@ -4,6 +4,7 @@ import type { Board } from "../plan/board.ts";
 import { statusMarker, type StatusInput } from "../plan/report.ts";
 import type { StatusEvent } from "./events.ts";
 import {
+  recordStatusEvent,
   statusCommentMarker,
   StatusOwner,
   type StatusComments,
@@ -149,10 +150,12 @@ function makeOwner(
 }
 
 describe("StatusOwner", () => {
-  it("records an event with no GitHub client and no step result", async () => {
-    const { fake, status: owner } = makeOwner();
-    await owner.recordEvent(event());
-    await owner.recordEvent(event({ runId: "review-42-a1", agent: "review", task: null }));
+  it("records an event with the storage alone, and the owner reads it", async () => {
+    const storage = store();
+    await recordStatusEvent(storage, event());
+    await recordStatusEvent(storage, event({ runId: "review-42-a1", agent: "review", task: null }));
+    const { fake, api } = fakeComments();
+    const owner = new StatusOwner(storage, OWNER, api, OWN, BOT, true);
     const state = await owner.state();
     expect(state.runs.map((run) => run.runId)).toEqual(["build-42-t03-a1", "review-42-a1"]);
     expect(fake.lists).toBe(0);
@@ -249,8 +252,31 @@ describe("StatusOwner", () => {
     const pull = { kind: "pull-request", repo: REPO, number: 7 } as const;
     const { fake, api } = fakeComments([comment(9, "<!-- oxc-factory:pr-status pr=7 -->\nold")]);
     const pullOwner = new StatusOwner(store(), pull, api, OWN, BOT, true);
-    await pullOwner.writeStatusComment({ status: status(), website: WEBSITE });
+    await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
     expect(fake.updated[0]?.id).toBe(9);
     expect(fake.created).toHaveLength(0);
+  });
+
+  it("keeps one comment on a pull request, with no board in it", async () => {
+    const pull = { kind: "pull-request", repo: REPO, number: 7 } as const;
+    const { fake, api } = fakeComments();
+    const pullOwner = new StatusOwner(store(), pull, api, OWN, BOT, true);
+    await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
+    await pullOwner.recordEvent(event({ runId: "review-7-a1", agent: "review", task: null }));
+    await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
+    expect(fake.created).toHaveLength(1);
+    expect(fake.updated).toHaveLength(1);
+    const body = fake.updated[0]!.body;
+    expect(body).toContain(statusCommentMarker(pull));
+    expect(body).toContain(`${WEBSITE}/agents/review/runs/review-7-a1`);
+    expect(body).not.toContain("### Plan");
+  });
+
+  it("writes nothing on an issue with no board", async () => {
+    const { fake, status: owner } = makeOwner();
+    await expect(owner.writeStatusComment({ status: null, website: WEBSITE })).rejects.toThrow(
+      "needs its board",
+    );
+    expect(fake.lists).toBe(0);
   });
 });

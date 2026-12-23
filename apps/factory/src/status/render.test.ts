@@ -150,7 +150,7 @@ describe("renderStatusComment", () => {
     expect(nowFromState(EMPTY_STATUS)).toEqual({ text: "Nothing is running." });
     expect(alwaysLines(body).now).toBe("**Now:** Nothing is running.");
     expect(alwaysLines(body).count).toBe(
-      `- Nothing is left out: the [board page](${WEBSITE}/plans/${REPO}/42) has them all.`,
+      `- Nothing is left out; see the [board page](${WEBSITE}/plans/${REPO}/42).`,
     );
   });
 
@@ -199,7 +199,7 @@ describe("renderStatusComment", () => {
     expect(body).not.toContain("#### Runs");
     expect(body).not.toContain("#### History");
     expect(alwaysLines(body).count).toBe(
-      `- 10 lines are left out: the [board page](${WEBSITE}/plans/${REPO}/42) has them all.`,
+      `- 10 lines are left out; see the [board page](${WEBSITE}/plans/${REPO}/42).`,
     );
   });
 
@@ -273,7 +273,7 @@ describe("renderStatusComment", () => {
       "board",
     );
     expect(alwaysLines(body).count).toBe(
-      `- Nothing is left out: the [pull request](https://github.com/${REPO}/pull/7) has them all.`,
+      `- Nothing is left out; see the [pull request](https://github.com/${REPO}/pull/7).`,
     );
     expect(body).toContain(`${WEBSITE}/agents/review/runs/review-7-a1`);
   });
@@ -289,7 +289,7 @@ describe("renderStatusComment", () => {
   it("links each task's id to its brief, and the run to its page", () => {
     const body = composeStatusComment(sections({ state: stateWithTasks(["t01"]) }), "board");
     expect(body).toContain(
-      `- [\`t01\`](${WEBSITE}/plans/${REPO}/42#t01) [build run](${WEBSITE}/agents/build/runs/build-42-t01-a1) started 09:10.`,
+      `- [\`t01\`](${WEBSITE}/plans/${REPO}/42#t01) [build run](${WEBSITE}/agents/build/runs/build-42-t01-a1) started 2026-12-04 09:10 UTC.`,
     );
   });
 

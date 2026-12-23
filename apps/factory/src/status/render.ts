@@ -90,9 +90,9 @@ function cutBytes(text: string, max: number): string {
   return `${cut}${ellipsis}`;
 }
 
-/** An ISO time as a line shows it: `09:03`, UTC, as the website renders its times. */
+/** An ISO time as a line shows it: `2026-12-04 09:03 UTC`, as the Builds comment writes it. */
 function clock(at: string): string {
-  return new Date(at).toISOString().slice(11, 16);
+  return `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /**
@@ -234,8 +234,8 @@ function fitSections(sections: readonly StatusSection[], room: number): SectionF
 }
 
 /**
- * The count line, which always shows: how many of the owner's lines the room left out, and the page
- * that has them all. Fixed words but for the count and the link; a page URL too long for
+ * The count line, which always shows: how many of the owner's lines the comment left out, and the
+ * page to look at instead. Fixed words but for the count and the link; a page URL too long for
  * `COUNT_LINE_MAX_BYTES` is named without a link, so the line never grows past it.
  */
 function countLine(left: number, input: StatusSectionInput): string {
@@ -246,8 +246,7 @@ function countLine(left: number, input: StatusSectionInput): string {
     return `- ${left} ${noun} left out${place}.`;
   };
   if (where === null) return words("");
-  const place = `: the ${where.link}`;
-  const line = words(`${place} has them all`);
+  const line = words(`; see the ${where.link}`);
   return utf8Bytes(line) <= COUNT_LINE_MAX_BYTES ? line : words("");
 }
 

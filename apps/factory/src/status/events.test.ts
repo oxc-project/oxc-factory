@@ -86,6 +86,21 @@ describe("applyEvent", () => {
   });
 });
 
+describe("a late or repeated event", () => {
+  it("records a retried step's boundary once", () => {
+    const state = applyEvent(EMPTY_STATUS, event());
+    expect(applyEvent(state, event({ at: "2026-12-04T09:04:00Z" }))).toBe(state);
+  });
+
+  it("does not bring an ended run back", () => {
+    let state = applyEvent(EMPTY_STATUS, event());
+    state = applyEvent(state, event({ kind: "ended", at: "2026-12-04T09:20:00Z" }));
+    const late = event({ kind: "phase", phase: "review", at: "2026-12-04T09:10:00Z" });
+    expect(applyEvent(state, late)).toBe(state);
+    expect(nowRun(state)).toBeNull();
+  });
+});
+
 describe("stateVersion", () => {
   it("changes when a boundary lands", () => {
     const first = applyEvent(EMPTY_STATUS, event());
