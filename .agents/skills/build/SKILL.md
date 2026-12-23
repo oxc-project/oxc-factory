@@ -5,16 +5,16 @@ description: Build one task of an approved plan in oxc-factory. Use when you bui
 
 # Building planned tasks in oxc-factory
 
-oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. Read `AGENTS.md` first. It has the code map and the rules that every change must keep. The agents live in `apps/factory`. The website lives in `apps/website`. Design notes live in `docs/design/`. If the plan or the task names one, read it.
+oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. The factory gives you the `AGENTS.md` files that cover what you open: the root's with your first command, and a folder's own when a command names that folder. They hold the rules that every change must keep. If none came, read them yourself. Name each folder of your task's area in a command (`ls <folder>`) before you change it. The agents live in `apps/factory`. The website lives in `apps/website`. Design notes live in `docs/design/`. If the plan or the task names one, read it.
 
 ## Building a task
 
 - Build what the task's brief and done conditions say, and nothing more. The plan's summary is only background. Other tasks are built separately. The tasks this task depends on are already merged.
 - Stay inside the task's area. If a done condition needs a file outside the area, return `implemented: false` and name the file. A maintainer then plans again. Do not work around the area. For example, do not move code into a file you are allowed to change.
 - Follow the shape of the code that exists. For example, a new agent gets its own `apps/factory/src/<agent>/` folder (workflow, agent, prompt, report, and webhook if events start it). Its exports go in `src/index.ts`. Its Durable Object accessor goes in `src/agents.ts`. Its bindings go in `cloudflare.config.ts`.
-- Keep the rules in `AGENTS.md`. New code runs in Workflow steps. Agents get no credentials, and they write nothing to GitHub themselves. Untrusted text stays data. Never make a check weaker if that check decides what merges.
+- Keep the rules in the `AGENTS.md` files. New code runs in Workflow steps. Agents get no credentials, and they write nothing to GitHub themselves. Untrusted text stays data. Never make a check weaker if that check decides what merges.
 - Test new pure logic with a `*.test.ts` file next to it. The test imports from `vite-plus/test`. A test cannot import a `workflow.ts`, because that file imports `cloudflare:workflows`. So put the logic that a Workflow needs in a separate module, and test that module.
-- When behavior or the code map changes, and the area includes these files, update `README.md`, the code map in `AGENTS.md`, and the agent's page under `docs/agents/`. When the area leaves out `AGENTS.md` or `docs/agents/`, do not edit them: the board's docs task updates them once this task merged.
+- When a rule changes, update the `AGENTS.md` of the folder the rule covers. When behavior changes, update `README.md` and the agent's page under `docs/agents/`. Do this only for files in the task's area: the board's docs task updates the others once this task merged. A new file says at its top what it holds.
 
 ## Building an issue as it stands (`implement: run`)
 

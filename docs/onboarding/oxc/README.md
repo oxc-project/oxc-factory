@@ -143,6 +143,13 @@ GitHub-hosted runner.
   `triage.fast_path_max_open` caps the unfinished fast-path boards at 5. The area starts narrow:
   oxc widens it only when another area proves itself there. A person still merges the pull request,
   and an assigned bug is still the assignee's.
+- **A writer's own feature request stays quiet.** `triage.comment_on_writer_features` and
+  `triage.assign_owners` are off. When someone who can push to oxc files a feature request, triage
+  adds its labels and posts no comment: its report goes to the run's page on the website
+  (`https://oxc-factory.void.app/agents/triage`), and the `A-*` area labels it picks sort the issue
+  to the maintainers who own that area. A `/triage` from someone who can push still comments, and so
+  does a run that needs information, with its questions. Nobody is assigned, and the report says a
+  maintainer decides.
 - **Agents.** Only `triage` is on during the shadow week: `build`, `plan` and `review` are off
   until step 7, so nothing but the shadow investigation runs on oxc, and a `plan:` label or a pull
   request there starts no run. `bump-deps` stays off (oxc has Renovate), and so do `rebase`,

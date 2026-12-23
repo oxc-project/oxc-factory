@@ -210,7 +210,7 @@ const HTML_BLOCK_START = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+[ \t>]*)*<[A-Za-
  * (indented, nested, in a list item or quote, a tilde fence); a fence that does not close; a
  * line that may start an HTML block; a bare `\r`, which CommonMark also reads as a line break.
  */
-function fencedBlocks(text: string, startsLine: boolean): Array<[number, number]> | null {
+export function fencedBlocks(text: string, startsLine: boolean): Array<[number, number]> | null {
   if (/\r(?!\n)/.test(text)) return null;
   const blocks: Array<[number, number]> = [];
   let open: { start: number; ticks: number } | null = null;

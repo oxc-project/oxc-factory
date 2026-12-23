@@ -12,7 +12,7 @@
  */
 import type { FailureWhy } from "../build/progress.ts";
 import type { BuildFailure } from "../environment.ts";
-import { PLANNER_STEPS, type FailureCause } from "../plan/report.ts";
+import { plannerStepOf, type FailureCause } from "../plan/report.ts";
 import type { IncompleteReviewWhy } from "../review/report.ts";
 import { hasSelfFiledLabel } from "./labels.ts";
 
@@ -134,7 +134,7 @@ export interface BuildReport {
   why: FileableWhy;
 }
 
-/** A plan run that failed in the planner's own steps (`PLANNER_STEPS`). */
+/** A plan run that failed in the planner's own steps (`plannerStepOf()`). */
 export interface PlanReport {
   kind: "plan";
   repo: string;
@@ -359,8 +359,9 @@ export function buildFailureReport(input: {
 
 /**
  * The report a plan run's failure files, or null when q2 files none: only a failure in the
- * planner's own steps (`PLANNER_STEPS`) is the planner's, and the rest is the repository's or the
- * factory's, which the run's own status comment shows.
+ * planner's own steps (`plannerStepOf()`, which reads a turn's asks and later fix turns as the
+ * turn's own) is the planner's, and the rest is the repository's or the factory's, which the
+ * run's own status comment shows.
  */
 export function planFailureReport(input: {
   repo: string;
@@ -370,7 +371,7 @@ export function planFailureReport(input: {
   cause: FailureCause;
 }): PlanReport | null {
   const { cause } = input;
-  if (cause.step === null || !PLANNER_STEPS.has(cause.step)) return null;
+  if (cause.step === null || plannerStepOf(cause.step) === null) return null;
   return {
     kind: "plan",
     repo: input.repo,

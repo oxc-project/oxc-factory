@@ -5,6 +5,12 @@
 import { z } from "zod";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
+import {
+  NOTICE_SCHEMA_ISSUES,
+  limitText,
+  readSchemaIssues,
+  type SchemaIssue,
+} from "../schema-issues.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { pickLine, planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
@@ -88,13 +94,18 @@ export interface RecordedApproval {
  * GitHub shows a code span's text as written (an entity there would show as `&lt;`, #176): once
  * every `<` outside the spans is escaped, no HTML tag or autolink can form to outrank one.
  *
- * Spans are kept only where they are certain: in a paragraph (lines between blank lines) with no
- * `[` or `]`, which could start a link whose destination holds a backtick, and whose every
- * backtick run closes on its own line. A span can run across lines in Markdown, and a line
- * that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
- * makes the pairing on later lines depend on where Markdown's paragraph starts; such a paragraph
- * keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`: the entity, or
- * nothing where the text must not grow (`cutShown()`).
+ * Spans are kept only where they are certain, in a paragraph (lines between blank lines) with:
+ *
+ * - no `[` or `]`, which could start a link whose destination holds a backtick;
+ * - no table, where a `|` ends the cell even inside backticks;
+ * - no bare `\r`, which Markdown reads as a line break;
+ * - no backtick inside a bare address (`https://`, `www.`), which GitHub links up to a space;
+ * - every backtick run closed on its own line. A span can run across lines in Markdown, and a line
+ *   that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
+ *   makes the pairing on later lines depend on where Markdown's paragraph starts.
+ *
+ * Any other paragraph keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`:
+ * the entity, or nothing where the text must not grow (`cutShown()`).
  */
 export function noHtml(text: string, lt = "&lt;"): string {
   return text
@@ -103,13 +114,20 @@ export function noHtml(text: string, lt = "&lt;"): string {
     .join("");
 }
 
+/** A line that may be the `|---|---|` under a table's header, in a quote or a list item too. */
+const TABLE_RULE = /^[\s>|:*+\d.)]*-[\s>|:*+\d.)-]*$/;
+
 /** `noHtml()` of one paragraph. */
 function paragraphNoHtml(paragraph: string, lt: string): string {
   const lines = paragraph.split("\n");
   const spans = lines.map(lineSpans);
   // A bracket may start a link whose destination or title holds a backtick, which then opens no
   // span (`[x](y\`z)`), so a paragraph with one keeps no span either.
-  const certain = !/[[\]]/.test(paragraph) && spans.every((line) => line !== null);
+  const certain =
+    !/[[\]]/.test(paragraph) &&
+    !/\r(?!\n)/.test(paragraph) &&
+    !(paragraph.includes("|") && lines.some((line) => TABLE_RULE.test(line))) &&
+    spans.every((line) => line !== null);
   return lines
     .map((line, index) => {
       const kept = certain ? spans[index]! : [];
@@ -125,7 +143,7 @@ function paragraphNoHtml(paragraph: string, lt: string): string {
 
 /**
  * The inline code spans of one line, as `[opening run's start, closing run's end)`, or null when
- * a backtick run on it closes nothing there or a backslash escapes one. A span opens at a run and
+ * a backtick run on it closes nothing there, a backslash escapes one, or a bare address holds one. A span opens at a run and
  * closes at the next run of the same length.
  */
 function lineSpans(line: string): [number, number][] | null {
@@ -138,6 +156,12 @@ function lineSpans(line: string): [number, number][] | null {
     }
     // An escaped backtick is text, and what follows it is left uncertain.
     if (escapedAt(line, i)) return null;
+    // GitHub links a bare address up to the next space, and a backtick in it opens no span.
+    const word = line
+      .slice(spans.at(-1)?.[1] ?? 0, i)
+      .split(/[ \t\r\n\f\v]/)
+      .at(-1)!;
+    if (/:\/\/|www\./i.test(word)) return null;
     let ticks = 0;
     while (line[i + ticks] === "`") ticks++;
     let close = -1;
@@ -1586,7 +1610,7 @@ export type PlannerCause =
   | TurnFailure
   | {
       kind: "schema";
-      /** The failing paths the notice names, at most `MAX_SCHEMA_PATHS`, each masked. */
+      /** The failing fields the notice names, at most `NOTICE_SCHEMA_ISSUES`, each masked. */
       issues: readonly SchemaIssue[];
       /** How many issues the notice does not name. */
       more: number;
@@ -1594,27 +1618,13 @@ export type PlannerCause =
   | { kind: "aborted" }
   | { kind: "skipped" };
 
-/** Most failing paths a schema failure's notice names, so its sentence stays readable. */
-const MAX_SCHEMA_PATHS = 3;
-
-/**
- * One failing path of the planner's output, as the notice names it (`maskedPath()`): its path,
- * its Zod code, and the type Zod expected when the issue names one. Only those three fields are
- * read from a Zod issue, never its `message`, which can quote the model's output.
- */
-export interface SchemaIssue {
-  /** The path, each segment masked: an index, a declared key, or `?` for a key the model chose. */
-  path: string;
-  /** The issue's Zod code (`invalid_type`, `too_big`, ...), a literal of Zod's. */
-  code: string;
-  /** The type Zod expected, when the issue carries a string one. */
-  expected?: string;
-}
-
 /**
  * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
- * the plan and its fix round, the questions round and its fix round, and the carry re-plan and
- * its fix round. Their errors carry the planner's own text, never the factory's.
+ * the plan and its fix turns, the questions round and its fix turns, and the carry re-plan and
+ * its fix turns. Their errors carry the planner's own text, never the factory's. The names a turn
+ * runs under beside its base one (an ask, a later fix turn) are read as that turn
+ * (`plannerStepOf()`). An amend's turn is not here: its name starts with the drain's own prefix
+ * (`amend-drain-<comment>-amend`), so its failures are the run's, and nothing is filed for them.
  */
 export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "plan",
@@ -1624,6 +1634,23 @@ export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "carry",
   "fix-carry",
 ]);
+
+/** An ask's suffix: `plan-ask-1` is the plan's first ask. */
+const ASK_SUFFIX = /-ask-\d+$/;
+
+/** A later turn's suffix: `fix-plan-2` is the plan's second fix turn. */
+const TURN_SUFFIX = /-[2-9]$/;
+
+/**
+ * The planner turn the step `step` belongs to, or null when it is no planner turn's: the base
+ * name (`PLANNER_STEPS`), with an ask's number (`plan-ask-1`) and a later turn's number
+ * (`fix-plan-2`, `fix-questions-3`) taken off. A failure on one of those names is explained, and
+ * filed, as the turn's own.
+ */
+export function plannerStepOf(step: string): string | null {
+  const base = step.replace(ASK_SUFFIX, "").replace(TURN_SUFFIX, "");
+  return PLANNER_STEPS.has(base) ? base : null;
+}
 
 /**
  * The `ThinkPrompt*Error` classes the planner's step can throw, by name, that say why: the
@@ -1647,6 +1674,9 @@ export interface FailureCause {
 /** The plan workflow's one step that runs sandbox commands. */
 const SANDBOX_STEPS = new Set(["prepare"]);
 
+/** The steps that check a plan turn's output: the base turn's, and each fix turn's own. */
+const PLAN_CHECK_STEPS = /^validate-(?:plan|fixed-plan(?:-\d+)?)$/;
+
 /**
  * What a failure in step `step` carries, or null:
  * - in the planner's own steps (`PLANNER_STEPS`), why its turn failed (`plannerDetail()`), from
@@ -1665,7 +1695,7 @@ export function failureDetail(
   turn: unknown = null,
 ): FailureDetail | null {
   if (typeof error !== "object" || error === null) return null;
-  if (step !== null && PLANNER_STEPS.has(step)) return plannerDetail(error, step, turn);
+  if (step !== null && plannerStepOf(step) !== null) return plannerDetail(error, step, turn);
   const { name, request, status, message } = error as {
     name?: unknown;
     request?: unknown;
@@ -1708,116 +1738,28 @@ function plannerDetail(error: object, step: string, turn: unknown): FailureDetai
 
 /**
  * Why a planner turn's output failed its schema, from the Zod error
- * `ThinkPromptValidationError` carries as its `cause`: up to `MAX_SCHEMA_PATHS` failing paths,
- * each with its code and the type Zod expected, and how many more issues there are. An error
- * with no readable issues keeps the phrase alone.
+ * `ThinkPromptValidationError` carries as its `cause`: up to `NOTICE_SCHEMA_ISSUES` failing
+ * fields, each with its code, the type Zod expected, the values the schema allows or the limit
+ * the value passed, and how many more issues there are. An error with no readable issues keeps
+ * the phrase alone.
  */
 function schemaCause(error: object, step: string): PlannerCause {
   const { cause } = error as { cause?: unknown };
-  const { named, more } = readSchemaIssues(cause, stepSchema(step));
+  const { named, more } = readSchemaIssues(cause, stepSchema(step), NOTICE_SCHEMA_ISSUES);
   return { kind: "schema", issues: named, more };
 }
 
-/** The output schema of the step whose output failed, whose keys mask the paths named. */
+/**
+ * The output schema of the step whose output failed, whose keys mask the paths named: the schema
+ * of the turn it belongs to, an ask's and a later fix turn's read as their turn's.
+ */
 function stepSchema(step: string): z.ZodType | null {
-  if (step === "plan" || step === "fix-plan") return planOutputSchema;
-  if (step === "questions" || step === "fix-questions") return questionsOutputSchema;
+  const turn = plannerStepOf(step) ?? step;
+  if (turn === "plan" || turn === "fix-plan") return planOutputSchema;
+  if (turn === "questions" || turn === "fix-questions") return questionsOutputSchema;
   // A carry re-plan answers the carry schema, so a broken one names its paths the same way.
-  if (step === "carry" || step === "fix-carry") return carryOutputSchema;
+  if (turn === "carry" || turn === "fix-carry") return carryOutputSchema;
   return null;
-}
-
-/** The failing paths a Zod error names, at most `MAX_SCHEMA_PATHS`, and how many more there are. */
-function readSchemaIssues(
-  cause: unknown,
-  schema: z.ZodType | null,
-): { named: SchemaIssue[]; more: number } {
-  const issues =
-    typeof cause === "object" && cause !== null
-      ? (cause as { issues?: unknown }).issues
-      : undefined;
-  if (!Array.isArray(issues)) return { named: [], more: 0 };
-  const named: SchemaIssue[] = [];
-  let total = 0;
-  for (const issue of issues) {
-    const read = readSchemaIssue(issue, schema);
-    if (read === null) continue;
-    total++;
-    if (named.length < MAX_SCHEMA_PATHS) named.push(read);
-  }
-  return { named, more: total - named.length };
-}
-
-/** One Zod issue as the notice names it, or null when it is not issue-shaped. */
-function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue | null {
-  if (typeof issue !== "object" || issue === null) return null;
-  const { path, code, expected } = issue as { path?: unknown; code?: unknown; expected?: unknown };
-  if (typeof code !== "string") return null;
-  const read: SchemaIssue = { path: maskedPath(Array.isArray(path) ? path : [], schema), code };
-  if (typeof expected === "string") read.expected = expected;
-  return read;
-}
-
-/**
- * A Zod issue's path as the notice names it: an array index as its number, a key the output
- * schema declares at that point by its name, and any other segment, a key the model chose, as
- * `?`. Walking the schema is what keeps a key the model invented out of the comment.
- */
-function maskedPath(segments: readonly unknown[], schema: unknown): string {
-  const parts: string[] = [];
-  let current = walkable(schema);
-  for (const segment of segments) {
-    if (typeof segment === "number") {
-      parts.push(`[${segment}]`);
-      current = current instanceof z.ZodArray ? walkable(current.element) : null;
-      continue;
-    }
-    const named =
-      typeof segment === "string" ? declaredKey(current, segment) : { key: "?", next: null };
-    parts.push(parts.length === 0 ? named.key : `.${named.key}`);
-    current = named.next;
-  }
-  // The whole output failed, not a part of it.
-  return parts.length === 0 ? "(the whole output)" : parts.join("");
-}
-
-/** The name a key segment shows and the schema it descends into: `?` and nothing if undeclared. */
-function declaredKey(
-  schema: z.ZodObject | z.ZodArray | null,
-  segment: string,
-): { key: string; next: z.ZodObject | z.ZodArray | null } {
-  if (!(schema instanceof z.ZodObject) || !Object.hasOwn(schema.shape, segment)) {
-    return { key: "?", next: null };
-  }
-  return { key: segment, next: walkable(schema.shape[segment]) };
-}
-
-/**
- * The schema a path can walk at this point, Zod's wrappers unwrapped (`z.preprocess`, which
- * wraps `planOptions`, is a pipe): an object with declared keys, or an array. Null where the
- * path cannot descend any further.
- */
-function walkable(schema: unknown): z.ZodObject | z.ZodArray | null {
-  let current: unknown = schema;
-  for (let depth = 0; depth < 16; depth++) {
-    if (current instanceof z.ZodObject || current instanceof z.ZodArray) return current;
-    current = wrapped(current);
-    if (current === null) return null;
-  }
-  return null;
-}
-
-/**
- * The schema a wrapper holds: `ZodOptional`, `ZodNullable`, `ZodDefault`, `ZodPrefault`,
- * `ZodNonOptional`, `ZodReadonly` and `ZodCatch` keep theirs in `def.innerType`, and a pipe
- * (`z.preprocess`) its `out`.
- */
-function wrapped(schema: unknown): unknown {
-  if (typeof schema !== "object" || schema === null) return null;
-  const { def } = schema as { def?: unknown };
-  if (typeof def !== "object" || def === null) return null;
-  const { innerType, out } = def as { innerType?: unknown; out?: unknown };
-  return innerType ?? out ?? null;
 }
 
 /** The planner's failure as the notice shows it, a fixed phrase per kind, or "". */
@@ -1852,10 +1794,19 @@ function plannerText(cause: PlannerCause): string {
   }
 }
 
-/** One failing path as the notice names it: the path and Zod's code as code, the expected type. */
+/**
+ * One failing field as the notice names it: the path and Zod's code as code, and from the
+ * schema alone the type Zod expected, the values it allows or the limit the value passed.
+ */
 function schemaIssueText(issue: SchemaIssue): string {
-  const expected = issue.expected === undefined ? "" : `: expected ${inlineCode(issue.expected)}`;
-  return `${inlineCode(issue.path)}${expected}, ${inlineCode(issue.code)}`;
+  const details: string[] = [];
+  if (issue.expected !== undefined) details.push(`expected ${inlineCode(issue.expected)}`);
+  if (issue.values !== undefined) {
+    details.push(`one of ${issue.values.map((value) => inlineCode(value)).join(", ")}`);
+  }
+  details.push(...limitText(issue));
+  const detail = details.length === 0 ? "" : `: ${details.join("; ")}`;
+  return `${inlineCode(issue.path)}${detail}, ${inlineCode(issue.code)}`;
 }
 
 /** A failure's detail as the notice shows it, or "". */
@@ -1878,7 +1829,7 @@ function detailText(detail: FailureDetail | null | undefined): string {
 export function failureSummary(cause: FailureCause): string {
   const { step, timedOut } = cause;
   const late = timedOut ? " (it timed out)" : "";
-  if (step !== null && PLANNER_STEPS.has(step)) {
+  if (step !== null && plannerStepOf(step) !== null) {
     return timedOut ? "the planner timed out" : "the planner did not finish";
   }
   if (step === "prepare") return `the sandbox could not be prepared${late}`;
@@ -1887,9 +1838,7 @@ export function failureSummary(cause: FailureCause): string {
     return `the repository could not be read through the GitHub API${late}`;
   }
   if (step?.startsWith("load-")) return `the issue or its board could not be read${late}`;
-  if (step === "validate-plan" || step === "validate-fixed-plan") {
-    return `the plan could not be checked${late}`;
-  }
+  if (step !== null && PLAN_CHECK_STEPS.test(step)) return `the plan could not be checked${late}`;
   if (
     step === "publish-board" ||
     step === "record-answers" ||
@@ -1976,6 +1925,11 @@ export function failureNotice(input: {
   };
 }
 
+/** How many times a plan failed its checks, in the comment's words: "twice" for two. */
+function times(count: number): string {
+  return count === 2 ? "twice" : `${count} times`;
+}
+
 /**
  * The asks a writer must act on start with GitHub's `[!IMPORTANT]` alert, which renders as a
  * callout, then the factory's first words (`askKind()` reads them).
@@ -1992,13 +1946,14 @@ export function renderPlanReady(runId: string, repo: string, sha: string, status
 }
 
 /**
- * The comment of a run whose plan failed `validatePlan()` twice. The errors quote the agent's
- * plan, so they go in a code block, where nothing notifies or closes.
+ * The comment of a run whose plan failed `checkPlan()` on every turn it had: `turns` of them, the
+ * base turn and the fix turns beside it. The errors quote the agent's plan, so they go in a code
+ * block, where nothing notifies or closes.
  */
-export function renderPlanInvalid(runId: string, errors: readonly string[]): string {
+export function renderPlanInvalid(runId: string, errors: readonly string[], turns: number): string {
   return [
     runMarker(runId),
-    "The planner's plan failed the factory's checks twice, so nothing was published:",
+    `The planner's plan failed the factory's checks ${times(turns)}, so nothing was published:`,
     "",
     fence(errors.join("\n")),
     "",

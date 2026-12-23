@@ -164,7 +164,7 @@ describe("investigatePrompt for a comment's run", () => {
   it("judges every comment since the earlier report, not only the one that started the run", () => {
     const prompt = investigatePrompt({
       ...base,
-      rerun: { commenter: "bob", reportedAt: "2026-01-01T12:00:00Z" },
+      rerun: { commenter: "bob", reportedAt: "2026-01-01T12:00:00Z", hasReport: true },
     });
     expect(prompt).toContain("This run was started by a comment from `bob`");
     expect(prompt).toContain(
@@ -174,8 +174,26 @@ describe("investigatePrompt for a comment's run", () => {
   });
 
   it("judges every comment shown when the earlier report is older than they are", () => {
-    const prompt = investigatePrompt({ ...base, rerun: { commenter: "bob", reportedAt: null } });
+    const prompt = investigatePrompt({
+      ...base,
+      rerun: { commenter: "bob", reportedAt: null, hasReport: true },
+    });
     expect(prompt).toContain("Judge every comment shown, since the factory's earlier report");
+    expect(prompt).toContain("older than they are");
+  });
+
+  it("claims no earlier report when the issue has none", () => {
+    // A quiet run leaves a writer's feature with labels only, and no comment: the next comment's
+    // run has an earlier triage to keep, but no report to weigh the new comments against.
+    const prompt = investigatePrompt({
+      ...base,
+      rerun: { commenter: "bob", reportedAt: null, hasReport: false },
+    });
+    expect(prompt).toContain("This run was started by a comment from `bob`");
+    expect(prompt).toContain("Judge every comment shown, since the factory has no earlier report");
+    expect(prompt).not.toContain("earlier report (created");
+    expect(prompt).not.toContain("older than they are");
+    expect(prompt).not.toContain("No comment started this run");
   });
 
   it("asks for newInformation true on any other run", () => {

@@ -1,3 +1,5 @@
+# No `labels:` here on purpose: GitHub applies a form's labels for any author, so a `plan:` or
+# `implement:` label would let anyone opt an issue out of triage.
 name: Direction
 description: "A larger goal for the factory to plan. A maintainer adds the plan: run label to start the planner."
 body:

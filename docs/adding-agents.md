@@ -2,7 +2,7 @@
 
 This guide has two parts. Part A is for anyone who wants an agent to behave differently on a repository: you add or change a skill. Part B is for people who work on the factory and want a new agent: it lists every file to touch.
 
-Read [AGENTS.md](../AGENTS.md) first. Its Rules sections are the source of truth; this page points to them and does not replace them.
+Read [AGENTS.md](../AGENTS.md) and the factory's [AGENTS.md](../apps/factory/AGENTS.md) first. Their rules are the source of truth; this page points to them and does not replace them.
 
 ## A. Adding a skill
 
@@ -134,7 +134,7 @@ Paths below are under `apps/factory/` unless they start with `apps/website/`, `d
    - For a run per issue or pull request with a queue, extend `QueuedSandboxAgent<Trigger>` (`src/run-queue.ts`). Set `snapshotName`, `workflow` (the Workflow binding name) and `agentName`, and implement `repository()`, `runId()`, `authority()` and `describeTrigger()`. `src/triage/agent.ts` is a short example.
    - For a run with no queue, extend `SandboxAgent` (`src/sandbox-agent.ts`) directly, and start the Workflow with `this.runWorkflow(...)`.
    - Override `getSystemPrompt()` to return the prompt from `prompt.ts`.
-2. `workflow.ts`: the run, a `ThinkWorkflow<Agent, Trigger>` from `@cloudflare/think/workflows`. Start with a reset-conversation step, then prepare (`prepareSandbox()` in `src/steps.ts`), read-skills (`readSkillsAt()`: the core skill and the index of the extras; `storeGuidesAt()`: the `AGENTS.md` files, at the same commit), the agent's turn through `promptTurn()` (`src/turn-prompt.ts`), the checks and writes, and cleanup. Never call `step.prompt()` yourself: the helper records the turn's start in a `<name>-turn-start` step, waits with `cancelOnTimeout: false`, and cancels in a `<name>-turn-cancel` step only once the turn passed its own time limit, so a long turn is not cancelled when the Workflows engine puts the waiting instance to sleep. `src/turn-prompt-drift.test.ts` fails a Workflow that calls `step.prompt()` directly.
+2. `workflow.ts`: the run, a `ThinkWorkflow<Agent, Trigger>` from `@cloudflare/think/workflows`. Start with a reset-conversation step, then prepare (`prepareSandbox()` in `src/steps.ts`), read-skills (`readSkillsAt()`: the core skill and the index of the extras; `storeGuidesAt()`: the `AGENTS.md` files, at the same commit), the agent's turn through `promptTurn()` (`src/turn-prompt.ts`), or, when the factory checks the turn's report, through `promptReportAgain()` (`src/report-again.ts`), which runs the turn through `promptTurn()` and asks for the report again, at most twice, naming the fields the schema refused, then the checks and writes, and cleanup. Never call `step.prompt()` yourself: the helper records the turn's start in a `<name>-turn-start` step, waits with `cancelOnTimeout: false`, and cancels in a `<name>-turn-cancel` step only once the turn passed its own time limit, so a long turn is not cancelled when the Workflows engine puts the waiting instance to sleep. `src/turn-prompt-drift.test.ts` fails a Workflow that calls `step.prompt()` directly.
 3. `prompt.ts`: `SYSTEM_PROMPT`, `SKILL_PATH` and the functions that build each step's prompt. The system prompt states `SKILL_RULES` and `GUIDE_RULES`.
 4. `report.ts`: the output schema the agent's report tool must match, and the rendering of what reaches GitHub.
 5. `webhook.ts`, if GitHub events start it: `route()`, which returns `{ trigger }` or `{ ignore }`, the run id function, and the exported `*_LABEL`, `*_LABELS` or `*_COMMAND` values it routes on. Use the shared helpers in `src/webhook.ts` (`isBot()`, `labelNames()`, `hasLabel()`, `isValidDeliveryId()`).
@@ -162,7 +162,7 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 
 ### 5. The relay, if events start it
 
-1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in AGENTS.md first: no checkout, no event text in commands, no `uses:` line.
+1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in [`apps/factory/AGENTS.md`](../apps/factory/AGENTS.md#relay) first: no checkout, no event text in commands, no `uses:` line.
 2. `src/relay.test.ts`: import the new `webhook.ts`, add it to `ROUTE_MODULES`, and add its route to `routes()`. It collects exported `*_LABEL`, `*_LABELS` and `*_COMMAND` values by itself, but only from modules it imports.
 
 ### 6. The Workers-runtime test config
@@ -180,17 +180,17 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 
 1. `docs/agents/<agent>.md`: how it works, step by step, and what a repository commits to use it.
 2. `docs/agents/README.md`: a line linking it.
-3. `AGENTS.md`: the agent's entry in the code map, with its steps, and a Rules section if it has rules of its own.
+3. `src/<agent>/AGENTS.md`, if the agent has rules of its own, with a line for the folder in the root `AGENTS.md`.
 4. `README.md`: what it does, in brief, and its bindings in Configuration.
 5. `.agents/skills/<agent>/SKILL.md`, if the factory should run it on this repository (a person merges it; see Part A).
 
 ### Security rules to keep
 
-Each of these is in AGENTS.md's Rules; a new agent must follow all of them.
+Each of these is in the root [AGENTS.md](../AGENTS.md) or the factory's [AGENTS.md](../apps/factory/AGENTS.md); a new agent must follow all of them.
 
 - **No credentials outside steps.** Never pass a token to the sandbox or the agent's tools, and never return one from a step: step results are stored.
 - **The Workflow does every write.** The agent returns data through its report tool. Steps comment, label, push and merge.
-- **Log inside `step.do`.** Code outside steps runs again on every replay. Use `log(event, fields)` from `src/log.ts`. Log a turn's result in the next step. Run every turn through `promptTurn()` in `src/turn-prompt.ts`, and never call `step.prompt()` yourself: the helper cancels a turn only once it passed its own time limit, so a wait the engine put to sleep never kills a turn that was working.
+- **Log inside `step.do`.** Code outside steps runs again on every replay. Use `log(event, fields)` from `src/log.ts`. Log a turn's result in the next step. Run every turn through `promptTurn()` in `src/turn-prompt.ts`, and never call `step.prompt()` yourself: a turn whose report the factory checks goes through `promptReportAgain()` (`src/report-again.ts`) instead, which runs it through `promptTurn()` and asks again at most twice, naming the fields the schema refused; the helper cancels a turn only once it passed its own time limit, so a wait the engine put to sleep never kills a turn that was working.
 - **Fresh conversation.** Every run starts with a reset-conversation step.
 - **Untrusted text is data.** Wrap issue, comment and pull request text in a tag, pass it through the prompt's `escapeWrapperTags()`, and add any new tag to `WRAPPED_TAGS` in `src/compaction.ts`, so compaction never copies it into a summary.
 - **Text to GitHub goes through `src/markdown.ts`**: `neutralize()` or `agentMarkdown()` for prose, `neutralizeTitle()` for titles, `inlineCode()` and `fence()` for code and paths.

@@ -2,12 +2,15 @@
 
 Triage reads a repository's issues. When an issue is opened or reopened:
 
-1. It reads the issue again. It stops if the issue is closed or has the label `triage: skip`, `plan:` or `implement:`. Otherwise it adds the label `triage: in progress`.
+1. It reads the issue again. It stops if the issue is closed or has the label `triage: skip`, `plan:` or `implement:`. Otherwise it adds the label `triage: in progress`, except on a run that a plain comment started (`triage.rerun.any_comment`): that run sets no `triage: in progress`, so the state label an earlier run left stays on the issue while it works. A `/triage` command, and the author's reply on an issue labeled `triage: needs info`, still set it ([re-run rules](environments.md)).
 2. It clones the repository with its history. It reads its skills from the default branch's head through the GitHub API, never from its sandbox: the core skill, [`.agents/skills/triage/SKILL.md`](../../.agents/skills/triage/SKILL.md), and the extras it may load with `activate_skill`. A repository with no triage skill gets the factory's default; a triage skill that is there but unusable fails the run. It reads the repository's `AGENTS.md` files at the same commit, and gives each one to the agent as it opens the files that one covers ([guides](../adding-agents.md#the-repositorys-agentsmd-files)).
 3. The agent investigates:
    - A **bug**: it tries to reproduce the bug in the sandbox and finds the root cause.
    - A **feature request**: it judges the request against the skill. It recommends to accept it, decline it or discuss it.
    - Anything else: it classifies the issue, or asks the reporter what it needs to know.
+
+   A report its schema refuses, or a turn that ends without one, is asked for again in the same conversation: at most twice, each ask a turn of its own with 20 minutes, and the ask's prompt names the fields that failed. With both asks spent, the turn fails as it did before, and step 7 applies.
+
 4. For a reproduced bug with a confident root cause, triage does not write a fix. If someone is assigned to the issue, the fix is theirs: triage hands the bug to no one, and its comment says the fix stays with the assignees. It reads the assignees live before it writes the comment, and again in each attempt of the hand-off. If another open pull request already closes the issue, triage hands the bug to no one either, and its comment names that pull request. Otherwise it hands the bug to the [plan](plan.md) agent:
    - The issue's plan agent gets a `bug` trigger. The trigger carries the investigation: the summary, the reproduction, the root cause and the files the fix would change. Each part has a size cap.
    - The plan agent writes a one-task board for the fix. The task's area is every path under the build's forbidden-path checks (see [plan](plan.md)).
@@ -16,25 +19,25 @@ Triage reads a repository's issues. When an issue is opened or reopened:
    - Either way, the issue ends with a `plan:` label, so triage leaves it alone afterwards.
    - The hand-off is the last write of the run, after its comment and labels. If a `plan:` or `implement:` label was added in the meantime, or the hand-off fails, the run rewrites its comment to say the bug was not handed over.
    - Triage writes no code. It never keeps the agent's changes in the sandbox, and it opens no branch or pull request.
-5. For a feature request, triage assigns the issue to the code owners of the files the feature would change. It reads the owners from `CODEOWNERS` on the default branch, and assigns only owners who can push. The owners decide. The recommendation is only advice. If the issue already has an assignee, triage leaves it alone.
+5. For a feature request, triage assigns the issue to the code owners of the files the feature would change. It reads the owners from `CODEOWNERS` on the default branch, and assigns only owners who can push. The owners decide. The recommendation is only advice. If the issue already has an assignee, triage leaves it alone. With `triage.assign_owners: false`, triage assigns nobody, and its report says a maintainer decides. And where the repository sets `triage.comment_on_writer_features: false`, a feature request from someone who can push gets labels only: no comment and no assignee, and the report goes to the run's page on the website instead ([the comment](#the-comment)).
    - To have the factory build an accepted request, a writer adds a label. `plan: run` plans it. For a scoped request, `implement: run` builds it as it stands (see [plan](plan.md#implement-run)).
-   - When triage recommends to accept a request, the comment ends with the label to add and a one-sentence reason. Use `implement: run` for one task's worth of change in one area. Use `plan: run` for several areas, open design questions or more than one pull request.
+   - When triage recommends to accept a request, the comment's visible part ends with the label to add, and its one-sentence reason is in the folded section. Use `implement: run` for one task's worth of change in one area. Use `plan: run` for several areas, open design questions or more than one pull request.
    - A direction issue filed without a label is triaged like any issue, and its suggestion is `plan: run`.
    - Only a writer can add the label. Triage never adds a `plan:` or `implement:` label, and its comment says so.
    - A request that triage declines or discusses, and any other issue, gets no suggestion.
-6. It posts one comment with what it found, and sets one state label.
+6. It posts one comment with what it found, and sets one state label. The comment is short: a headline, the summary cut at 60 words, one sentence each on what the factory did, a possible duplicate and the next step, and the reporter's questions in full. The rest, such as the reproduction and the root cause, goes into one folded section ([the comment](#the-comment)).
 7. A run that fails sets `triage: failed` and posts one short comment. The comment names the run log, and says that a maintainer can comment `/triage` to try again. It never quotes the error: the run log has it, and an error's text can hold anything the agent read. The comment has a marker of its own, so it never replaces the run's report, and repeated failures keep one comment. An issue that the plan agent has taken meanwhile gets neither the state label nor the comment.
 
-| State label                                            | Meaning                                                              |
-| ------------------------------------------------------ | -------------------------------------------------------------------- |
-| `triage: in progress`                                  | A run is working on the issue.                                       |
-| `triage: confirmed`                                    | The bug is reproduced, and handed off if certain and unassigned.     |
-| `triage: not reproduced`                               | The agent followed the report, and the bug did not happen.           |
-| `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.  |
-| `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owner decides.    |
-| `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate. |
-| `triage: failed`                                       | The run failed, and says so in a short comment.                      |
-| `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.               |
+| State label                                            | Meaning                                                                                                    |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `triage: in progress`                                  | A run is working on the issue.                                                                             |
+| `triage: confirmed`                                    | The bug is reproduced, and handed off if certain and unassigned.                                           |
+| `triage: not reproduced`                               | The agent followed the report, and the bug did not happen.                                                 |
+| `triage: needs info`                                   | The comment asks the reporter questions. Their reply reruns triage.                                        |
+| `triage: accept`, `triage: decline`, `triage: discuss` | The recommendation for a feature request. Its code owners decide, or a maintainer where assignment is off. |
+| `triage: done`                                         | Triaged, with nothing more to do, such as a question or a duplicate.                                       |
+| `triage: failed`                                       | The run failed, and says so in a short comment.                                                            |
+| `triage: skip`                                         | Set by a maintainer to keep the factory off the issue.                                                     |
 
 It also adds the skill's classification labels, such as `bug` or `enhancement`, at most five. It adds only labels the repository already has. It never adds a `triage:`, `plan:` or `implement:` label. The last two hand the issue to the [plan](plan.md) agent, and only a writer starts that.
 
@@ -44,13 +47,27 @@ Which comments run triage again is the repository's `triage.rerun` in `.agents/e
 
 - `commands` names the commands that rerun it, in place of `/triage`. Each still needs someone who can push.
 - `author_reply: false` turns off the author's reply.
-- `any_comment: true` reruns it on any person's comment on an open issue. When the issue has an earlier report, the agent judges every comment since that report. If none of them adds anything that could change the triage, such as thanks or a +1, the run puts the earlier state label back, posts nothing and adds no label. After three runs in a row fail on an issue, such a comment starts no more runs until a run ends without failing. A command, the author's reply and a reopening are never stopped.
+- `any_comment: true` reruns it on any person's comment on an open issue. When the issue has an earlier report, the agent judges every comment since that report. If none of them adds anything that could change the triage, such as thanks or a +1, the run keeps the earlier triage: it posts nothing, adds no label, and leaves the earlier state label where it is. Such a run sets no `triage: in progress` when it loads the issue, so that label stays there while it works; a run whose judgment is new sets its state label as any run does, and a failed run sets `triage: failed`. After three runs in a row fail on an issue, such a comment starts no more runs until a run ends without failing. A command, the author's reply and a reopening are never stopped. An author's reply posted while the issue was `triage: needs info`, whose label is gone when its run starts, goes on as a comment's run where the repository reruns on any comment, and it is still the author's reply: the three-failures stop does not apply to it.
 
 The factory reads the rules live, from the default branch: when the comment arrives, and again when its run starts, so a queued run stops once the repository no longer reruns on its comment. Triage ignores bots (the factory too), edited comments, closed issues, pull requests, and issues with a `plan:` or `implement:` label. The [plan](plan.md) agent handles those issues. The relay forwards every person's new comment on an issue, since only the factory can read the rules.
 
 A run can find such a label that was added while it worked. The label may be on the issue now, or added since the run loaded the issue. For a run that the opening started, it may have been added since the issue opened (the plan agent removes `plan: run` when it starts). In that case the run stops, writes no comment and no state label, and removes `triage: in progress`. The run checks when it loads the issue, after the investigation, and, for a bug it hands over, again just before the hand-off. A direction issue opened without labels has this race: triage starts before a writer adds `plan: run`.
 
 Each issue's runs queue. One run goes at a time, and the newest request waits its turn. A `/triage` from someone who cannot push is dropped and not queued, so it never takes or replaces a queued run. The factory checks live who can push. If GitHub cannot answer, the delivery fails. It is not dropped. A queued run whose start fails stays queued and is tried again. At most four issues are triaged at once.
+
+## The comment
+
+A run posts one comment, under a marker of its own, so a retried step updates it rather than posting it twice. The visible part reads in seconds:
+
+- the headline, such as `Triage: bug confirmed`;
+- the summary, cut after the last whole sentence within 60 words (`MAX_SUMMARY_WORDS`); when it was cut, the whole one is in the folded section;
+- one status line: the kind, the reproduction status or the recommendation, the confidence, and the state label;
+- one sentence each on what the factory did with the issue (the hand-off, who decides a feature request, or that assignment is off), on a possible duplicate, and on the next step, which is the label a writer adds, and that only a writer adds it;
+- the reporter's questions in full, under `What I need`, when the run asks them.
+
+Everything else goes into one folded section, `Evidence and reasoning`: the full summary when it was cut, the reproduction, its output, the root cause, the reasons behind a recommendation, and why the comment suggests that label. Agent text is escaped there, so it can neither close the section nor swallow the footer.
+
+A quiet run posts no comment. Where the repository sets `triage.comment_on_writer_features: false`, a feature request from an author who can push gets its labels only, and its report goes to the run's log (`quiet-report`), which the website shows on the run's page. Only a command's run still comments on such a feature, and so does a run that ends `triage: needs info`, with its questions. A quiet run assigns nobody either, and its report says a maintainer decides.
 
 ## The bug fast path
 
@@ -85,7 +102,7 @@ A repository that compares the factory with a bot it already runs may find `.age
 ## Using it on a repository
 
 1. Commit a skill at `.agents/skills/triage/SKILL.md`, or in the folder `triage.skill` names ([beside another bot](#beside-another-bot)). [This repository's skill](../../.agents/skills/triage/SKILL.md) is an example.
-2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so that feature requests reach their owners. Triage assigns only users, not teams. [This repository's](../../.github/CODEOWNERS) is an example.
+2. Commit a [`CODEOWNERS`](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) file, in `.github/`, the root or `docs/`, so that feature requests reach their owners while `triage.assign_owners` is on, as it is by default. Triage assigns only users, not teams. [This repository's](../../.github/CODEOWNERS) is an example.
 3. Make sure the factory serves the repository: the factory's owner owns it, it is public, the App is installed on it, and its default branch has a valid [`.agents/environment.json`](environments.md) that leaves `agents.triage` on. Without the file, or with an invalid one, every agent is off there.
 4. Add the [Factory relay workflow](../../.github/workflows/relay.yml), so the repository's issue events reach the factory (step 4 of [Deploy](../../README.md#deploy)).
-5. Optionally, set what re-runs triage, the fast path, shadow mode and the label prefixes in `.agents/environment.json` ([environments](environments.md)). Keys it leaves out keep the defaults: a writer's `/triage` and the author's reply re-run triage, no bug board approves itself, every path counts and no cap applies, and priority and area labels are classification labels like any other.
+5. Optionally, set what re-runs triage, the fast path, the comment on a writer's own feature request, assignment to code owners, shadow mode and the label prefixes in `.agents/environment.json` ([environments](environments.md)). Keys it leaves out keep the defaults: a writer's `/triage` and the author's reply re-run triage, no bug board approves itself, every path counts and no cap applies, a writer's feature request gets its comment and its code owners, and priority and area labels are classification labels like any other.

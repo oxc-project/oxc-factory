@@ -10,7 +10,16 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import type { CaptainAgent } from "../../captain/agent.ts";
 import { captainDeliveryId } from "../../captain/command.ts";
 import { MAX_CAPTAIN_HISTORY_COMMITS, MAX_NEEDS_CONTINUATIONS } from "../../captain/limits.ts";
@@ -131,6 +140,11 @@ function posted(): string[] {
 /** The request's comment, seeded as the maintainer wrote it, and its id. */
 function seedRequest(user = "maintainer"): number {
   return fakeGitHub().seedComment(ISSUE, { body: REQUEST, user }).id;
+}
+
+/** The run's log entries of one event, as the tests read them. */
+function logged(entries: { event?: unknown }[], event: string): Record<string, unknown>[] {
+  return entries.filter((entry) => entry.event === event) as Record<string, unknown>[];
 }
 
 /** Waits until `check` holds, or fails after `timeoutMs`. */
@@ -271,6 +285,63 @@ describe("the captain Workflow", () => {
     const record = await (await captainAgent(ISSUE)).record();
     expect(record).toHaveLength(1);
     expect(record[0]).toMatchObject({ comment, author: "maintainer", findings: FINDINGS });
+  });
+
+  it("continues a turn whose report the schema refused, naming the failing fields", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
+    try {
+      const comment = seedRequest();
+      // The first report's `needs.history` is under its limit; the continuation's answer is usable.
+      fakeModel().answers([
+        {
+          when: REQUEST,
+          times: 1,
+          toolCalls: [
+            {
+              name: "think_final_answer",
+              args: { answer: "", findings: [], needs: { history: 0 } },
+            },
+          ],
+        },
+        { toolCalls: [{ name: "think_final_answer", args: REPORT }] },
+      ]);
+      const run = await trackRun("CAPTAIN_WORKFLOW", runIdOf("d-fields"));
+      started.push(run);
+
+      const response = await post(commentDelivery({ deliveryId: "d-fields", comment }));
+      expect(response.status).toBe(202);
+      await waitForRunStatus("CAPTAIN_WORKFLOW", runIdOf("d-fields"), "complete");
+      expect(await run.output()).toMatchObject({ status: "answered", comment });
+
+      // The check the run recorded names the field the schema refused.
+      expect(await run.step("check-report")).toMatchObject({
+        ok: false,
+        why: "no-report",
+        shortfall: "invalid",
+        issues: {
+          named: [{ path: "needs.history", code: "too_small", minimum: 0, exclusive: true }],
+          more: 0,
+        },
+      });
+      // The continuation's prompt names the same field, in the schema's own words.
+      const continuation = fakeModel().requests[1]?.lastUserText ?? "";
+      expect(continuation).toContain("needs.history: more than 0");
+      // So does the warning, and neither holds a value from the report.
+      const [warning] = logged(warnings, "captain-report-invalid");
+      expect(warning).toMatchObject({ step: "answer" });
+      expect(String(warning?.fields)).toBe("needs.history: more than 0");
+      expect(continuation).toContain(String(warning?.fields));
+      expect(JSON.stringify(warnings)).not.toContain("needs.history: 0");
+
+      // The continuation's report was usable: one reply, and one record entry.
+      expect(await run.step("check-report-2")).toMatchObject({ ok: true });
+      expect(posted()).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("lists an extra skill and answers activate_skill on a turn with no sandbox", async () => {

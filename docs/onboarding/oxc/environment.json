@@ -36,6 +36,8 @@
     "fast_path": true,
     "fast_path_paths": ["crates/oxc_linter/**", "apps/oxlint/**"],
     "fast_path_max_open": 5,
+    "comment_on_writer_features": false,
+    "assign_owners": false,
     "shadow": true,
     "skill": "factory-triage"
   },

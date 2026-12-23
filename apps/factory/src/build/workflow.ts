@@ -34,6 +34,12 @@ import {
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
+import {
+  SCHEMA_ISSUES_NAMED,
+  readSchemaIssues,
+  renderSchemaIssues,
+  type SchemaIssues,
+} from "../schema-issues.ts";
 import { agentServes } from "../served.ts";
 import { TRANSIENT_BACKOFF_MS, TRANSIENT_RETRIES, isTransient } from "../turn-error.ts";
 import { checkApprovedBoard, type BoardTask } from "../plan/board.ts";
@@ -258,11 +264,36 @@ const failed = (reason: string, retry: boolean, why: FailureWhy): Ended => ({
 
 /** What `#turn()` returns for a turn whose sandbox an agent tool found gone (`sandboxLost()`). */
 const SANDBOX_LOST = Symbol("sandbox-lost");
-/** What `#turn()` returns for a report that does not match `buildSchema`. */
+/**
+ * The key of a report that does not match `buildSchema`. A symbol, so a report the schema parsed
+ * can never carry it, whatever keys the model invented.
+ */
 const INVALID_REPORT = Symbol("invalid-report");
 
+/** A report `buildSchema` refused, with the failing fields its Zod `cause` named. */
+interface InvalidReport {
+  [INVALID_REPORT]: SchemaIssues;
+}
+
 /** How an implementer turn ended, as `#turn()` returns it. */
-type TurnOutcome = BuildReport | null | typeof INVALID_REPORT | typeof SANDBOX_LOST;
+type TurnOutcome = BuildReport | null | InvalidReport | typeof SANDBOX_LOST;
+
+/** Whether `outcome` is a report `buildSchema` refused. */
+function isInvalidReport(outcome: TurnOutcome): outcome is InvalidReport {
+  return typeof outcome === "object" && outcome !== null && INVALID_REPORT in outcome;
+}
+
+/** How an implementer turn ended, as `afterImplementTurn()` reads it. */
+function turnEndOf(outcome: BuildReport | InvalidReport | null): TurnEnd {
+  if (outcome === null) return { kind: "no-output" };
+  if (isInvalidReport(outcome)) return { kind: "invalid" };
+  return {
+    kind: "report",
+    implemented: outcome.implemented,
+    reason: outcome.reason,
+    alreadyDone: outcome.already_done !== undefined,
+  };
+}
 
 /**
  * The end of an attempt whose sandbox was lost during a turn. It gets a retry, which prepares a
@@ -774,17 +805,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     let earlierWork = 0;
     for (let turns = 1; ; turns++) {
       if (report === SANDBOX_LOST) return sandboxLostEnd();
-      const end: TurnEnd =
-        report === INVALID_REPORT
-          ? { kind: "invalid" }
-          : report
-            ? {
-                kind: "report",
-                implemented: report.implemented,
-                reason: report.reason,
-                alreadyDone: report.already_done !== undefined,
-              }
-            : { kind: "no-output" };
+      // What the report's schema refused, kept until the decision below says whether this phase
+      // continues: only a continuation's prompt names them.
+      const invalid = isInvalidReport(report) ? report[INVALID_REPORT] : null;
+      const end = turnEndOf(report);
       const next = await step.do(`implement-turn-${turns}`, async (): Promise<TurnDecision> => {
         const used = await this.agent.turnSteps();
         const decision = afterImplementTurn({
@@ -802,7 +826,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       });
       if (next.kind === "done") {
         // `done` comes only after a report.
-        built = typeof report === "object" ? report : null;
+        built = report !== null && !isInvalidReport(report) ? report : null;
         break;
       }
       if (next.kind === "stopped") {
@@ -828,7 +852,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         step,
         runId,
         `implement-continue-${turns}`,
-        continuePrompt(turns, MAX_CONTINUATIONS, steps, next.why),
+        continuePrompt(turns, MAX_CONTINUATIONS, steps, next.why, invalid ?? undefined),
         next.timeoutMs,
         implementAt + limitMs,
       );
@@ -874,7 +898,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       // The change was in the lost sandbox: nothing is left to check.
       if (gateTurn === SANDBOX_LOST) return sandboxLostEnd();
       // A report that does not match its schema is no report.
-      const gateReport = gateTurn === INVALID_REPORT ? null : gateTurn;
+      const gateReport = gateTurn === null || isInvalidReport(gateTurn) ? null : gateTurn;
       const gateRanOut = await step.do("fix-gate-turn", async () => {
         const turn = await this.agent.turnSteps();
         log("build-report", { runId, round: "fix-gate", ...gateReport, turn });
@@ -1023,7 +1047,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         if (turn === SANDBOX_LOST) return sandboxLostEnd();
         // A report that does not match its schema is no report: what the turn left is checked as
         // it stands, as for the fix-gate turn.
-        const selfReport = turn === INVALID_REPORT ? null : turn;
+        const selfReport = turn === null || isInvalidReport(turn) ? null : turn;
         const checked = await step.do(
           "self-review-verify",
           { timeout: VERIFY_STEP_TIMEOUT },
@@ -1604,10 +1628,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
    * One implementer turn, `step.prompt` step `name`: its report; null when the model ended the
    * turn without calling the report tool, as the agent recorded it (`TurnFailure` `no-output`,
    * read in a step from the submission the error names, never from the error's text);
-   * `INVALID_REPORT` when it called the tool with a report that does not match `buildSchema`
-   * (`ThinkPromptValidationError`: Think's report tool takes any arguments, and the Workflow checks
-   * them); `SANDBOX_LOST` when an agent tool found the sandbox gone during the turn
-   * (`sandboxLost()`, read in `<name>-sandbox`), whatever the model reported or the turn threw: the
+   * a report under `INVALID_REPORT` when it called the tool with a report that does not match
+   * `buildSchema` (`ThinkPromptValidationError`: Think's report tool takes any arguments, and the
+   * Workflow checks them), with the failing fields its Zod `cause` names, which the
+   * `<name>-invalid` log names too; `SANDBOX_LOST` when an agent tool found the sandbox gone
+   * during the turn (`sandboxLost()`, read in `<name>-sandbox`), whatever the model reported or
+   * the turn threw: the
    * workspace is lost, which no later turn, resume or report can change. A turn that
    * failed on a transient model error (`isTransient()`) is resumed in the same conversation after
    * a wait, as `<name>-resume-<n>`, up to `TRANSIENT_RETRIES` times and within the phase's
@@ -1640,17 +1666,29 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         });
         return (await lost(current.name)) ? SANDBOX_LOST : report;
       } catch (error) {
-        const { name: errorName, submissionId } = (error ?? {}) as {
+        const {
+          name: errorName,
+          submissionId,
+          cause,
+        } = (error ?? {}) as {
           name?: unknown;
           submissionId?: unknown;
+          cause?: unknown;
         };
         // The model called the report tool with arguments `buildSchema` refuses: a turn without a
         // usable report, which continues instead of failing the attempt (`afterImplementTurn()`).
         if (errorName === "ThinkPromptValidationError") {
+          // The failing fields, from the Zod error Think carries as the error's `cause`: the
+          // schema's own paths, codes, values and limits, never the report's.
+          const issues = readSchemaIssues(cause, buildSchema, SCHEMA_ISSUES_NAMED);
           await step.do(`${current.name}-invalid`, async () => {
-            log("build-report-invalid", { runId, step: current.name }, "warn");
+            log(
+              "build-report-invalid",
+              { runId, step: current.name, fields: renderSchemaIssues(issues) },
+              "warn",
+            );
           });
-          return (await lost(current.name)) ? SANDBOX_LOST : INVALID_REPORT;
+          return (await lost(current.name)) ? SANDBOX_LOST : { [INVALID_REPORT]: issues };
         }
         // Before the error is thrown or the turn resumed: neither helps a lost sandbox.
         if (await lost(current.name)) return SANDBOX_LOST;

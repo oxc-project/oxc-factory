@@ -1,3 +1,7 @@
+/**
+ * The models the agents run on: the defaults, how a run chooses its primary and its fallback, and
+ * the middleware that tries them in order. See docs/agents/models.md.
+ */
 import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { LanguageModelMiddleware } from "ai";
 import { z } from "zod";

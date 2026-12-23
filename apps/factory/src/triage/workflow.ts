@@ -27,7 +27,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
-import { promptTurn } from "../turn-prompt.ts";
+import { promptReportAgain, type ReportAsks } from "../report-again.ts";
 import type { TriageAgent } from "./agent.ts";
 import { openFastPathBoards } from "./boards.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
@@ -61,7 +61,7 @@ import {
   type OwnerOutcome,
   type ShadowRecord,
 } from "./report.ts";
-import { rerunRefusal, type Trigger } from "./webhook.ts";
+import { rerunRefusal, type Trigger, type TriggerKind } from "./webhook.ts";
 
 /** Why a run ends at once: the repository turns triage off, or is no longer served. */
 const TRIAGE_OFF = "the repository turns triage off or is not served";
@@ -271,6 +271,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         fastPath: config.triage.fast_path,
         fastPathPaths: config.triage.fast_path_paths,
         fastPathMaxOpen: config.triage.fast_path_max_open,
+        commentOnWriterFeatures: config.triage.comment_on_writer_features,
+        assignOwners: config.triage.assign_owners,
         skillPath,
         rules,
       });
@@ -283,6 +285,8 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         fastPath: config.triage.fast_path,
         fastPathPaths: config.triage.fast_path_paths,
         fastPathMaxOpen: config.triage.fast_path_max_open,
+        commentOnWriterFeatures: config.triage.comment_on_writer_features,
+        assignOwners: config.triage.assign_owners,
         skillPath,
         rules,
       };
@@ -299,6 +303,10 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     }
     const shadow = config.shadow;
     const skillPath = config.skillPath ?? SKILL_PATH;
+    // A run whose read-config ran before `triage.comment_on_writer_features` was read replays
+    // without it: on, as then. The same for `triage.assign_owners`.
+    const commentOnWriterFeatures = config.commentOnWriterFeatures ?? true;
+    const assignOwners = config.assignOwners ?? true;
     this.#shadow = shadow;
 
     const loaded = await step.do("load-issue", GITHUB_RETRY, async () => {
@@ -316,20 +324,36 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       // labels a repository lacks, which a shadow run must not: it reads through a client whose
       // label creation does nothing.
       const client = config.shadow ? shadowClient(github) : github;
-      const loaded = await loadIssue(client, this.#repo, trigger, new Date().toISOString());
+      const loaded = await loadIssue(
+        client,
+        this.#repo,
+        trigger,
+        new Date().toISOString(),
+        config.rerun,
+      );
       if ("skip" in loaded) {
         log("run-end", { runId, status: "skipped", reason: loaded.skip });
         return loaded;
       }
-      // Read before `triage: in progress` replaces it: what a comment that changes nothing keeps.
-      const kept = trigger.kind === "comment" ? keptState(loaded.issue.labels) : null;
-      if (!config.shadow) await setState(github, this.#repo, trigger.issue, "inProgress");
+      // The kind of run this is, as `loadIssue()` settled it: a `reply` on an issue no longer
+      // `triage: needs info` goes on as a `comment` run where the repository re-runs on any
+      // comment. A run whose load-issue ran before that was read replays without it: its own kind.
+      const kind: TriggerKind = loaded.kind ?? trigger.kind;
+      // What a comment that changes nothing keeps. A comment's run sets no `triage: in progress`
+      // at all, so the state label the earlier triage left is still on the issue, and an author's
+      // reply still finds `triage: needs info` there.
+      const kept = kind === "comment" ? keptState(loaded.issue.labels) : null;
+      if (!config.shadow && kind !== "comment") {
+        await setState(github, this.#repo, trigger.issue, "inProgress");
+      }
       log("issue-loaded", {
         runId,
+        kind,
         issue: loaded.issue.url,
         comments: loaded.issue.comments.length,
         labels: loaded.issue.labels,
         kept,
+        hasReport: loaded.hasReport,
       });
       return { ...loaded, kept };
     });
@@ -373,22 +397,40 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       return { core: read.core.text };
     });
 
-    const investigation = await promptTurn(step, this.agent, "investigate", {
-      prompt: investigatePrompt({
-        repo,
-        headSha,
-        skill: skills.core,
-        skillPath,
-        issue,
-        rules,
-        rerun:
-          kept !== null
-            ? { commenter: trigger.commenter ?? "", reportedAt: lastReportAt(issue.comments) }
-            : null,
-      }),
-      output: investigationSchema,
-      timeout: "90 minutes",
-    });
+    // The investigation, and a report the schema refuses or a turn that sends none asked for again
+    // in the same conversation: at most `REPORT_ASKS` times, each an `investigate-ask-<n>` turn of
+    // its own with its own limit. The counter is this phase's, created once for the run, so every
+    // ask counts toward the same two; a replay rebuilds it, which is why the names stay the same.
+    const asks: ReportAsks = { asked: 0 };
+    const investigation = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      "investigate",
+      {
+        prompt: investigatePrompt({
+          repo,
+          headSha,
+          skill: skills.core,
+          skillPath,
+          issue,
+          rules,
+          rerun:
+            kept !== null
+              ? {
+                  commenter: trigger.commenter ?? "",
+                  reportedAt: lastReportAt(issue.comments),
+                  // A run whose load-issue ran before this was read replays without it: an
+                  // earlier report, as the prompt said then.
+                  hasReport: loaded.hasReport ?? true,
+                }
+              : null,
+        }),
+        output: investigationSchema,
+        timeout: "90 minutes",
+      },
+      asks,
+    );
     await step.do("record-investigation", async () => {
       log("investigation", { runId, ...investigation });
     });
@@ -400,13 +442,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       : await this.#handedToPlan("check-plan-label", issue.number, since, runId, step);
     if (handedOff) return handedOff;
 
-    // A comment the model judged to change nothing leaves the earlier triage as it was: its state
-    // label back, no comment, no labels, no hand-off. A shadow run writes nothing, and keeps its
-    // answer to the log alone.
+    // A comment the model judged to change nothing leaves the earlier triage as it was: no
+    // comment, no labels, no hand-off. A comment's run set no `triage: in progress` when it
+    // loaded the issue, so the state label it keeps is still there, and the step writes nothing
+    // to GitHub at all. It still records the run's end and logs the skip. A run whose load-issue
+    // ran before `kind` existed did set `triage: in progress`: it puts the kept state back.
     if (kept !== null && !investigation.newInformation) {
       const reason = "the comment changes nothing in the earlier triage";
       await step.do("keep-triage", GITHUB_RETRY, async () => {
-        if (!shadow) {
+        if (!shadow && loaded.kind === undefined) {
           const { github } = await connectApp(this.#creds, this.#repo);
           await setState(github, this.#repo, issue.number, kept);
         }
@@ -456,16 +500,35 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
         ? investigation.duplicateOf
         : null;
 
-    const owners =
+    // Whether this run is quiet: a feature request from a writer, on a repository whose config
+    // asks for a writer's own feature to get labels only (`triage.comment_on_writer_features:
+    // false`), started by anything but a command. A shadow run is never quiet: it is a shadow run
+    // as any other, and writes nothing whatever the key says.
+    const quiet =
+      !shadow &&
+      (await this.#quietRun(
+        issue.number,
+        issue.author,
+        investigation,
+        trigger,
+        commentOnWriterFeatures,
+        runId,
+        step,
+      ));
+    // A quiet run assigns nobody, and its report says a maintainer decides (`assignment-off`).
+    const owners: OwnerOutcome | null =
       investigation.kind === "feature"
-        ? await this.#assignOwners(
-            issue.number,
-            investigation.feature.paths,
-            headSha,
-            runId,
-            step,
-            shadow,
-          )
+        ? quiet
+          ? { status: "assignment-off" }
+          : await this.#assignOwners(
+              issue.number,
+              investigation.feature.paths,
+              headSha,
+              runId,
+              step,
+              shadow,
+              assignOwners,
+            )
         : null;
 
     // The run's one comment, under its marker: posted with the decided hand-off, and posted again
@@ -496,6 +559,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
     // A shadow run writes nothing to GitHub: its report goes to the run's log, which the website
     // shows, and the run's answer says no comment was posted.
+    // A quiet run posts no comment either, and logs its report the same way. Its one exception is
+    // `triage: needs info`: the questions are new to the author, who is the reporter, so the
+    // comment with them posts, and the run assigns nobody all the same.
     const comment = shadow
       ? await step.do("shadow-report", async () => {
           const body = renderComment({
@@ -512,7 +578,22 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
           log("shadow-report", { runId, issue: issue.number, body });
           return "";
         })
-      : await postComment("comment", handOff);
+      : quiet && state !== "needsInfo"
+        ? await step.do("quiet-report", async () => {
+            const body = renderComment({
+              runId,
+              repo,
+              headSha,
+              state,
+              investigation,
+              handOff,
+              duplicateOf,
+              owners,
+            });
+            log("quiet-report", { runId, issue: issue.number, body });
+            return "";
+          })
+        : await postComment("comment", handOff);
 
     // The state label and the agent's classification labels: a shadow run's log holds them.
     if (!shadow) {
@@ -638,12 +719,19 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     runId: string,
     step: ThinkWorkflowStep,
     shadow: boolean,
+    assign: boolean,
   ): Promise<OwnerOutcome> {
     const owners = await step.do("find-owners", GITHUB_RETRY, async (): Promise<OwnerOutcome> => {
       const { github } = await connectApp(this.#creds, this.#repo);
       if ((await this.#assignees(github, issue)).length > 0) {
         log("owners", { runId, skipped: "the issue already has an assignee" });
         return { status: "already-assigned" };
+      }
+      // `triage.assign_owners: false`: nobody is assigned, and the comment says a maintainer
+      // decides. An issue that already has an assignee keeps its own, above.
+      if (!assign) {
+        log("owners", { runId, skipped: "the repository's config turns assignment off" });
+        return { status: "assignment-off" };
       }
       let codeowners: string | null = null;
       let rules: OwnerRule[] = [];
@@ -676,6 +764,34 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
     }
     return owners;
+  }
+
+  /**
+   * Whether this run is quiet: a feature request from an author who can push, on a repository
+   * whose config asks for a writer's own feature to get labels only
+   * (`triage.comment_on_writer_features: false`), started by anything but a command. Only a
+   * command's run comments on such a feature. The author's push access is read live, in a step of
+   * its own, never from the issue's text; a read that still fails after its retries fails the run,
+   * as the commenter's check does in `loadIssue()`.
+   */
+  async #quietRun(
+    issue: number,
+    author: string,
+    investigation: Investigation,
+    trigger: Trigger,
+    commentOnWriterFeatures: boolean,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<boolean> {
+    if (commentOnWriterFeatures) return false;
+    if (investigation.kind !== "feature") return false;
+    if (trigger.kind === "command") return false;
+    return await step.do("read-author-writes", GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const writes = await hasWriteAccess(github, this.#repo, author);
+      log("writer-feature", { runId, issue, author, quiet: writes });
+      return writes;
+    });
   }
 
   /**

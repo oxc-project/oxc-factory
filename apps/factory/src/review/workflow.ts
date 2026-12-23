@@ -32,6 +32,7 @@ import type { PlanTrigger } from "../plan/webhook.ts";
 import type { RepoPolicy } from "../policy.ts";
 import { mergeCommandProblem } from "../rebase/command.ts";
 import { MERGE_LABEL } from "../rebase/webhook.ts";
+import { promptReportAgain, type ReportAsks } from "../report-again.ts";
 import {
   CLEANUP_STEP,
   GITHUB_RETRY,
@@ -41,7 +42,6 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
-import { promptTurn } from "../turn-prompt.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { ReviewAgent } from "./agent.ts";
 import {
@@ -388,33 +388,50 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   /**
    * One review turn, `step.prompt` step `name`: its report, or `SANDBOX_LOST` when an agent tool
    * found the sandbox gone during the turn (`sandboxLost()`, read in `<name>-sandbox` as the build
-   * reads it), whatever the model reported or the turn threw. Any other failure is thrown. Whether
-   * the report's assessment says anything is the caller's to judge (`credibleAssessment()`).
+   * reads it), whatever the model reported or the turn threw. Whether the report's assessment says
+   * anything is the caller's to judge (`credibleAssessment()`).
+   *
+   * The turn goes through `promptReportAgain()`, so a report `reviewSchema` refuses, or a turn that
+   * sent none, is asked for again in the same conversation, at most `REPORT_ASKS` times for the
+   * review phase: the review turn and its retry share the phase's `asks`, and `name` is the turn the
+   * caller passed, so an ask is `<name>-ask-<n>` (`report-again.ts`). A lost sandbox makes no ask
+   * worth its turn: the hook reads it in a step of its own, `<name>-sandbox-ask-<n>`, one per ask,
+   * and the turn's error goes to the existing retry as it came.
+   *
+   * `<name>-sandbox` still runs once, after the helper returned or threw, and still outranks both:
+   * a turn whose sandbox is gone is `SANDBOX_LOST` whatever it reported or threw. Any other failure
+   * is thrown as it came, once the phase's asks are spent.
    */
   async #reviewTurn(
     step: ThinkWorkflowStep,
     runId: string,
     name: string,
     prompt: string,
+    asks: ReportAsks,
   ): Promise<Review | typeof SANDBOX_LOST> {
-    const lost = () =>
-      step.do(`${name}-sandbox`, async () => {
+    const lost = (stepName: string) =>
+      step.do(stepName, async () => {
         const gone = await this.agent.sandboxLost();
         if (gone) log("turn-sandbox-lost", { runId, step: name }, "error");
         return gone;
       });
     let report: Review;
     try {
-      report = await promptTurn(step, this.agent, name, {
-        prompt,
-        output: reviewSchema,
-        timeout: "60 minutes",
-      });
+      report = await promptReportAgain(
+        step,
+        this.agent,
+        runId,
+        name,
+        { prompt, output: reviewSchema, timeout: "60 minutes" },
+        asks,
+        // The step the hook reads is named for the ask it would stop, so a replay reads the same.
+        () => lost(`${name}-sandbox-ask-${asks.asked + 1}`),
+      );
     } catch (error) {
-      if (await lost()) return SANDBOX_LOST;
+      if (await lost(`${name}-sandbox`)) return SANDBOX_LOST;
       throw error;
     }
-    return (await lost()) ? SANDBOX_LOST : report;
+    return (await lost(`${name}-sandbox`)) ? SANDBOX_LOST : report;
   }
 
   async #review(trigger: Trigger, runId: string, step: ThinkWorkflowStep): Promise<Reviewed> {
@@ -541,8 +558,10 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
 
     // A turn whose sandbox stopped mid-way read a workspace that was gone, and a turn whose report
     // has no usable assessment (`credibleAssessment()`) has judged nothing: neither report is ever
-    // posted. The turn runs again, from a fresh conversation, in a fresh sandbox at the same head,
-    // up to `REVIEW_TURN_RETRIES` times; then the run posts a fixed note instead.
+    // posted. A report the schema refused, or a turn that sent none, was already asked for again in
+    // its own conversation (`#reviewTurn()`), and what comes back is judged here like any report.
+    // The turn runs again, from a fresh conversation, in a fresh sandbox at the same head, up to
+    // `REVIEW_TURN_RETRIES` times; then the run posts a fixed note instead.
     const prompt = reviewPrompt({
       repo,
       baseSha: prepared.baseSha,
@@ -553,9 +572,12 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     });
     let reported: Review | undefined;
     let why: IncompleteReviewWhy = "sandbox";
+    // The phase's asks for a report again: the review turn and its retry share these two
+    // (`REPORT_ASKS`, `report-again.ts`), so a retry after a turn that spent both has none.
+    const asks: ReportAsks = { asked: 0 };
     for (let retry = 0; reported === undefined; retry++) {
       const name = retry === 0 ? "review" : `review-retry-${retry}`;
-      const turn = await this.#reviewTurn(step, runId, name, prompt);
+      const turn = await this.#reviewTurn(step, runId, name, prompt, asks);
       if (turn !== SANDBOX_LOST && credibleAssessment(turn.summary)) {
         reported = turn;
         break;

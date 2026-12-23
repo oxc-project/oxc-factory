@@ -1,6 +1,7 @@
 /**
  * The triage state labels. An issue carries at most one; the factory sets it at the start
- * and end of every run, re-reading the issue first, so a maintainer can change it any time.
+ * and end of a run, re-reading the issue first, so a maintainer can change it any time. A
+ * comment's run sets none at its start, and none at all when the comment changes nothing.
  */
 import type { OwnLogins } from "../app-logins.ts";
 import type { RepositoryConfig } from "../environment.ts";

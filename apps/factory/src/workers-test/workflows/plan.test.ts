@@ -70,6 +70,7 @@ import type { PlanAgent } from "../../plan/agent.ts";
 import { planBoxLine, type Choice, type Tick } from "../../plan/answers.ts";
 import { APPROVAL_FILE, BOARD_FILE, checkBoard, validatePlan } from "../../plan/board.ts";
 import { NO_POLICY } from "../../policy.ts";
+import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import {
   planBranch,
   readApprovedBoard,
@@ -713,6 +714,43 @@ const CARRY_FIX_TEST = "The factory refused your re-plan";
 const PLAN_TEST = "Read the code you need, then return the plan.";
 /** The plan fix round's prompt. */
 const PLAN_FIX_TEST = "The factory refused your plan:";
+/**
+ * An ask's prompt when the report it asked again did not match the schema: the factory asks in
+ * the same conversation instead of ending the run (`promptReportAgain()`, `../report-again.ts`).
+ */
+const ASK_INVALID = "Your report did not match the schema the factory reads";
+/** An ask's prompt when the turn it asked again ended without a report. */
+const ASK_NO_REPORT = "You ended the turn without sending your report";
+/** A value only the refused report holds: no ask, and no warning, may repeat it. */
+const MARKER = "SECRET-MARKER-7f3a";
+
+/** The questions round the schema refuses: `questions` is not the list it asks for. */
+const BAD_QUESTIONS = { ...NO_QUESTIONS, summary: `${MARKER} add a page.`, questions: MARKER };
+
+/** A plan the schema refuses: `size` is none of the values it allows. */
+const BAD_PLAN = {
+  ...PLAN,
+  summary: `${MARKER} add a page.`,
+  tasks: [{ ...PLAN.tasks[0]!, size: "XL" }],
+};
+
+/** A plan the schema takes and `checkPlan()` refuses: one done item past its 300 characters. */
+const LONG_DONE_PLAN = { ...PLAN, tasks: [{ ...PLAN.tasks[0]!, done: ["x".repeat(301)] }] };
+
+/** A carry re-plan the schema refuses: `drops` is not the list it asks for. */
+const BAD_CARRY = { ...CARRY_T01, summary: `${MARKER} a smaller page.`, drops: MARKER };
+
+/** A carry re-plan the checks take and `checkPlan()` refuses: an area pattern that is no path. */
+const BAD_PATTERN_CARRY = {
+  tasks: [{ ...CARRY_T01.tasks[0]!, files: ["apps/[x]/"] }],
+  adds: [],
+  drops: [],
+};
+
+/** The warnings a test collected, for one event. */
+function logged(entries: { event?: unknown }[], event: string): Record<string, unknown>[] {
+  return entries.filter((entry) => entry.event === event) as Record<string, unknown>[];
+}
 
 /** The plan agent of an issue: a real Durable Object, whose `env` is the Worker's. */
 function planAgent(name: string): DurableObjectStub<PlanAgent> {
@@ -1977,14 +2015,14 @@ describe("the plan Workflow", () => {
     expect(output.errors.join("\n")).toContain(
       "q1: is answered, but the re-plan asks it in other words",
     );
-    // Nothing was published, and the plan-invalid comment says the plan failed twice.
+    // Nothing was published, and the plan-invalid comment counts the four turns it checked.
     expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(recorded.sha);
     const bodies =
       fakeGitHub()
         .issue(ISSUE)
         ?.comments.map((entry) => entry.body)
         .join("\n") ?? "";
-    expect(bodies).toContain("failed the factory's checks twice");
+    expect(bodies).toContain("failed the factory's checks 4 times");
     await tasksRun.dispose();
   }, 180_000);
 
@@ -2385,13 +2423,13 @@ describe("the plan Workflow", () => {
     expect(output.errors.join("\n")).toContain(
       "q1: is answered, but the re-plan asks it in other words",
     );
-    // The plan-invalid comment says the plan failed twice, and nothing was published.
+    // The plan-invalid comment counts the four turns it checked, and nothing was published.
     const bodies =
       fakeGitHub()
         .issue(ISSUE)
         ?.comments.map((comment) => comment.body)
         .join("\n") ?? "";
-    expect(bodies).toContain("failed the factory's checks twice");
+    expect(bodies).toContain("failed the factory's checks 4 times");
     // Nothing was published: the branch still holds the approved board as it was (the mocked
     // advance writes nothing, and an advance never writes a board).
     expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(approvedText);
@@ -2584,9 +2622,11 @@ describe("the plan Workflow", () => {
     await run.dispose();
   }, 120_000);
 
-  it("refuses a change to an unnamed task through the carry fix round, and publishes nothing", async () => {
+  it("ends plan-invalid when the carry and all three fix turns fail the checks, and says four times", async () => {
     await publishCarryBoard("delivery-44");
     const feedback = seedFeedback();
+    // The base turn and each of the three fix turns change a task no feedback names, so every
+    // turn's check refuses it.
     fakeModel().answers([
       { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: CARRY_UNREACHABLE }] },
       {
@@ -2598,21 +2638,30 @@ describe("the plan Workflow", () => {
     const recorded = (await run.step("record-answers")) as string;
     expect(await run.step("validate-carry")).toMatchObject({ ok: false });
     expect(await run.step("validate-fixed-carry")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-carry-2")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-carry-3")).toMatchObject({ ok: false });
     await run.waitForStatus("complete");
     const output = (await run.output()) as { status: string; errors: string[]; comment: string };
     expect(output.status).toBe("plan-invalid");
     const errors = output.errors.join("\n");
     expect(errors).toContain("t03");
     expect(errors).toContain("broader change");
-    // Nothing was published, and the run says why on the issue.
+    // Nothing was published, and the run says why on the issue: the base turn and its three fix
+    // turns, four in all.
     expect(fakeGitHub().branchTip(planBranch(ISSUE))).toBe(recorded);
     expect(
       fakeGitHub()
         .issue(ISSUE)
-        ?.comments.some((comment) => comment.body.includes("failed the factory's checks twice")),
+        ?.comments.some((comment) => comment.body.includes("failed the factory's checks 4 times")),
     ).toBe(true);
+    // Each fix turn was prompted with the errors the last one left.
+    const fixes = fakeModel().requests.filter((request) =>
+      request.lastUserText.includes(CARRY_FIX_TEST),
+    );
+    expect(fixes).toHaveLength(3);
+    expect(fixes[2]?.lastUserText).toContain("broader change");
     await run.dispose();
-  }, 120_000);
+  }, 180_000);
 
   it("plans the whole board when a writer edited an older comment since it was planned", async () => {
     await publishCarryBoard("delivery-46");
@@ -2960,16 +3009,325 @@ describe("the plan Workflow", () => {
   it("names the planner's cause when a carry turn's output does not fit the carry schema", async () => {
     await publishCarryBoard("delivery-50");
     const feedback = seedFeedback();
-    // `broader` is not the object the carry schema takes, so the turn fails its schema.
-    scriptCarry({ tasks: [], adds: [], drops: [], broader: "no" });
+    // `broader` is not the object the carry schema takes, so the turn fails its schema, and so
+    // does each of the carry's two asks: the run fails on the second one, and the notice names it.
+    const bad = { tasks: [], adds: [], drops: [], broader: "no" };
+    fakeModel().answers([
+      { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: bad }] },
+      { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: bad }] },
+    ]);
     const run = await startPlan(feedbackTrigger("delivery-51", feedback));
     await run.waitForStatus("errored");
     const notice = fakeGitHub()
       .issue(ISSUE)
-      ?.comments.find((comment) => comment.body.includes("failed at step `carry`"));
+      ?.comments.find((comment) => comment.body.includes("failed at step `carry-ask-2`"));
     expect(notice?.body).toContain("the planner did not finish");
     expect(notice?.body).toContain("the plan did not match its schema");
     expect(notice?.body).toContain("`broader`");
+    await run.dispose();
+  }, 120_000);
+
+  it("asks for the carry's report again when its fields are wrong, and lands as today", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
+    try {
+      await publishCarryBoard("delivery-310");
+      const feedback = seedFeedback();
+      // The first report misses the schema (`drops` is not a list); the ask's matches.
+      fakeModel().answers([
+        { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_CARRY }] },
+        { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: CARRY_T01 }] },
+      ]);
+      const run = await startPlan(feedbackTrigger("delivery-311", feedback));
+      expect(await run.step("validate-carry")).toMatchObject({ ok: true });
+      await run.waitForStatus("complete");
+      const published = (await run.output()) as { status: string };
+      expect(published.status).toBe("published");
+      // The ask names the field the schema refused, in the same conversation, and the warning the
+      // refused turn logged names it too: the schema's words, never the report's.
+      const ask = fakeModel().requests.find((request) =>
+        request.lastUserText.includes(ASK_INVALID),
+      );
+      expect(ask?.lastUserText).toContain("drops: expected array");
+      expect(ask?.lastUserText).not.toContain(MARKER);
+      const [warning] = logged(warnings, "report-invalid");
+      expect(warning).toMatchObject({ step: "carry" });
+      expect(String(warning?.fields)).toBe("drops: expected array");
+      expect(String(warning?.fields)).not.toContain(MARKER);
+      await run.dispose();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 120_000);
+
+  it("asks for the carry's report again when the turn sends none, and lands as today", async () => {
+    await publishCarryBoard("delivery-312");
+    const feedback = seedFeedback();
+    fakeModel().answers([
+      { when: CARRY_TEST, text: "The re-plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The re-plan is ready." },
+      { when: ASK_NO_REPORT, toolCalls: [{ name: "think_final_answer", args: CARRY_T01 }] },
+    ]);
+    const run = await startPlan(feedbackTrigger("delivery-313", feedback));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string };
+    expect(published.status).toBe("published");
+    expect(await run.step("validate-carry")).toMatchObject({ ok: true });
+    // The turn that sent no report made three calls: its prompt's, then the two nudges.
+    expect(
+      fakeModel().requests.filter((request) => request.lastUserText.includes(TOOL_CALL_NUDGE)),
+    ).toHaveLength(2);
+    expect(
+      fakeModel().requests.some((request) => request.lastUserText.includes(ASK_NO_REPORT)),
+    ).toBe(true);
+    await run.dispose();
+  }, 120_000);
+
+  it("fails when the carry's turn sends no report three times, and names the step", async () => {
+    await publishCarryBoard("delivery-314");
+    const feedback = seedFeedback();
+    fakeModel().answers([
+      { when: CARRY_TEST, text: "The re-plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The re-plan is ready." },
+      { when: ASK_NO_REPORT, text: "The re-plan is ready." },
+    ]);
+    const run = await startPlan(feedbackTrigger("delivery-315", feedback));
+    await run.waitForStatus("errored");
+    // The base turn and its two asks sent none, so the run fails on the last ask.
+    const notice = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("failed at step `carry-ask-2`"));
+    expect(notice?.body).toContain("the model ended its turn without returning the plan");
+    await run.dispose();
+  }, 120_000);
+
+  it("runs every step of the carry's third and fourth turns under a name of its own", async () => {
+    await publishCarryBoard("delivery-316");
+    const feedback = seedFeedback();
+    // The change passes `checkCarry()`, and the merged board fails `checkPlan()`: its area
+    // pattern is no path. So every turn reaches the merge, the count and the check, and each
+    // fix turn runs them under names of its own.
+    fakeModel().answers([
+      { when: CARRY_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_PATTERN_CARRY }] },
+      {
+        when: CARRY_FIX_TEST,
+        toolCalls: [{ name: "think_final_answer", args: BAD_PATTERN_CARRY }],
+      },
+    ]);
+    const run = await startPlan(feedbackTrigger("delivery-317", feedback));
+    for (const n of ["", "-2", "-3"]) {
+      expect(await run.step(`validate-fixed-carry${n}`)).toMatchObject({ ok: true });
+      expect(await run.step(`merge-fixed-carry${n}`)).toMatchObject({ tasks: expect.any(Array) });
+      expect(await run.step(`count-fixed-carry-files${n}`)).toMatchObject({
+        counts: expect.any(Object),
+      });
+      expect(await run.step(`check-fixed-carry${n}`)).toMatchObject({ ok: false });
+    }
+    await run.waitForStatus("complete");
+    const output = (await run.output()) as { status: string; errors: string[] };
+    expect(output.status).toBe("plan-invalid");
+    expect(output.errors.join("\n")).toContain("supports only");
+    await run.dispose();
+  }, 180_000);
+
+  it("asks for the questions round's report again when its fields are wrong, and publishes as today", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
+    try {
+      // The first report misses the schema (`questions` is not a list); the ask's matches.
+      fakeModel().answers([
+        { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_QUESTIONS }] },
+        { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+        { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+      ]);
+      const run = await startPlan(planTrigger("delivery-300"));
+      await run.waitForStatus("complete");
+      const published = (await run.output()) as { status: string };
+      expect(published.status).toBe("published");
+      // The ask names the field the schema refused, in the same conversation, and the warning the
+      // refused turn logged names it too: the schema's words, never the report's.
+      const ask = fakeModel().requests[1]?.lastUserText ?? "";
+      expect(ask).toContain(ASK_INVALID);
+      expect(ask).toContain("questions: expected array");
+      expect(ask).not.toContain(MARKER);
+      const [warning] = logged(warnings, "report-invalid");
+      expect(warning).toMatchObject({ step: "questions" });
+      expect(String(warning?.fields)).toBe("questions: expected array");
+      expect(String(warning?.fields)).not.toContain(MARKER);
+      await run.dispose();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 120_000);
+
+  it("asks for the plan's report again when its fields are wrong, and publishes as today", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_PLAN }] },
+      { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-301"));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string };
+    expect(published.status).toBe("published");
+    const ask = fakeModel().requests[2]?.lastUserText ?? "";
+    expect(ask).toContain(ASK_INVALID);
+    expect(ask).toContain("tasks[0].size: one of S, M, L");
+    expect(ask).not.toContain(MARKER);
+    expect(await run.step("validate-plan")).toMatchObject({ ok: true });
+    await run.dispose();
+  }, 120_000);
+
+  it("fails when the plan's report is wrong three times, and names the step and the field", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_PLAN }] },
+      { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: BAD_PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-302"));
+    await run.waitForStatus("errored");
+    // The base turn and its two asks: the second ask is the step the run failed on.
+    const turns = fakeModel().requests.filter(
+      (request) =>
+        request.lastUserText.includes(PLAN_TEST) || request.lastUserText.includes(ASK_INVALID),
+    );
+    expect(turns).toHaveLength(3);
+    const notice = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("failed at step `plan-ask-2`"));
+    expect(notice?.body).toContain("the planner did not finish");
+    expect(notice?.body).toContain("`tasks[0].size`");
+    expect(notice?.body).not.toContain(MARKER);
+    await run.dispose();
+  }, 120_000);
+
+  it("ends plan-invalid when the plan and all three fix turns fail the checks, and says four times", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }] },
+      { when: PLAN_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-303"));
+    expect(await run.step("validate-plan")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-plan")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-plan-2")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-plan-3")).toMatchObject({ ok: false });
+    await run.waitForStatus("complete");
+    const output = (await run.output()) as { status: string; errors: string[] };
+    expect(output.status).toBe("plan-invalid");
+    expect(output.errors.join("\n")).toContain("the limit is 300");
+    const bodies =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.map((comment) => comment.body)
+        .join("\n") ?? "";
+    expect(bodies).toContain("failed the factory's checks 4 times");
+    await run.dispose();
+  }, 180_000);
+
+  it("publishes a plan over one limit once a later fix turn fixes it", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }] },
+      {
+        when: PLAN_FIX_TEST,
+        toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }],
+        times: 2,
+      },
+      { when: PLAN_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-304"));
+    expect(await run.step("validate-fixed-plan-2")).toMatchObject({ ok: false });
+    expect(await run.step("validate-fixed-plan-3")).toMatchObject({ ok: true });
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string };
+    expect(published.status).toBe("published");
+    // Each fix turn is prompted with the errors the last one left.
+    const fixes = fakeModel().requests.filter((request) =>
+      request.lastUserText.includes(PLAN_FIX_TEST),
+    );
+    expect(fixes).toHaveLength(3);
+    expect(fixes[2]?.lastUserText).toContain("the limit is 300");
+    await run.dispose();
+  }, 180_000);
+
+  it("asks for the questions round's report again when the turn sends none, and publishes as today", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, text: "The plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The plan is ready." },
+      { when: ASK_NO_REPORT, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-305"));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string };
+    expect(published.status).toBe("published");
+    // The turn that sent no report made three calls: its prompt's, then the two nudges.
+    expect(
+      fakeModel().requests.filter((request) => request.lastUserText.includes(TOOL_CALL_NUDGE)),
+    ).toHaveLength(2);
+    expect(
+      fakeModel().requests.some((request) => request.lastUserText.includes(ASK_NO_REPORT)),
+    ).toBe(true);
+    await run.dispose();
+  }, 120_000);
+
+  it("fails when the plan's turn sends no report three times, and names the step", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, text: "The plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The plan is ready." },
+      { when: ASK_NO_REPORT, text: "The plan is ready." },
+    ]);
+    const run = await startPlan(planTrigger("delivery-306"));
+    await run.waitForStatus("errored");
+    const notice = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("failed at step `plan-ask-2`"));
+    expect(notice?.body).toContain("the model ended its turn without returning the plan");
+    await run.dispose();
+  }, 120_000);
+
+  it("asks for the plan's report again when the turn sends none, and publishes as today", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, text: "The plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The plan is ready." },
+      { when: ASK_NO_REPORT, toolCalls: [{ name: "think_final_answer", args: PLAN }] },
+    ]);
+    const run = await startPlan(planTrigger("delivery-307"));
+    await run.waitForStatus("complete");
+    const published = (await run.output()) as { status: string };
+    expect(published.status).toBe("published");
+    // The plan the ask sent is the one the run counted, checked and published.
+    expect(await run.step("validate-plan")).toMatchObject({ ok: true });
+    // The turn that sent no report made three calls: its prompt's, then the two nudges.
+    expect(
+      fakeModel().requests.filter((request) => request.lastUserText.includes(TOOL_CALL_NUDGE)),
+    ).toHaveLength(2);
+    expect(
+      fakeModel().requests.some((request) => request.lastUserText.includes(ASK_NO_REPORT)),
+    ).toBe(true);
+    await run.dispose();
+  }, 120_000);
+
+  it("fails when the questions round's turn sends no report three times, and names the step", async () => {
+    fakeModel().answers([
+      { when: DESIGN_TEST, text: "The plan is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The plan is ready." },
+      { when: ASK_NO_REPORT, text: "The plan is ready." },
+    ]);
+    const run = await startPlan(planTrigger("delivery-308"));
+    await run.waitForStatus("errored");
+    // The round's base turn and its two asks sent none, so the run fails on the last ask.
+    const notice = fakeGitHub()
+      .issue(ISSUE)
+      ?.comments.find((comment) => comment.body.includes("failed at step `questions-ask-2`"));
+    expect(notice?.body).toContain("the model ended its turn without returning the plan");
     await run.dispose();
   }, 120_000);
 
@@ -4110,6 +4468,83 @@ describe("the plan Workflow's filing", () => {
         .comments.map((comment) => comment.body)
         .join("\n"),
     ).toContain("failed at step `questions`");
+  }, 120_000);
+
+  it("files a plan run that failed on a new step once, and explains itself", async () => {
+    seedPlanRun();
+    // The plan's report misses the schema, and the ask's own model call is refused: the run fails
+    // on `plan-ask-1`, the name an ask of the plan's turn runs under.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_PLAN }] },
+      { when: ASK_INVALID, errorStatus: 413, errorMessage: "The prompt is too long" },
+    ]);
+    const trigger = planTrigger("filing-12");
+    const run = await open(trigger);
+    await run.waitForStatus("errored");
+
+    expect(createdIssues()).toHaveLength(1);
+    const report = planFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      rev: head,
+      run: planRunId(trigger),
+      cause: { step: "plan-ask-1", timedOut: false },
+    });
+    expect(report).not.toBeNull();
+    expect(await filing().keyed(reportKey(report!))).toMatchObject({
+      repo: REPO,
+      issue: selfFiled()[0],
+    });
+    // The run's own notice still says where it failed and why.
+    const notice = fakeGitHub()
+      .issue(ISSUE)!
+      .comments.map((comment) => comment.body)
+      .find((body) => body.includes("failed at step `plan-ask-1`"));
+    // The notice names why, from the factory's own phrases: the model's 413 is a full conversation.
+    expect(notice).toContain("the planner did not finish");
+    expect(notice).toContain("the conversation outgrew the model's context window");
+    expect(notice).not.toContain("the run stopped unexpectedly");
+  }, 120_000);
+
+  it("files a plan run that failed on a later fix turn once", async () => {
+    seedPlanRun();
+    // The plan and its first fix turn fail the checks, and the second fix turn's model call is
+    // refused: the run fails on `fix-plan-2`.
+    fakeModel().answers([
+      { when: DESIGN_TEST, toolCalls: [{ name: "think_final_answer", args: NO_QUESTIONS }] },
+      { when: PLAN_TEST, toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }] },
+      {
+        when: PLAN_FIX_TEST,
+        toolCalls: [{ name: "think_final_answer", args: LONG_DONE_PLAN }],
+        times: 1,
+      },
+      { when: PLAN_FIX_TEST, errorStatus: 413, errorMessage: "The prompt is too long" },
+    ]);
+    const trigger = planTrigger("filing-13");
+    const run = await open(trigger);
+    await run.waitForStatus("errored");
+
+    expect(createdIssues()).toHaveLength(1);
+    const report = planFailureReport({
+      repo: REPO,
+      issue: ISSUE,
+      rev: head,
+      run: planRunId(trigger),
+      cause: { step: "fix-plan-2", timedOut: false },
+    });
+    expect(report).not.toBeNull();
+    expect(await filing().keyed(reportKey(report!))).toMatchObject({
+      repo: REPO,
+      issue: selfFiled()[0],
+    });
+    const notice = fakeGitHub()
+      .issue(ISSUE)!
+      .comments.map((comment) => comment.body)
+      .find((body) => body.includes("failed at step `fix-plan-2`"));
+    expect(notice).toContain("the planner did not finish");
+    expect(notice).toContain("the conversation outgrew the model's context window");
+    expect(notice).not.toContain("the run stopped unexpectedly");
   }, 120_000);
 
   it("files a plan run that failed in the planner's own steps with self filing off", async () => {

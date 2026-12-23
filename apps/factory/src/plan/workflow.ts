@@ -44,6 +44,7 @@ import {
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { describeError, log } from "../log.ts";
 import { NO_POLICY, POLICY_PATH, type RepoPolicy } from "../policy.ts";
+import { promptReportAgain, type ReportAsks } from "../report-again.ts";
 import { isRateLimited } from "../review/pr.ts";
 import {
   CLEANUP_STEP,
@@ -220,7 +221,7 @@ import {
   renderStatus,
   failureDetail,
   failureNotice,
-  PLANNER_STEPS,
+  plannerStepOf,
   type FailureCause,
   problemMarker,
   replanRefusalReason,
@@ -576,6 +577,30 @@ function amendNoteReason(refusal: AmendNote): string {
 }
 
 /**
+ * The amend's planner turns, in order: the base turn and the three fix turns after it, each with
+ * the errors the last one left. (`MAX_AMEND_TURNS` bounds something else: the `/plan` comments one
+ * run drains.)
+ */
+const AMEND_TURNS: readonly (1 | 2 | 3 | 4)[] = [1, 2, 3, 4];
+
+/**
+ * The suffix an amend turn's steps take: the base turn's names have none, the first fix turn's is
+ * `-fixed` (as they were with one fix round), and each later one adds its number.
+ */
+function amendStepSuffix(attempt: number): string {
+  return attempt === 1 ? "" : attempt === 2 ? "-fixed" : `-fixed-${attempt - 1}`;
+}
+
+/** The step name the amend's turn `attempt` prompts under: the base turn's, then the fix turns'. */
+function amendTurnStep(prefix: string, attempt: number): string {
+  return attempt === 1
+    ? `${prefix}-amend`
+    : attempt === 2
+      ? `${prefix}-fix-amend`
+      : `${prefix}-fix-amend-${attempt - 1}`;
+}
+
+/**
  * The note an amend run posts when its planner turn could not change the board: the comment it
  * answers, then a fixed phrase, with the planner's own reason or error list where a re-plan's
  * refusal shows it. The writer's instruction is never echoed, and no login is named, so it pings
@@ -598,7 +623,7 @@ function renderAmendNote(input: {
     return `${amendMarker(issue, comment)}\n${renderCarryRefused({ runId, reason: refusal.reason })}`;
   }
   if (refusal.kind === "invalid") {
-    return `${amendMarker(issue, comment)}\n${renderPlanInvalid(runId, refusal.errors)}`;
+    return `${amendMarker(issue, comment)}\n${renderPlanInvalid(runId, refusal.errors, AMEND_TURNS.length)}`;
   }
   const named = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(", ");
   const answer =
@@ -870,7 +895,7 @@ function timedOut(error: unknown, step: string | null): boolean {
   const { name, message } = (error ?? {}) as { name?: unknown; message?: unknown };
   if (/timeout/i.test(String(name))) return true;
   // A prompt's error carries the planner's own text, which may mention a timeout.
-  return !PLANNER_STEPS.has(step ?? "") && /\btimed out\b/i.test(String(message));
+  return plannerStepOf(step ?? "") === null && /\btimed out\b/i.test(String(message));
 }
 
 /**
@@ -1120,6 +1145,87 @@ interface CarryInput {
   read: CommentRead;
 }
 
+/** One of the plan's turns: the step that prompts it, and the steps that count and check it. */
+interface PlanTurnSteps {
+  turn: string;
+  count: string;
+  validate: string;
+}
+
+/**
+ * The plan's turns, in order: the base turn, then the fix turns `checkPlan()` allows a run. The
+ * first fix turn keeps the names the run had with one (`fix-plan`, `count-fixed-files`,
+ * `validate-fixed-plan`); each later one adds its number, so no step name a run in progress may
+ * replay changes, and every turn's plan is counted and checked in steps of its own.
+ */
+const PLAN_TURNS: readonly PlanTurnSteps[] = [
+  { turn: "plan", count: "count-files", validate: "validate-plan" },
+  { turn: "fix-plan", count: "count-fixed-files", validate: "validate-fixed-plan" },
+  { turn: "fix-plan-2", count: "count-fixed-files-2", validate: "validate-fixed-plan-2" },
+  { turn: "fix-plan-3", count: "count-fixed-files-3", validate: "validate-fixed-plan-3" },
+];
+
+/** The questions round's turns, in order: the base turn, then the fix turns beside it. */
+const QUESTIONS_TURNS: readonly { turn: string; validate: string }[] = [
+  { turn: "questions", validate: "validate-questions" },
+  { turn: "fix-questions", validate: "validate-fixed-questions" },
+  { turn: "fix-questions-2", validate: "validate-fixed-questions-2" },
+  { turn: "fix-questions-3", validate: "validate-fixed-questions-3" },
+];
+
+/** One carry re-plan's turn: the step that prompts it, and the steps that check and merge it. */
+interface CarryTurnSteps {
+  /** The turn's number: the base turn is 1, then each fix turn after it. */
+  attempt: 1 | 2 | 3 | 4;
+  turn: string;
+  validate: string;
+  merge: string;
+  count: string;
+  check: string;
+}
+
+/**
+ * The carry re-plan's turns, in order: the base turn, then the fix turns the checks allow a run.
+ * The first fix turn keeps the names the run had with one (`fix-carry`, `validate-fixed-carry`,
+ * `merge-fixed-carry`, `count-fixed-carry-files`, `check-fixed-carry`); each later one adds its
+ * number, so no step name a run in progress may replay changes, and every turn's merged board is
+ * counted and checked in steps of its own.
+ */
+const CARRY_TURNS: readonly CarryTurnSteps[] = [
+  {
+    attempt: 1,
+    turn: "carry",
+    validate: "validate-carry",
+    merge: "merge-carry",
+    count: "count-carry-files",
+    check: "check-carry",
+  },
+  {
+    attempt: 2,
+    turn: "fix-carry",
+    validate: "validate-fixed-carry",
+    merge: "merge-fixed-carry",
+    count: "count-fixed-carry-files",
+    check: "check-fixed-carry",
+  },
+  {
+    attempt: 3,
+    turn: "fix-carry-2",
+    validate: "validate-fixed-carry-2",
+    merge: "merge-fixed-carry-2",
+    count: "count-fixed-carry-files-2",
+    check: "check-fixed-carry-2",
+  },
+  {
+    attempt: 4,
+    turn: "fix-carry-3",
+    validate: "validate-fixed-carry-3",
+    merge: "merge-fixed-carry-3",
+    count: "count-fixed-carry-files-3",
+    check: "check-fixed-carry-3",
+  },
+];
+
 /**
  * One run of a direction issue's plan agent. A `plan` run (`plan: run` added) reads the
  * direction and the code, has the planner write a plan, checks it (`checkPlan()`), commits it
@@ -1277,7 +1383,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           // planner step's turn is the agent's, the questions rounds' included.
           const { submissionId } = (error ?? {}) as { submissionId?: unknown };
           const turn =
-            failedStep !== null && PLANNER_STEPS.has(failedStep) && typeof submissionId === "string"
+            failedStep !== null &&
+            plannerStepOf(failedStep) !== null &&
+            typeof submissionId === "string"
               ? await this.agent.turnFailure(submissionId).catch(() => null)
               : null;
           return failureDetail(
@@ -1609,11 +1717,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   /**
    * Plans the direction in a fresh conversation and sandbox: the questions round first, which asks
    * the design decisions the task list depends on and publishes a questions revision instead of
-   * tasks, then, when it asks none, the plan itself in the same conversation. The plan is checked,
-   * and published as a new revision on top of `boardTip` (the tip read before), with the previous
-   * board's people's answers carried to the questions it asks again in the same words
-   * (`carryAnswers()`), and its answered questions on the revision's settled list
-   * (`carrySettled()`).
+   * tasks, then, when it asks none, the plan itself in the same conversation. Each turn's report is
+   * asked for again if its schema refuses it (`promptReportAgain()`), and the plan is checked, with
+   * up to `PLAN_TURNS.length - 1` fix turns, then published as a new revision on top of `boardTip`
+   * (the tip read before), with the previous board's people's answers carried to the questions it
+   * asks again in the same words (`carryAnswers()`), and its answered questions on the revision's
+   * settled list (`carrySettled()`).
    *
    * An answer run whose only change is task feedback carries the board instead
    * (`carriesOnlyFeedback()`): it asks no design question, and the planner returns just the tasks
@@ -1759,89 +1868,86 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
     }
 
-    // No design question: the plan itself, in the conversation the questions round opened.
-    const output = await promptTurn(step, this.agent, "plan", {
-      prompt: planPrompt({
-        repo,
-        headSha,
-        skill: skills.core,
-        direction,
-        previousBoard,
-        approval,
-      }),
-      output: planOutputSchema,
-      timeout: "60 minutes",
-    });
-    // The plan's size proxy and the tree its `changes` are resolved against: the files each task's
-    // area matches and every file's path at the commit the planner read, through the API, never the
-    // sandbox. The fix round counts its own plan again.
-    const counted = await step.do("count-files", GITHUB_RETRY, async () => {
-      const { github } = await connectApp(this.#creds, this.#repo);
-      const read = await countFilesAt(github, this.#repo, headSha, output.tasks);
-      log("plan-counts", { runId, attempt: 1, counts: read.counts });
-      return read;
-    });
-    const first = await step.do("validate-plan", async () => {
-      const checked = checkPlan(
-        output,
-        policy.policy,
-        root,
-        counted.counts,
-        counted.paths,
-        undefined,
-        history ?? undefined,
-        comments,
-      );
-      log("plan", { runId, ...output, valid: checked.ok });
-      if (!checked.ok) log("plan-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
-      return checked;
-    });
-    let plan: ValidPlan;
-    // The output the board is published from: the plan itself, or the one the fix round returned.
-    let accepted: PlanOutput = output;
-    if (first.ok) {
-      plan = first.plan;
-    } else {
-      const fixed: PlanOutput = await promptTurn(step, this.agent, "fix-plan", {
-        prompt: fixPlanPrompt(first.errors),
+    // No design question: the plan itself, in the conversation the questions round opened. Its
+    // turns are the base turn, then the fix turns the checks allow, each prompted with the errors
+    // the last one left and each counted and checked in steps of its own. The phase's two asks are
+    // the plan's and every fix turn's together (`promptReportAgain()`).
+    const asks: ReportAsks = { asked: 0 };
+    let output: PlanOutput = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      PLAN_TURNS[0]!.turn,
+      {
+        prompt: planPrompt({
+          repo,
+          headSha,
+          skill: skills.core,
+          direction,
+          previousBoard,
+          approval,
+        }),
         output: planOutputSchema,
-        timeout: "20 minutes",
-      });
-      const fixedTree = await step.do("count-fixed-files", GITHUB_RETRY, async () => {
+        timeout: "60 minutes",
+      },
+      asks,
+    );
+    let plan: ValidPlan | null = null;
+    let errors: string[] = [];
+    for (const [index, names] of PLAN_TURNS.entries()) {
+      if (index > 0) {
+        output = await promptReportAgain(
+          step,
+          this.agent,
+          runId,
+          names.turn,
+          { prompt: fixPlanPrompt(errors), output: planOutputSchema, timeout: "20 minutes" },
+          asks,
+        );
+      }
+      // The plan's size proxy and the tree its `changes` are resolved against: the files each
+      // task's area matches and every file's path at the commit the planner read, through the API,
+      // never the sandbox. Every turn's plan is counted again.
+      const counted = await step.do(names.count, GITHUB_RETRY, async () => {
         const { github } = await connectApp(this.#creds, this.#repo);
-        const read = await countFilesAt(github, this.#repo, headSha, fixed.tasks);
-        log("plan-counts", { runId, attempt: 2, counts: read.counts });
+        const read = await countFilesAt(github, this.#repo, headSha, output.tasks);
+        log("plan-counts", { runId, attempt: index + 1, counts: read.counts });
         return read;
       });
-      const second = await step.do("validate-fixed-plan", async () => {
-        const checked = checkPlan(
-          fixed,
+      const checked = await step.do(names.validate, async () => {
+        const result = checkPlan(
+          output,
           policy.policy,
           root,
-          fixedTree.counts,
-          fixedTree.paths,
+          counted.counts,
+          counted.paths,
           undefined,
           history ?? undefined,
           comments,
         );
-        log("plan", { runId, ...fixed, valid: checked.ok, attempt: 2 });
-        if (!checked.ok) log("plan-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
-        return checked;
+        log("plan", { runId, ...output, valid: result.ok, attempt: index + 1 });
+        if (!result.ok) {
+          log("plan-invalid", { runId, attempt: index + 1, errors: result.errors }, "warn");
+        }
+        return result;
       });
-      if (!second.ok) {
-        const comment = await this.#comment(
-          step,
-          runId,
-          issue,
-          renderPlanInvalid(runId, second.errors),
-        );
-        await step.do("record-end", async () => {
-          log("run-end", { runId, status: "plan-invalid", errors: second.errors });
-        });
-        return { status: "plan-invalid", errors: second.errors, comment };
+      if (checked.ok) {
+        plan = checked.plan;
+        break;
       }
-      plan = second.plan;
-      accepted = fixed;
+      errors = checked.errors;
+    }
+    if (plan === null) {
+      const comment = await this.#comment(
+        step,
+        runId,
+        issue,
+        renderPlanInvalid(runId, errors, PLAN_TURNS.length),
+      );
+      await step.do("record-end", async () => {
+        log("run-end", { runId, status: "plan-invalid", errors });
+      });
+      return { status: "plan-invalid", errors, comment };
     }
 
     return this.#publish(step, runId, {
@@ -1854,7 +1960,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       content: { plan },
       // The planner's outcome per writer comment, which the board records with the comment's
       // author and body hash (`commentRecords()`).
-      comments: { read: loaded.read, outcomes: readCommentOutcomes(accepted).outcomes },
+      comments: { read: loaded.read, outcomes: readCommentOutcomes(output).outcomes },
     });
   }
 
@@ -1864,43 +1970,62 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * the factory merges them into the previous board (`mergeCarry()`) instead of planning the whole
    * board again. It asks no design question, so it skips the questions round. The merged board is
    * checked as a whole (`checkPlan()`), with the previous board, its feedback and the carry
-   * record. One fix round, as a plan has; a second failure ends the run `plan-invalid`. A
-   * declaration that the feedback needs a broader change is refused with a comment, and the board
-   * stands (`#refuseCarry()`).
+   * record. Each turn's report is asked for again if its schema refuses it
+   * (`promptReportAgain()`): the base turn and its fix turns share one counter, so the phase asks
+   * twice at most. Up to three fix turns follow, each prompted with the errors the last one left;
+   * a failure on every one ends the run `plan-invalid`. A declaration that the feedback needs a
+   * broader change is refused with a comment, and the board stands (`#refuseCarry()`).
    */
   async #carry(step: ThinkWorkflowStep, runId: string, input: CarryInput): Promise<PlanResult> {
-    const output = await promptTurn(step, this.agent, "carry", {
-      prompt: carryPrompt({
-        repo: this.#repository,
-        headSha: input.headSha,
-        skill: input.skill,
-        direction: input.direction,
-        previousBoard: input.previousBoard,
-      }),
-      output: carryOutputSchema,
-      timeout: "60 minutes",
-    });
-    const first = await this.#carryResult(step, runId, input, output, 1);
-    if (first.kind === "refused") return this.#refuseCarry(step, runId, input, first.reason);
-    if (first.kind === "merged") return this.#publishCarry(step, runId, input, first.merged);
-    const fixed = await promptTurn(step, this.agent, "fix-carry", {
-      prompt: fixCarryPrompt(first.errors),
-      output: carryOutputSchema,
-      timeout: "20 minutes",
-    });
-    const second = await this.#carryResult(step, runId, input, fixed, 2);
-    if (second.kind === "refused") return this.#refuseCarry(step, runId, input, second.reason);
-    if (second.kind === "merged") return this.#publishCarry(step, runId, input, second.merged);
+    // The carry's turns: the base turn, then the fix turns the checks allow, each prompted with
+    // the errors the last one left. The phase's two asks are the base turn's and every fix turn's
+    // together (`promptReportAgain()`).
+    const asks: ReportAsks = { asked: 0 };
+    let output: CarryOutput = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      CARRY_TURNS[0]!.turn,
+      {
+        prompt: carryPrompt({
+          repo: this.#repository,
+          headSha: input.headSha,
+          skill: input.skill,
+          direction: input.direction,
+          previousBoard: input.previousBoard,
+        }),
+        output: carryOutputSchema,
+        timeout: "60 minutes",
+      },
+      asks,
+    );
+    let errors: string[] = [];
+    for (const names of CARRY_TURNS) {
+      if (names.attempt > 1) {
+        output = await promptReportAgain(
+          step,
+          this.agent,
+          runId,
+          names.turn,
+          { prompt: fixCarryPrompt(errors), output: carryOutputSchema, timeout: "20 minutes" },
+          asks,
+        );
+      }
+      const result = await this.#carryResult(step, runId, input, output, names.attempt);
+      if (result.kind === "refused") return this.#refuseCarry(step, runId, input, result.reason);
+      if (result.kind === "merged") return this.#publishCarry(step, runId, input, result.merged);
+      errors = result.errors;
+    }
     const comment = await this.#comment(
       step,
       runId,
       input.issue,
-      renderPlanInvalid(runId, second.errors),
+      renderPlanInvalid(runId, errors, CARRY_TURNS.length),
     );
     await step.do("record-end", async () => {
-      log("run-end", { runId, status: "plan-invalid", errors: second.errors });
+      log("run-end", { runId, status: "plan-invalid", errors });
     });
-    return { status: "plan-invalid", errors: second.errors, comment };
+    return { status: "plan-invalid", errors, comment };
   }
 
   /** Publishes a carry re-plan's merged board, which `#publish()` writes as it is. */
@@ -1924,21 +2049,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * One carry turn's output, checked and merged: `checkCarry()` against the previous board and its
    * feedback, then `mergeCarry()`, the file counts of every merged task's area, and `checkPlan()`
    * over the whole merged board with the carry record (`carryBoardErrors()`). `attempt` names the
-   * steps, so the fix round has steps of its own.
+   * steps (`CARRY_TURNS`), so every fix turn has steps of its own.
    */
   async #carryResult(
     step: ThinkWorkflowStep,
     runId: string,
     input: CarryInput,
     output: CarryOutput,
-    attempt: 1 | 2,
+    attempt: 1 | 2 | 3 | 4,
   ): Promise<
     | { kind: "merged"; merged: Board }
     | { kind: "refused"; reason: string }
     | { kind: "invalid"; errors: string[] }
   > {
-    const first = attempt === 1;
-    const checked = await step.do(first ? "validate-carry" : "validate-fixed-carry", async () => {
+    const names = CARRY_TURNS[attempt - 1]!;
+    const checked = await step.do(names.validate, async () => {
       const checked = checkCarry(output, input.previous, input.feedback);
       log("carry", {
         runId,
@@ -1953,7 +2078,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (checked.carry.broader !== null) {
       return { kind: "refused", reason: checked.carry.broader.reason };
     }
-    const merged = await step.do(first ? "merge-carry" : "merge-fixed-carry", async () =>
+    const merged = await step.do(names.merge, async () =>
       mergeCarry({
         previous: input.previous,
         feedback: input.feedback,
@@ -1973,17 +2098,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     );
     // The size proxy and the tree a task's `changes` resolve against: the files every merged
     // task's area matches at the commit the planner read, through the API, never the sandbox.
-    const counted = await step.do(
-      first ? "count-carry-files" : "count-fixed-carry-files",
-      GITHUB_RETRY,
-      async () => {
-        const { github } = await connectApp(this.#creds, this.#repo);
-        const read = await countFilesAt(github, this.#repo, input.headSha, merged.tasks);
-        log("carry-counts", { runId, attempt, counts: read.counts });
-        return read;
-      },
-    );
-    const board = await step.do(first ? "check-carry" : "check-fixed-carry", async () => {
+    const counted = await step.do(names.count, GITHUB_RETRY, async () => {
+      const { github } = await connectApp(this.#creds, this.#repo);
+      const read = await countFilesAt(github, this.#repo, input.headSha, merged.tasks);
+      log("carry-counts", { runId, attempt, counts: read.counts });
+      return read;
+    });
+    const board = await step.do(names.check, async () => {
       // The merged board with the previous board, its feedback and the carry record: the checks a
       // plan passes, and `carryBoardErrors()`, which refuses a change the feedback allows no one
       // to make.
@@ -2068,11 +2189,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   /**
    * The questions round, before any task is planned: one planner turn that decides whether the
    * plan depends on a design decision, checked by `checkQuestions()` — `validateQuestions()`, and
-   * the revision's status comment must fit — and fixed once, as a plan is. Returns the revision
-   * to publish, `revision: null` when the plan needs no design question
-   * (the run goes on to the tasks in the same conversation), or the result of a run whose round
-   * failed twice. Past `MAX_QUESTION_ROUNDS` the fix turn asks for no design questions, so the
-   * planner recommends and plans (`validateQuestions()`).
+   * the revision's status comment must fit — and fixed up to `QUESTIONS_TURNS.length - 1` times,
+   * each fix turn prompted with the errors the last one left. Its report is asked for again if its
+   * schema refuses it, as the plan's is (`promptReportAgain()`). Returns the revision to publish,
+   * `revision: null` when the plan needs no design question (the run goes on to the tasks in the
+   * same conversation), or the result of a run whose round failed on every turn. Past
+   * `MAX_QUESTION_ROUNDS` the fix turn asks for no design questions, so the planner recommends
+   * and plans (`validateQuestions()`).
    */
   async #questionsRound(
     step: ThinkWorkflowStep,
@@ -2100,69 +2223,79 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     // a round of only those plans the tasks (`checkQuestions()`). The round reads the previous
     // board whether or not the issue's title and body changed, as the carry does.
     const previous = input.previous?.previous ?? null;
-    const output = await promptTurn(step, this.agent, "questions", {
-      prompt: questionsPrompt({
-        repo,
-        headSha: input.headSha,
-        skill: input.skill,
-        direction: input.direction,
-        previousBoard: input.previousBoard,
-        approval: input.approval,
-      }),
-      output: questionsOutputSchema,
-      timeout: "30 minutes",
-    });
-    const first = await step.do("validate-questions", async () => {
-      const checked = checkQuestions(
-        output,
-        previousRound,
-        previous,
-        input.previous,
-        input.comments,
-      );
-      const settled = checked.ok && checked.revision === null && output.questions.length > 0;
-      log("questions", { runId, ...output, valid: checked.ok, settled });
-      if (!checked.ok) {
-        log("questions-invalid", { runId, attempt: 1, errors: checked.errors }, "warn");
+    // The round's turns: the base turn, then the fix turns the checks allow, each prompted with
+    // the errors the last one left. The phase's two asks are the round's and every fix turn's
+    // together (`promptReportAgain()`).
+    const asks: ReportAsks = { asked: 0 };
+    let output: QuestionsOutput = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      QUESTIONS_TURNS[0]!.turn,
+      {
+        prompt: questionsPrompt({
+          repo,
+          headSha: input.headSha,
+          skill: input.skill,
+          direction: input.direction,
+          previousBoard: input.previousBoard,
+          approval: input.approval,
+        }),
+        output: questionsOutputSchema,
+        timeout: "30 minutes",
+      },
+      asks,
+    );
+    let errors: string[] = [];
+    for (const [index, names] of QUESTIONS_TURNS.entries()) {
+      if (index > 0) {
+        output = await promptReportAgain(
+          step,
+          this.agent,
+          runId,
+          names.turn,
+          {
+            prompt: fixQuestionsPrompt(errors),
+            output: questionsOutputSchema,
+            timeout: "20 minutes",
+          },
+          asks,
+        );
       }
-      return checked;
-    });
-    if (first.ok) {
-      return { ok: true, revision: first.revision, outcomes: readCommentOutcomes(output).outcomes };
-    }
-    const fixed: QuestionsOutput = await promptTurn(step, this.agent, "fix-questions", {
-      prompt: fixQuestionsPrompt(first.errors),
-      output: questionsOutputSchema,
-      timeout: "20 minutes",
-    });
-    const second = await step.do("validate-fixed-questions", async () => {
-      const checked = checkQuestions(
-        fixed,
-        previousRound,
-        previous,
-        input.previous,
-        input.comments,
-      );
-      const settled = checked.ok && checked.revision === null && fixed.questions.length > 0;
-      log("questions", { runId, ...fixed, valid: checked.ok, attempt: 2, settled });
-      if (!checked.ok) {
-        log("questions-invalid", { runId, attempt: 2, errors: checked.errors }, "warn");
+      const checked = await step.do(names.validate, async () => {
+        const result = checkQuestions(
+          output,
+          previousRound,
+          previous,
+          input.previous,
+          input.comments,
+        );
+        const settled = result.ok && result.revision === null && output.questions.length > 0;
+        log("questions", { runId, ...output, valid: result.ok, attempt: index + 1, settled });
+        if (!result.ok) {
+          log("questions-invalid", { runId, attempt: index + 1, errors: result.errors }, "warn");
+        }
+        return result;
+      });
+      if (checked.ok) {
+        return {
+          ok: true,
+          revision: checked.revision,
+          outcomes: readCommentOutcomes(output).outcomes,
+        };
       }
-      return checked;
-    });
-    if (second.ok) {
-      return { ok: true, revision: second.revision, outcomes: readCommentOutcomes(fixed).outcomes };
+      errors = checked.errors;
     }
     const comment = await this.#comment(
       step,
       runId,
       input.issue,
-      renderPlanInvalid(runId, second.errors),
+      renderPlanInvalid(runId, errors, QUESTIONS_TURNS.length),
     );
     await step.do("record-end", async () => {
-      log("run-end", { runId, status: "plan-invalid", errors: second.errors });
+      log("run-end", { runId, status: "plan-invalid", errors });
     });
-    return { ok: false, result: { status: "plan-invalid", errors: second.errors, comment } };
+    return { ok: false, result: { status: "plan-invalid", errors, comment } };
   }
 
   /**
@@ -4073,15 +4206,17 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
 
   /**
    * The planner's turn for one `/plan add` or `/plan edit` (#264 t07): a carry re-plan's shape
-   * (`#carry()`) on the approved board. One planner turn and one fix round return the change
-   * (`amendPrompt()`), which `checkCarry()` checks with a synthetic feedback entry naming the
-   * edited task (`amendFeedback()`), and t04's reach: `followOnReach()` for an `edit`, and no other
-   * task for an `add`. A returned follow-on that has started work is refused before the merge,
-   * naming it (q2), as is an added id the board has ever used or one that names a build branch or
-   * a pull request. Only the changed and added tasks are counted and resolved against the tree, so
-   * drift in an untouched task cannot refuse an amend, and `checkPlan()` runs over the whole merged
-   * board. The board is written with its status (`writeAmend()`), and every task the amend changed
-   * or added waits for a writer's `/plan confirm`.
+   * (`#carry()`) on the approved board. The base turn and up to three fix turns return the change
+   * (`amendPrompt()`), each fix turn with the errors the last one left, and each turn's report is
+   * asked for again if its schema refuses it (`promptReportAgain()`). `checkCarry()` checks it
+   * with a synthetic feedback entry naming the edited task (`amendFeedback()`), and t04's reach:
+   * `followOnReach()` for an `edit`, and no other task for an `add`. A returned follow-on that has
+   * started work is refused before the merge, naming it (q2), as is an added id the board has ever
+   * used or one that names a build branch or a pull request. Only the changed and added tasks are
+   * counted and resolved against the tree, so drift in an untouched task cannot refuse an amend,
+   * and `checkPlan()` runs over the whole merged board. The board is written with its status
+   * (`writeAmend()`), and every task the amend changed or added waits for a writer's
+   * `/plan confirm`.
    */
   async #amendTurn(
     step: ThinkWorkflowStep,
@@ -4101,43 +4236,67 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (setup.direction.refusal !== undefined) {
       return this.#amendRefusal(step, runId, issue, pending, prefix, setup.direction.refusal);
     }
-    const output = await promptTurn(step, this.agent, `${prefix}-amend`, {
-      prompt: amendPrompt({
-        repo: this.#repository,
-        headSha: setup.headSha,
-        skill: setup.skill,
-        direction: setup.direction,
-        board: pending.boardText,
-        command: pending.command,
-        task: pending.task,
-        instruction: pending.instruction,
-      }),
-      output: carryOutputSchema,
-      timeout: "60 minutes",
-    });
-    const first = await this.#amendResult(step, runId, issue, pending, setup, output, 1, prefix);
-    if (first.kind !== "invalid") return first;
-    const fixed = await promptTurn(step, this.agent, `${prefix}-fix-amend`, {
-      prompt: fixAmendPrompt(first.errors),
-      output: carryOutputSchema,
-      timeout: "20 minutes",
-    });
-    const second = await this.#amendResult(step, runId, issue, pending, setup, fixed, 2, prefix);
-    if (second.kind !== "invalid") return second;
-    // Two turns the checks refuse: the note names the errors and the board stands, so the comment
-    // is answered once and never planned again.
-    return this.#amendNote(step, runId, issue, pending, prefix, {
-      kind: "invalid",
-      errors: second.errors,
-    });
+    // The amend's turns: the base turn, then the fix turns the checks allow, each prompted with
+    // the errors the last one left. The amend's own two asks are its turns' together
+    // (`promptReportAgain()`), so a drain's other amends have counters of their own.
+    const asks: ReportAsks = { asked: 0 };
+    let output: CarryOutput = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      amendTurnStep(prefix, 1),
+      {
+        prompt: amendPrompt({
+          repo: this.#repository,
+          headSha: setup.headSha,
+          skill: setup.skill,
+          direction: setup.direction,
+          board: pending.boardText,
+          command: pending.command,
+          task: pending.task,
+          instruction: pending.instruction,
+        }),
+        output: carryOutputSchema,
+        timeout: "60 minutes",
+      },
+      asks,
+    );
+    let errors: string[] = [];
+    for (const attempt of AMEND_TURNS) {
+      if (attempt > 1) {
+        output = await promptReportAgain(
+          step,
+          this.agent,
+          runId,
+          amendTurnStep(prefix, attempt),
+          { prompt: fixAmendPrompt(errors), output: carryOutputSchema, timeout: "20 minutes" },
+          asks,
+        );
+      }
+      const result = await this.#amendResult(
+        step,
+        runId,
+        issue,
+        pending,
+        setup,
+        output,
+        attempt,
+        prefix,
+      );
+      if (result.kind !== "invalid") return result;
+      errors = result.errors;
+    }
+    // Every turn the checks refuse: the note names the last turn's errors and the board stands, so
+    // the comment is answered once and never planned again.
+    return this.#amendNote(step, runId, issue, pending, prefix, { kind: "invalid", errors });
   }
 
   /**
    * One amend turn's output, checked and written: `checkCarry()` against the approved board and the
    * synthetic feedback entry that names the edited task, then the follow-on states (q2), the added
    * ids, `mergeAmend()`, the file counts of the changed and added tasks only, and `checkPlan()`
-   * over the whole merged board with the amend's record. `attempt` names the steps, so the fix
-   * round has steps of its own.
+   * over the whole merged board with the amend's record. `attempt` names the steps
+   * (`amendStepSuffix()`), so every fix turn has steps of its own.
    */
   async #amendResult(
     step: ThinkWorkflowStep,
@@ -4146,15 +4305,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     pending: AmendPending,
     setup: AmendSetup,
     output: CarryOutput,
-    attempt: 1 | 2,
+    attempt: 1 | 2 | 3 | 4,
     prefix: string,
   ): Promise<
     | { kind: "written"; outcome: AmendOutcome; shown: AmendShown | null }
     | { kind: "refused"; outcome: AmendOutcome; shown: null }
     | { kind: "invalid"; errors: string[] }
   > {
-    const first = attempt === 1;
-    const suffix = first ? "" : "-fixed";
+    const suffix = amendStepSuffix(attempt);
     const feedback = amendFeedback(pending);
     const checked = await step.do(`${prefix}-validate${suffix}`, async () => {
       const result = checkCarry(output, pending.board, feedback);

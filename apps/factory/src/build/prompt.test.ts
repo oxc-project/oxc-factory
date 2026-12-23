@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
+import { captainActionProblemReason, captainActionsSchema } from "../captain/actions.ts";
 import { personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
 import type { Board, BoardAnswer, BoardQuestion, BoardTask, SettledEntry } from "../plan/board.ts";
 import { IMPLEMENT_LABEL } from "../plan/webhook.ts";
 import { MAX_FIX_TEXT, type RecordedVerdict } from "../review/planned.ts";
 import type { Judgement, RecordedFinding } from "../review/report.ts";
+import { SCHEMA_ISSUES_NAMED, readSchemaIssues, type SchemaIssues } from "../schema-issues.ts";
 import { SKILL_RULES } from "../skills.ts";
 import type { TaskBaseDiff } from "./base-diff.ts";
 import { SELF_REVIEW_STEP_BUDGET } from "./budget.ts";
@@ -416,6 +419,55 @@ describe("budgetSection", () => {
   });
 });
 
+describe("an invalid continuation", () => {
+  /** A report schema with an enum, a limit, and a path a key the model invented cannot name. */
+  const report = z.object({
+    tasks: z.array(z.object({ size: z.enum(["S", "M", "L"]), title: z.string().max(10) })),
+  });
+
+  /** The fields `schema` refused for `value`, as `#turn()` reads them from the Zod `cause`. */
+  function refused(value: unknown, schema: z.ZodType): SchemaIssues {
+    const parsed = schema.safeParse(value);
+    if (parsed.success) throw new Error("the report should not have parsed");
+    return readSchemaIssues(parsed.error, schema, SCHEMA_ISSUES_NAMED);
+  }
+
+  it("names the failing fields, a wrong enum's allowed values and a limit's number", () => {
+    const issues = refused({ tasks: [{ size: "XL", title: "x".repeat(11) }] }, report);
+    const prompt = continuePrompt(1, 2, 250, "invalid", issues);
+    expect(prompt).toContain("The fields that failed, as the schema names them:");
+    expect(prompt).toContain("tasks[0].size: one of S, M, L");
+    expect(prompt).toContain("tasks[0].title: at most 10");
+    // The schema's own words: the values the report sent are nowhere in the prompt.
+    expect(prompt).not.toContain("XL");
+    expect(prompt).not.toContain("x".repeat(11));
+  });
+
+  it("keeps its other lines, and names no field when the error named none", () => {
+    const prompt = continuePrompt(1, 2, 250, "invalid");
+    expect(prompt).toContain("does not match its schema");
+    expect(prompt).toContain("This is continuation 1 of at most 2");
+    expect(prompt).toContain("You have 250 tool steps for this turn");
+    expect(prompt).not.toContain("The fields that failed");
+  });
+
+  it("names a custom issue from the captain's caps by its path and code, never its message", () => {
+    // The factory's one `custom` issue is the cap `captainActionsSchema` puts on a report's
+    // actions; both continuation prompts read it through the same reader.
+    const actions = z.object({ actions: captainActionsSchema });
+    const issue = { action: "open_issue", title: "A note", body: "Add the note." };
+    const prompt = continuePrompt(
+      1,
+      2,
+      250,
+      "invalid",
+      refused({ actions: [issue, issue] }, actions),
+    );
+    expect(prompt).toContain("actions: custom");
+    expect(prompt).not.toContain(captainActionProblemReason("too-many-open-issues"));
+  });
+});
+
 describe("the answers beside a task's brief", () => {
   /** A detail question whose answer t01's brief follows. */
   const question: BoardQuestion = {
@@ -663,10 +715,11 @@ describe("the answers beside a task's brief", () => {
 
 describe("the tags the build prompt wraps", () => {
   it("wraps data in the tags the compaction registry names, and no others", () => {
-    // AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's `escapeWrapperTags()`
-    // names. A fix round adds no tag of its own — its report goes in the registered `<body>`, and
-    // the earlier round in the registered `<review>`, as a re-review's previous findings do — so a
-    // summary of a long fix round still names every wrapper the message carried.
+    // apps/factory/AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's
+    // `escapeWrapperTags()` names. A fix round adds no tag of its own — its report goes in the
+    // registered `<body>`, and the earlier round in the registered `<review>`, as a re-review's
+    // previous findings do — so a summary of a long fix round still names every wrapper the message
+    // carried.
     const prompt = buildPrompt({
       ...input,
       fix: {

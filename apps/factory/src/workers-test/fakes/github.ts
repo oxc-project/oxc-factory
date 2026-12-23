@@ -1471,6 +1471,21 @@ export class FakeGitHub {
           return HttpResponse.json(this.#issueJson(issue));
         },
       ),
+      // The endpoint Octokit's `issues.addAssignees` calls: it adds to the assignees the issue
+      // has, where `PUT` replaces them. Triage assigns a feature request's code owners with it.
+      http.post(
+        `${API}/repos/:owner/:repo/issues/:issue_number/assignees`,
+        async ({ params, request }) => {
+          const issue = this.#issues.get(Number(params.issue_number));
+          if (issue === undefined) return notFound("issue");
+          const body = (await request.json()) as { assignees?: string[] };
+          for (const login of body.assignees ?? []) {
+            if (issue.assignees.some((user) => user.login === login)) continue;
+            issue.assignees.push(this.#user(login));
+          }
+          return HttpResponse.json(this.#issueJson(issue), { status: 201 });
+        },
+      ),
       http.get(`${API}/repos/:owner/:repo/labels`, () =>
         HttpResponse.json([...this.#labels.values()].map((label) => ({ ...label }))),
       ),

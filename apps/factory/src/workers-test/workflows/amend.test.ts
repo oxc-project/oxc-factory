@@ -19,7 +19,16 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import { buildBranch } from "../../branches.ts";
 import { appCredentials, connectApp, parseRepo } from "../../github.ts";
 import { NO_POLICY } from "../../policy.ts";
@@ -32,6 +41,7 @@ import { amendMarker } from "../../plan/report.ts";
 import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "../../plan/status.ts";
 import { planRunId, statusMarker, type PlanTrigger } from "../../plan/webhook.ts";
+import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
 import { fakeModel } from "../fakes/model.ts";
@@ -156,6 +166,14 @@ function notes(): FakeComment[] {
 /** The factory's note on `comment`, if it posted one. */
 function noteOn(comment: FakeComment): FakeComment | undefined {
   return notes().find((note) => note.body.includes(amendMarker(ISSUE, comment.id)));
+}
+
+/** The issues the factory created through `POST /issues`, which a failure files its report on. */
+function createdIssues(): readonly { method: string; url: string }[] {
+  return fakeGitHub().requests.filter(
+    (request) =>
+      request.method === "POST" && request.url === `https://api.github.com/repos/${REPO}/issues`,
+  );
 }
 
 type Seeded = { approvedSha: string; tip: string; status: BuildStatus };
@@ -829,6 +847,30 @@ describe("the amend run", () => {
     ]);
   }
 
+  /** An ask's prompt when the report it asked again did not match the schema. */
+  const ASK_INVALID = "Your report did not match the schema the factory reads";
+  /** An ask's prompt when the turn it asked again ended without a report. */
+  const ASK_NO_REPORT = "You ended the turn without sending your report";
+  /** A value only a refused report holds: no ask, and no warning, may repeat it. */
+  const MARKER = "SECRET-MARKER-4c1d";
+
+  /** An amend the schema refuses: `drops` is not the list it asks for. */
+  const BAD_AMEND = { ...addPage(), summary: `${MARKER} one more page.`, drops: MARKER };
+
+  /** The edit's change with an area pattern that is no path: `checkCarry()` takes it. */
+  const BAD_PATTERN_EDIT = {
+    ...EDIT_PAGES,
+    tasks: [{ ...EDIT_PAGES.tasks[0]!, files: ["apps/[x]/"] }, ...EDIT_PAGES.tasks.slice(1)],
+  };
+
+  /** The amend's answer that changes nothing an `add` may: the base turn's, before a fix turn. */
+  const SUMMARY_ONLY = {
+    summary: "Add the pages, with settings.",
+    tasks: [],
+    adds: [],
+    drops: [],
+  };
+
   it("adds one task with a new id, and keeps every other task, answer and status", async () => {
     const seeded = await seedBoard();
     const approval = fakeGitHub().fileOn(planBranch(ISSUE), APPROVAL_FILE);
@@ -1000,9 +1042,16 @@ describe("the amend run", () => {
     expect(onBranch<{ tasks: unknown[] }>(BOARD_FILE).tasks).toEqual(
       (JSON.parse(before ?? "null") as { tasks: unknown[] }).tasks,
     );
-    // The fix round ran, and no second turn follows a refusal.
-    expect(fakeModel().requests).toHaveLength(2);
-  }, 120_000);
+    // The base turn and its three fix turns ran, and no turn follows a refusal: each turn's check
+    // refused the change, under a step name of its own.
+    expect(fakeModel().requests).toHaveLength(4);
+    expect(note).toContain("failed the factory's checks 4 times");
+    for (const n of ["", "-fixed", "-fixed-2", "-fixed-3"]) {
+      expect(await run.step(`amend-drain-${comment.id}-validate${n}`)).toMatchObject({
+        ok: false,
+      });
+    }
+  }, 180_000);
 
   it("refuses a follow-on that has started work, naming it (q2)", async () => {
     await seedBoard({
@@ -1191,7 +1240,7 @@ describe("the amend run", () => {
     const fixes = fakeModel().requests.filter((request) =>
       request.lastUserText.includes("The factory refused the change you planned"),
     );
-    expect(fixes).toHaveLength(1);
+    expect(fixes).toHaveLength(3);
     expect(fixes[0]?.lastUserText).toContain("never adds a task");
   }, 120_000);
 
@@ -1217,6 +1266,231 @@ describe("the amend run", () => {
     expect(note).not.toContain("page f for settings");
     expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
   }, 120_000);
+
+  it("asks for the amend's report again when its fields are wrong, and writes as today", async () => {
+    await seedBoard();
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
+    try {
+      const comment = fakeGitHub().seedComment(ISSUE, {
+        body: "/plan add Add a page for the settings screen.",
+        user: "maintainer",
+      });
+      // The first report misses the schema (`drops` is not a list); the ask's matches.
+      fakeModel().answers([
+        { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_AMEND }] },
+        { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: addPage() }] },
+      ]);
+      const run = await amend(amendTrigger("amend-ask-1", comment));
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "amended", task: "t06" });
+      // The ask names the field the schema refused, in the same conversation, and the warning the
+      // refused turn logged names it too: the schema's words, never the report's.
+      const ask = fakeModel().requests.find((request) =>
+        request.lastUserText.includes(ASK_INVALID),
+      );
+      expect(ask?.lastUserText).toContain("drops: expected array");
+      expect(ask?.lastUserText).not.toContain(MARKER);
+      const [warning] = warnings.filter((entry) => entry.event === "report-invalid");
+      expect(warning).toMatchObject({ step: `amend-drain-${comment.id}-amend` });
+      expect(String(warning?.fields)).toBe("drops: expected array");
+      expect(String(warning?.fields)).not.toContain(MARKER);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 120_000);
+
+  it("fails when the amend's report is wrong three times, and names the step", async () => {
+    await seedBoard();
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    // The base turn and both asks miss the schema, so the run fails on the last ask.
+    fakeModel().answers([
+      { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_AMEND }] },
+      { when: ASK_INVALID, toolCalls: [{ name: "think_final_answer", args: BAD_AMEND }] },
+    ]);
+    const run = await amend(amendTrigger("amend-ask-2", comment));
+    await run.waitForStatus("errored");
+    const notice =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+    expect(notice).toContain(`\`amend-drain-${comment.id}-amend-ask-2\``);
+    // Nothing changed the board.
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
+  }, 120_000);
+
+  it("asks for the amend's report again when the turn sends none, and writes as today", async () => {
+    await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    fakeModel().answers([
+      { when: AMEND_TEST, text: "The change is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The change is ready." },
+      { when: ASK_NO_REPORT, toolCalls: [{ name: "think_final_answer", args: addPage() }] },
+    ]);
+    const run = await amend(amendTrigger("amend-ask-3", comment));
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "amended", task: "t06" });
+    // The turn that sent no report made three calls: its prompt's, then the two nudges.
+    expect(
+      fakeModel().requests.filter((request) => request.lastUserText.includes(TOOL_CALL_NUDGE)),
+    ).toHaveLength(2);
+    expect(
+      fakeModel().requests.some((request) => request.lastUserText.includes(ASK_NO_REPORT)),
+    ).toBe(true);
+  }, 120_000);
+
+  it("fails when the amend's turn sends no report three times, and names the step", async () => {
+    await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    fakeModel().answers([
+      { when: AMEND_TEST, text: "The change is ready." },
+      { when: TOOL_CALL_NUDGE, text: "The change is ready." },
+      { when: ASK_NO_REPORT, text: "The change is ready." },
+    ]);
+    const run = await amend(amendTrigger("amend-ask-4", comment));
+    await run.waitForStatus("errored");
+    const notice =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+    expect(notice).toContain(`\`amend-drain-${comment.id}-amend-ask-2\``);
+  }, 120_000);
+
+  it("writes an amend whose first fix turn fails the checks and whose second passes", async () => {
+    await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    // The base turn returns only the summary, and the first fix turn changes a task the command
+    // does not reach: the second fix turn returns the task, and the amend is written.
+    fakeModel().answers([
+      { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: SUMMARY_ONLY }] },
+      {
+        when: AMEND_FIX_TEST,
+        times: 1,
+        toolCalls: [{ name: "think_final_answer", args: UNREACHABLE }],
+      },
+      { when: AMEND_FIX_TEST, toolCalls: [{ name: "think_final_answer", args: addPage() }] },
+    ]);
+    const run = await amend(amendTrigger("amend-later-1", comment));
+    const prefix = `amend-drain-${comment.id}`;
+    expect(await run.step(`${prefix}-validate-fixed`)).toMatchObject({ ok: false });
+    expect(await run.step(`${prefix}-validate-fixed-2`)).toMatchObject({ ok: true });
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "amended", task: "t06" });
+    // Every step of the third turn ran under a name of its own.
+    expect(await run.step(`${prefix}-merge-fixed-2`)).toMatchObject({
+      tasks: expect.any(Array),
+    });
+    expect(await run.step(`${prefix}-count-fixed-2`)).toMatchObject({
+      counts: expect.any(Object),
+    });
+    expect(await run.step(`${prefix}-ids-fixed-2`)).toEqual([]);
+    expect(await run.step(`${prefix}-check-fixed-2`)).toEqual([]);
+    expect(await run.step(`${prefix}-write-fixed-2`)).toMatchObject({ kind: "written" });
+    expect(
+      onBranch<{ tasks: { id: string }[] }>(BOARD_FILE).tasks.map((item) => item.id),
+    ).toContain("t06");
+  }, 180_000);
+
+  it("ends with its invalid note when every turn's change fails the board's check", async () => {
+    await seedBoard();
+    const before = fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE);
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan edit t03 Add a heading to page c.",
+      user: "maintainer",
+    });
+    // `checkCarry()` takes the change, and the board's check refuses its area pattern on every
+    // turn: the base turn and its three fix turns.
+    fakeModel().answers([
+      { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: BAD_PATTERN_EDIT }] },
+      {
+        when: AMEND_FIX_TEST,
+        toolCalls: [{ name: "think_final_answer", args: BAD_PATTERN_EDIT }],
+      },
+    ]);
+    const run = await amend(amendTrigger("amend-check-1", comment));
+    const prefix = `amend-drain-${comment.id}`;
+    for (const n of ["", "-fixed", "-fixed-2", "-fixed-3"]) {
+      const errors = (await run.step(`${prefix}-check${n}`)) as string[];
+      expect(errors.join("\n")).toContain("supports only");
+    }
+    await run.waitForStatus("complete");
+    expect(await run.output()).toMatchObject({ status: "refused" });
+    const note = noteOn(comment)?.body ?? "";
+    expect(note).toContain("failed the factory's checks 4 times");
+    expect(note).toContain("supports only");
+    expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
+    // Every step of the third and fourth turns ran under a name of its own.
+    for (const n of ["-2", "-3"]) {
+      expect(await run.step(`${prefix}-merge-fixed${n}`)).toMatchObject({
+        tasks: expect.any(Array),
+      });
+      expect(await run.step(`${prefix}-count-fixed${n}`)).toMatchObject({
+        counts: expect.any(Object),
+      });
+      expect(await run.step(`${prefix}-ids-fixed${n}`)).toEqual([]);
+    }
+  }, 180_000);
+
+  it("gets the amend failure notice and files nothing when a later turn's step fails", async () => {
+    // The repository files the factory's own reports, so a failure that is the planner's would
+    // show here: an amend's turn is not the planner's, so nothing is filed.
+    const config = await fakeGitHub().seedCommit({
+      message: "Turn self-filing on",
+      parents: [fakeGitHub().branchTip("main")!],
+      files: {
+        "AGENTS.md": "# Agents\n",
+        ".agents/environment.json": JSON.stringify({
+          setup: "vp install",
+          agents: { self_filing: true },
+        }),
+        ".agents/skills/plan/SKILL.md": "---\nname: plan\ndescription: plan\n---\nPlan it.\n",
+        "apps/website/src/index.ts": "export {};\n",
+      },
+    });
+    fakeGitHub().seedBranch("main", config);
+    fakeSandbox().scriptPrepare({ headSha: config });
+    await seedBoard();
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "/plan add Add a page for the settings screen.",
+      user: "maintainer",
+    });
+    // The base turn and the first fix turn are refused by the checks; the second fix turn's model
+    // call fails, so the run fails on a step the amend had no name for before.
+    fakeModel().answers([
+      { when: AMEND_TEST, toolCalls: [{ name: "think_final_answer", args: SUMMARY_ONLY }] },
+      {
+        when: AMEND_FIX_TEST,
+        times: 1,
+        toolCalls: [{ name: "think_final_answer", args: UNREACHABLE }],
+      },
+      { when: AMEND_FIX_TEST, errorStatus: 413, errorMessage: "The prompt is too long" },
+    ]);
+    const run = await amend(amendTrigger("amend-new-step-1", comment));
+    await run.waitForStatus("errored");
+    const notice =
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+    expect(notice).toContain(`\`amend-drain-${comment.id}-fix-amend-2\``);
+    // Nothing was filed, and the board stands as it was.
+    expect(createdIssues()).toEqual([]);
+    expect(onBranch<{ tasks: unknown[] }>(BOARD_FILE).tasks).toHaveLength(5);
+  }, 180_000);
 
   it("takes the planning label off when the amend's setup fails", async () => {
     await seedBoard();

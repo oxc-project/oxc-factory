@@ -93,6 +93,8 @@ const FULL_CONFIG = {
     fast_path: true,
     fast_path_paths: ["crates/oxc_linter/**", "crates/oxc_parser/src/*.rs"],
     fast_path_max_open: 5,
+    comment_on_writer_features: false,
+    assign_owners: false,
     shadow: true,
     skill: "factory-triage",
   },
@@ -146,6 +148,8 @@ describe("parseEnvironment", () => {
       fast_path: false,
       fast_path_paths: null,
       fast_path_max_open: null,
+      comment_on_writer_features: true,
+      assign_owners: true,
       shadow: false,
       skill: "triage",
     });
@@ -408,6 +412,30 @@ describe("parseEnvironment", () => {
   it("refuses a switch that is not a boolean", () => {
     expect(errorOf({ setup: "x", triage: { shadow: "yes" } })).toMatch(/triage\.shadow/);
     expect(errorOf({ setup: "x", triage: { fast_path: 1 } })).toMatch(/triage\.fast_path/);
+    expect(errorOf({ setup: "x", triage: { comment_on_writer_features: "yes" } })).toMatch(
+      /triage\.comment_on_writer_features/,
+    );
+    expect(errorOf({ setup: "x", triage: { assign_owners: 1 } })).toMatch(/triage\.assign_owners/);
+  });
+
+  it("takes both writer-facing triage keys, on and off, and turns each on by default", () => {
+    for (const value of [true, false]) {
+      const parsed = parseEnvironment(
+        JSON.stringify({
+          setup: "x",
+          triage: { comment_on_writer_features: value, assign_owners: value },
+        }),
+      );
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect(parsed.environment.triage.comment_on_writer_features).toBe(value);
+      expect(parsed.environment.triage.assign_owners).toBe(value);
+    }
+    for (const text of ['{"setup": "x"}', '{"setup": "x", "triage": {}}']) {
+      const parsed = parseEnvironment(text);
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect(parsed.environment.triage.comment_on_writer_features).toBe(true);
+      expect(parsed.environment.triage.assign_owners).toBe(true);
+    }
   });
 
   it("takes the fast path's area and cap, and counts every path with no cap without them", () => {

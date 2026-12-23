@@ -63,7 +63,7 @@ In both cases, the factory goes by its own records and never by the model's text
 
 **Running out.** When the last continuation runs out of steps too, the attempt fails without a retry, since a retry would start over. The task is likely too big for one build. A writer splits it with task feedback, or builds it.
 
-**Reports that miss the schema.** A report that does not match the report's schema is no report either. The turn continues with a note that its report missed the schema. It runs on the fallback model first, as after a turn with text alone. If it ran out of steps, it continues as a turn that ran out.
+**Reports that miss the schema.** A report that does not match the report's schema is no report either. The turn continues with a note that its report missed the schema. The note names the fields the schema refused, as the schema itself names them, and never a value from the report. The continuation runs on the fallback model first, as after a turn with text alone. If it ran out of steps, it continues as a turn that ran out.
 
 **Other short turns.** When the turns fell short in another way (one ended without a report), the attempt fails and is retried.
 
@@ -247,7 +247,7 @@ The round's push is reviewed as usual, and merges as any round does ([Merging](#
 
 ## Merging
 
-A person merges a planned task's pull request, unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`. In that case, the review agent may merge it, under the factory's floors and the policy. This holds while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, `AGENTS.md`, Markdown under `docs/`, and test files (see [policy](policy.md)). So a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it. When every task is merged, it comments on the issue and closes it as completed (see [plan](plan.md)).
+A person merges a planned task's pull request, unless the repository's policy lists every path it changes under `auto_merge["planned-task"]`. In that case, the review agent may merge it, under the factory's floors and the policy. This holds while the task is still on the approved board and every path is within its area (see [review](review.md)). This repository lists `README.md`, every `AGENTS.md`, Markdown under `docs/`, and test files (see [policy](policy.md)). So a planned task that changes only those may merge without a person. When a pull request merges, the scheduler starts the tasks that waited for it. When every task is merged, it comments on the issue and closes it as completed (see [plan](plan.md)).
 
 ## Limits
 
