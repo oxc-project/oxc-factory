@@ -15,16 +15,26 @@
  * kinds that open in the repository the run worked on — `main`, `env` and `idle`; the five that
  * file in the factory's own repository (`build`, `plan`, `review`, `stuck` and `command`) always
  * decide, and with the switch off write only there.
+ *
+ * The logs' kinds (`LOG_KINDS`, parts 2 and 3 of #381) are the factory's own too, so they need no
+ * switch, and they follow rules of their own (`logDecision()`): an issue that is open takes
+ * nothing at all, one closed as not planned is never reported again, and one closed as completed
+ * takes only the runs or the daily checks that began after its close — three for a repeating
+ * error, one for a rising warning, two in a row for a worse turn measure — reopening it within a
+ * day of the close and filing a new one later.
  */
 import type { RepositoryConfig } from "../environment.ts";
 import { notedKey, notedToday, rollLedger, type FilingLedger, type NotedIssue } from "./budget.ts";
 import {
   chainIssue,
+  coveredKeys,
   filingRepo,
   filesInTarget,
+  isLogReport,
   reportKey,
   type FilingRepos,
   type IssueFacts,
+  type LogReport,
   type Report,
 } from "./report.ts";
 import {
@@ -49,6 +59,15 @@ export const PENDING_NOTE_LEASE_MS = PENDING_OPEN_LEASE_MS;
 
 /** How long after an issue closed as completed a repeat reopens it instead of filing anew. */
 export const REOPEN_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** How many runs that began after a repeating error's issue closed it takes to report it again. */
+export const REPEAT_RUNS = 3;
+
+/** How many daily checks in a row a worse turn measure needs after its issue closed. */
+export const TURN_CHECKS = 2;
+
+/** How many daily checks a rising warning needs after its issue closed: the one that rose. */
+export const WARNING_CHECKS = 1;
 
 /** Who asks the object for a decision: a run, and the step of its Workflow. */
 export interface FilingCaller {
@@ -117,6 +136,13 @@ export type FilingDecision =
       body: string;
       ledger: FilingLedger;
       group?: OpenedGroup | undefined;
+      /**
+       * The other keys this issue covers: the logs' first check maps every error it lists to it
+       * (`coveredKeys()`). Absent for every other open.
+       */
+      keys?: readonly string[] | undefined;
+      /** Whether this is the logs' first check, which the object records once (`filed()`). */
+      firstCheck?: boolean | undefined;
     }
   /**
    * Add the report to its cause's open group, whose issue is `issue` in `repo` (null while another
@@ -140,8 +166,17 @@ export type FilingDecision =
   | { action: "comment"; key: string; repo: string; issue: number; ledger: FilingLedger }
   /** Reopen `issue`, closed as completed within a day, with the repeat comment. */
   | { action: "reopen"; key: string; repo: string; issue: number; ledger: FilingLedger }
-  /** Write nothing: the key's issue already took today's comment or reopen. */
-  | { action: "record"; key: string; reason: "noted"; ledger: FilingLedger }
+  /**
+   * Write nothing: the key's issue already took today's comment or reopen (`noted`), the logs'
+   * issue is open (`open`), its close was followed by too few runs or checks (`few`), it closed as
+   * not planned (`closed`), or the logs' first check has already run (`filed`).
+   */
+  | {
+      action: "record";
+      key: string;
+      reason: "noted" | "open" | "few" | "closed" | "filed";
+      ledger: FilingLedger;
+    }
   /**
    * Write nothing: another caller holds this key's open (`pending`), or the comment or reopen of
    * its issue (`noting`), and its lease has not passed.
@@ -196,6 +231,13 @@ export interface FilingAsk {
   groupIssue?: GroupIssueRead | null | undefined;
   /** The caller that joined the key to its group, as the object recorded it, or null. */
   keyedBy?: FilingCaller | null | undefined;
+  /**
+   * The issue the logs' first check filed, or null when it has not run (`FilingAgent.firstCheck()`).
+   * The object reads it; no caller passes it.
+   */
+  firstCheck?: number | null | undefined;
+  /** The models `FACTORY_MODELS` allows, for a report that names one (`modelLabel()` in `text.ts`). */
+  models?: readonly string[] | undefined;
 }
 
 /**
@@ -221,6 +263,150 @@ export function reopens(issue: KeyedIssue, now: number): boolean {
   if (issue.open || issue.closedReason !== "completed" || issue.closedAt === null) return false;
   const age = now - issue.closedAt;
   return age >= 0 && age <= REOPEN_WINDOW_MS;
+}
+
+/**
+ * A comment or a reopen of `issue`, or a wait while another caller's lease on it holds. The
+ * caller takes the issue's lease, which the step clears once its write succeeded
+ * (`filing.filed()`), so two callers never both post a marked comment; a step retry is the same
+ * caller and gets the write again.
+ */
+function noteDecision(
+  ask: FilingAsk,
+  key: string,
+  ledger: FilingLedger,
+  action: "comment" | "reopen",
+  issue: NotedIssue,
+): FilingAnswer {
+  const { now } = ask;
+  const held = ask.notes?.[notedKey(issue)];
+  if (held !== undefined && held.leaseUntil > now && !sameCaller(held.caller, ask.caller)) {
+    return {
+      decision: { action: "wait", key, reason: "noting", ledger },
+      pending: null,
+      note: null,
+    };
+  }
+  const note: PendingNote =
+    held !== undefined && held.leaseUntil > now
+      ? held
+      : { issue: notedKey(issue), caller: ask.caller, leaseUntil: now + PENDING_NOTE_LEASE_MS };
+  return {
+    decision: { action, key, repo: issue.repo, issue: issue.issue, ledger },
+    pending: null,
+    note,
+  };
+}
+
+/**
+ * How many runs or daily checks `report` needs after its issue closed before it reports again:
+ * part 2's three runs for a repeating error, part 3's one check for a rising warning and two in a
+ * row for a worse turn measure. The first check never files again: its record holds.
+ */
+function neededAfterClose(report: LogReport): number {
+  switch (report.kind) {
+    case "errors":
+      return Number.POSITIVE_INFINITY;
+    case "repeat":
+      return REPEAT_RUNS;
+    case "warning":
+      return WARNING_CHECKS;
+    case "turn":
+      return TURN_CHECKS;
+  }
+}
+
+/**
+ * How many runs or daily checks `report` counts at all: the runs it lists, or the daily checks it
+ * counts. The first check counts none: it files every error it found, however few.
+ */
+function countedIn(report: LogReport): number {
+  switch (report.kind) {
+    case "errors":
+      return 0;
+    case "repeat":
+      return report.runs.length;
+    case "warning":
+    case "turn":
+      return report.windows.length;
+  }
+}
+
+/**
+ * How many of the runs or daily checks `report` counts began after `closedAt`: part 2 counts the
+ * runs that started after the close, and part 3 the checks whose 24 hours began after it, which
+ * is what `windows` holds.
+ */
+function countedAfter(report: LogReport, closedAt: number): number {
+  switch (report.kind) {
+    case "errors":
+      return 0;
+    case "repeat":
+      return report.runs.filter((run) => run.started > closedAt).length;
+    case "warning":
+    case "turn":
+      return report.windows.filter((window) => window > closedAt).length;
+  }
+}
+
+/**
+ * The decision for one of the logs' kinds (`LOG_KINDS`), which follow their own rules:
+ *
+ * - the first check's issue, when the object holds no record of it (`firstCheck`), covering every
+ *   error it lists (`coveredKeys()`); once recorded, the first check writes nothing at all;
+ * - a new issue when the key has none;
+ * - nothing while the key's issue is open, and nothing ever again when it closed as not planned;
+ * - nothing when the report counts too few runs or daily checks: `REPEAT_RUNS` for a repeating
+ *   error, `WARNING_CHECKS` for a rising warning, `TURN_CHECKS` in a row for a worse turn measure;
+ * - nothing when too few of them began after the issue closed;
+ * - else a reopen of that issue while it closed within `REOPEN_WINDOW_MS`, with the repeat's
+ *   comment, and a new issue after that.
+ *
+ * A log report is about the factory's own Worker, so it always files in the factory's own
+ * repository (`FILING_REPO`) whatever `agents.self_filing` says, and never groups or stores a run.
+ */
+function logDecision(
+  ask: FilingAsk,
+  report: LogReport,
+  key: string,
+  ledger: FilingLedger,
+): FilingAnswer {
+  const { now } = ask;
+  const nothing = (reason: "open" | "few" | "closed" | "filed"): FilingAnswer => ({
+    decision: { action: "record", key, reason, ledger },
+    pending: null,
+    note: null,
+  });
+  if (report.kind === "errors" && ask.firstCheck !== null && ask.firstCheck !== undefined) {
+    return nothing("filed");
+  }
+  const open = (): FilingAnswer => {
+    const repo = filingRepo(report.kind, ask.repos);
+    return {
+      decision: {
+        action: "open",
+        key,
+        repo,
+        title: reportTitle(report, repo),
+        body: reportBody(report, { website: ask.website, filedIn: repo, models: ask.models }),
+        ledger,
+        ...(report.kind === "errors" ? { keys: coveredKeys(report), firstCheck: true } : {}),
+      },
+      pending: null,
+      note: null,
+    };
+  };
+  // A repeating error needs three runs, a rising warning one daily check and a worse turn measure
+  // two in a row, before any of them files at all.
+  const needed = neededAfterClose(report);
+  if (needed !== Number.POSITIVE_INFINITY && countedIn(report) < needed) return nothing("few");
+  const keyed = ask.keyed;
+  if (keyed === null) return open();
+  if (keyed.open) return nothing("open");
+  if (keyed.closedReason === "not-planned" || keyed.closedAt === null) return nothing("closed");
+  if (countedAfter(report, keyed.closedAt) < needed) return nothing("few");
+  if (!reopens(keyed, now)) return open();
+  return noteDecision(ask, key, ledger, "reopen", { repo: keyed.repo, issue: keyed.issue });
 }
 
 /**
@@ -262,6 +448,8 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   const keyed = ask.keyed !== null && elsewhere(ask.keyed.repo) ? null : ask.keyed;
   const { now } = ask;
   const ledger = rollLedger(ask.ledger, now);
+  const report = ask.report;
+  if (isLogReport(report)) return logDecision(ask, report, key, ledger);
   const wait = (reason: "pending" | "noting", pending: PendingOpen | null): FilingAnswer => ({
     decision: { action: "wait", key, reason, ledger },
     pending,
@@ -269,21 +457,8 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
   });
   // A comment or a reopen of `issue`: this caller takes the issue's lease, unless another caller
   // holds it and it has not passed; a step retry is the same caller and gets the write again.
-  const write = (action: "comment" | "reopen", issue: NotedIssue): FilingAnswer => {
-    const held = ask.notes?.[notedKey(issue)];
-    if (held !== undefined && held.leaseUntil > now && !sameCaller(held.caller, ask.caller)) {
-      return wait("noting", null);
-    }
-    const note: PendingNote =
-      held !== undefined && held.leaseUntil > now
-        ? held
-        : { issue: notedKey(issue), caller: ask.caller, leaseUntil: now + PENDING_NOTE_LEASE_MS };
-    return {
-      decision: { action, key, repo: issue.repo, issue: issue.issue, ledger },
-      pending: null,
-      note,
-    };
-  };
+  const write = (action: "comment" | "reopen", issue: NotedIssue): FilingAnswer =>
+    noteDecision(ask, key, ledger, action, issue);
   const cause = groupCause(ask.report);
   const current = cause !== null && ask.group?.cause === cause ? ask.group : null;
   const alive = current !== null && groupAlive(current, ask.groupIssue ?? null, now);
@@ -328,7 +503,7 @@ export function filingDecision(ask: FilingAsk): FilingAnswer {
         key,
         repo,
         title: reportTitle(ask.report, repo),
-        body: reportBody(ask.report, { website: ask.website, filedIn: repo }),
+        body: reportBody(ask.report, { website: ask.website, filedIn: repo, models: ask.models }),
         ledger: spent,
       },
       pending,

@@ -26,6 +26,10 @@ export const REPORT_KINDS = [
   "idle",
   "command",
   "env",
+  "errors",
+  "repeat",
+  "warning",
+  "turn",
 ] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 
@@ -40,11 +44,13 @@ export type FileableBuildWhy = (typeof FILEABLE_BUILD_WHY)[number];
 export type FileableWhy = Extract<FailureWhy, { kind: FileableBuildWhy }>;
 
 /**
- * Every `kind:source` q2 names as fileable, and nothing else. Triage files nothing: its
- * investigation is a comment on the issue a person wrote, not a problem with the factory. The
- * first group is what q2 files once the scheduler has given up on the task; `main:red` and
- * `env:broken` are what the base's own checks and the environment's record file; the last is what
- * a scheduled sweep finds. A `gate` failure is not here: `buildFailureReport()` judges it by the
+ * Every `kind:source` q2 names as fileable, the logs' four kinds by their kind alone, and nothing
+ * else. Triage files nothing: its investigation is a comment on the issue a person wrote, not a
+ * problem with the factory. The first group is what q2 files once the scheduler has given up on
+ * the task; `main:red` and `env:broken` are what the base's own checks and the environment's
+ * record file; the next is what a scheduled sweep finds. The logs' four kinds (`errors`, `repeat`,
+ * `warning` and `turn`) have no fixed source (an event's name or a measure), so they are listed by
+ * their kind alone. A `gate` failure is not here: `buildFailureReport()` judges it by the
  * base's CI first, so it becomes `main:red` when the base is red, and the task's own gate failure
  * on a green base files nothing. Its key (`build:gate`) stays, so the judgement is read and
  * written under one name.
@@ -60,9 +66,16 @@ export const FILEABLE_REPORTS = [
   "stuck:stuck",
   "idle:idle",
   "command:unanswered",
+  "errors",
+  "repeat",
+  "warning",
+  "turn",
 ] as const;
 
-/** The source of a report within its kind. */
+/**
+ * The source of a report within its kind. A log report's source is the event's name or the
+ * measure, so `reportSource()` answers a string: every fixed source above, and those two.
+ */
 export type ReportSource =
   | FileableBuildWhy
   | "planner"
@@ -71,11 +84,50 @@ export type ReportSource =
   | "broken"
   | "stuck"
   | "idle"
-  | "unanswered";
+  | "unanswered"
+  | "first"
+  | TurnMeasure;
 
 /** The agents whose runs have a page on the website (`apps/website/src/agents.ts`). */
 export const RUN_AGENTS = ["build", "plan", "review", "rebase", "triage"] as const;
 export type RunAgent = (typeof RUN_AGENTS)[number];
+
+/**
+ * The agents the factory's logs name: every run id prefix of the Worker's Workflows
+ * (`RUN_ID_PREFIXES` in `scripts/logs.ts`), the sweep's own `sweep`, and `worker` for the
+ * Worker's own line, which holds no run id. Not `RUN_AGENTS`: the captain, the weekly upgrade and
+ * the sweep have no page on the website, and `worker` is not a run at all.
+ */
+export const LOG_AGENTS = [
+  "build",
+  "plan",
+  "review",
+  "rebase",
+  "triage",
+  "captain",
+  "weekly",
+  "sweep",
+  "worker",
+] as const;
+export type LogAgent = (typeof LOG_AGENTS)[number];
+
+/** The event the factory writes for a run that failed: part 2's one fixed event. */
+export const FAILED_RUN_EVENT = "failed-run";
+
+/** The most characters an event name may hold. */
+export const MAX_EVENT_CHARS = 64;
+
+/** An event name's characters: lowercase letters, digits and hyphens, as `log()` writes them. */
+const EVENT_NAME = /^[a-z0-9-]+$/;
+
+/**
+ * Whether `event` is a name the factory's `log()` may write: lowercase letters, digits and
+ * hyphens, at least one character and at most `MAX_EVENT_CHARS`. Every event name a report holds
+ * is checked here first, so a body or a key never carries text the logs did not write.
+ */
+export function isEventName(event: string): boolean {
+  return event.length > 0 && event.length <= MAX_EVENT_CHARS && EVENT_NAME.test(event);
+}
 
 /** The two repositories the filing step knows: the factory's own, and the one a run worked on. */
 export interface FilingRepos {
@@ -102,6 +154,10 @@ const FILING_REPO: Readonly<Record<ReportKind, keyof FilingRepos>> = {
   idle: "target",
   command: "factory",
   env: "target",
+  errors: "factory",
+  repeat: "factory",
+  warning: "factory",
+  turn: "factory",
 };
 
 /** The repository a report of `kind` files its issue in (`FILING_REPO`). */
@@ -112,7 +168,8 @@ export function filingRepo(kind: ReportKind, repos: FilingRepos): string {
 /**
  * Whether a report of `kind` files in the repository the run worked on, and so needs that
  * repository's `agents.self_filing`: `main`, `env` and `idle` do. Every other kind files in the
- * factory's own repository, whatever the switch says.
+ * factory's own repository, whatever the switch says — the logs' four kinds too, which are about
+ * the factory's own Worker and need no switch of their own.
  */
 export function filesInTarget(kind: ReportKind): boolean {
   return FILING_REPO[kind] === "target";
@@ -224,6 +281,115 @@ export interface UnansweredReport {
   agent?: string | undefined;
 }
 
+/**
+ * One run a part-2 report counts: its id, when it started, and the other error events it logged.
+ * The factory's own facts alone: no message, no error and no stack.
+ */
+export interface LoggedRun {
+  /** The run's id. */
+  run: string;
+  /** When the run started, in epoch milliseconds. */
+  started: number;
+  /**
+   * The other error events the same run logged, oldest first. A failed run's issue lists them; the
+   * texts drop every name that is not an event name (`isEventName()`).
+   */
+  events?: readonly string[] | undefined;
+}
+
+/**
+ * A repeating error in the factory's logs: one agent's event, and the runs that logged it. Part 2
+ * files one issue per agent and event, and a run that failed is this kind with the fixed event
+ * `FAILED_RUN_EVENT`.
+ */
+export interface RepeatReport {
+  kind: "repeat";
+  /** The factory's own repository: a report about the Worker is never about another repository. */
+  repo: string;
+  agent: LogAgent;
+  /** The event that repeats, `FAILED_RUN_EVENT` for a run that failed; checked by `isEventName()`. */
+  event: string;
+  /** The runs it counts, oldest first: three after a close (`REPEAT_RUNS` in `./decide.ts`). */
+  runs: readonly LoggedRun[];
+}
+
+/** One error the logs' first check found: the agent, the event, and the runs that logged it. */
+export interface FoundError {
+  agent: LogAgent;
+  event: string;
+  runs: readonly LoggedRun[];
+}
+
+/**
+ * The logs' first check: every repeating error the factory found the first time it looked, filed
+ * as one issue. Every error's key maps to that issue (`coveredKeys()`), so each follows the
+ * repeat rule on its own once it closes.
+ */
+export interface ErrorsReport {
+  kind: "errors";
+  repo: string;
+  /** The errors it found, oldest first: the issue lists `MAX_GROUP_ROWS` and counts the rest. */
+  errors: readonly FoundError[];
+}
+
+/** A warning event that took a larger share of an agent's runs than the day before. */
+export interface WarningReport {
+  kind: "warning";
+  repo: string;
+  agent: LogAgent;
+  /** The warning event, checked by `isEventName()`. */
+  event: string;
+  /** The day's runs that logged it. */
+  runs: number;
+  /** The share of the day's runs that logged it, from 0 to 1. */
+  share: number;
+  /** The share of the runs the day before. */
+  before: number;
+  /** The UTC midnights the daily checks it counts began at, oldest first. */
+  windows: readonly number[];
+}
+
+/** The measures a turn can get worse in. */
+export const TURN_MEASURES = [
+  "turn-time",
+  "input-tokens",
+  "failed-model-calls",
+  "tool-call-errors",
+] as const;
+export type TurnMeasure = (typeof TURN_MEASURES)[number];
+
+/** A turn measure that got worse than the day before, on one agent. */
+export interface TurnReport {
+  kind: "turn";
+  repo: string;
+  agent: LogAgent;
+  measure: TurnMeasure;
+  /** The measure at the latest check it counts. */
+  value: number;
+  /** The measure at the check before it. */
+  before: number;
+  /** The models the agent's turns ran on, as the logs name them. */
+  models: readonly string[];
+  /** The commits deployed between the two values, oldest first. */
+  commits: readonly string[];
+  /** The UTC midnights the daily checks it counts began at, oldest first: two in a row. */
+  windows: readonly number[];
+}
+
+/**
+ * The kinds the logs' checks file, parts 2 and 3 of #381. They are about the factory's own
+ * Worker, so they file in its own repository whatever `agents.self_filing` says, they never join a
+ * cause group (`GROUPED_KINDS`), and they never store a run (`reportRun()`): a stored run would
+ * hide the runs a later check has to count.
+ */
+export const LOG_KINDS = ["errors", "repeat", "warning", "turn"] as const;
+export type LogReport = ErrorsReport | RepeatReport | WarningReport | TurnReport;
+
+/** Whether `report` is one of the logs' kinds (`LOG_KINDS`). */
+export function isLogReport(report: Report): report is LogReport {
+  return (LOG_KINDS as readonly string[]).includes(report.kind);
+}
+
 /** One problem the factory found, as the filing step handles it. */
 export type Report =
   | BuildReport
@@ -233,7 +399,8 @@ export type Report =
   | StuckReport
   | IdleReport
   | UnansweredReport
-  | EnvReport;
+  | EnvReport
+  | LogReport;
 
 /** The fileable build failures, for the check below. */
 const FILEABLE_BUILD = new Set<string>(FILEABLE_BUILD_WHY);
@@ -247,8 +414,12 @@ export function filesBuildFailure(why: FailureWhy): why is FileableWhy {
   return FILEABLE_BUILD.has(why.kind);
 }
 
-/** The source of `report` within its kind, as its key and title name it. */
-export function reportSource(report: Report): ReportSource {
+/**
+ * The source of `report` within its kind, as its key and title name it. A log report's source is
+ * its event's name (`unknown` when that is not an event name, so the key stays plain) or its
+ * measure.
+ */
+export function reportSource(report: Report): string {
   switch (report.kind) {
     case "build":
       return report.why.kind;
@@ -266,7 +437,22 @@ export function reportSource(report: Report): ReportSource {
       return "unanswered";
     case "env":
       return "broken";
+    case "errors":
+      return "first";
+    case "repeat":
+    case "warning":
+      return isEventName(report.event) ? report.event : "unknown";
+    case "turn":
+      return report.measure;
   }
+}
+
+/**
+ * The key a repeating error of `agent`'s `event` is filed under: part 2 keys one issue per agent
+ * and event, and the logs' first check maps every error it lists to its own issue by this key.
+ */
+export function repeatKey(agent: LogAgent, event: string): string {
+  return `repeat:${isEventName(event) ? event : "unknown"}:${agent}`;
 }
 
 /**
@@ -294,6 +480,46 @@ export function reportKey(report: Report): string {
       return `command:${source}:${report.repo}#${report.issue}@${report.comment ?? report.run}`;
     case "env":
       return `${report.kind}:${source}:${report.repo}`;
+    case "errors":
+      return `${report.kind}:${source}:${report.repo}`;
+    case "repeat":
+    case "warning":
+    case "turn":
+      return `${report.kind}:${source}:${report.agent}`;
+  }
+}
+
+/**
+ * The keys a report's issue covers besides its own: the logs' first check maps every error it
+ * lists to its issue, so a repeat of any of them is that error's own repeat once it closes.
+ */
+export function coveredKeys(report: Report): readonly string[] {
+  return report.kind === "errors"
+    ? report.errors.map((error) => repeatKey(error.agent, error.event))
+    : [];
+}
+
+/**
+ * The run a report names, which the filing step stores in the factory's filing object so a later
+ * check counts it once. Null for a kind that names none, and for the logs' kinds, which never
+ * store a run: a stored run would hide the runs a later check has to count.
+ */
+export function reportRun(report: Report): string | null {
+  switch (report.kind) {
+    case "build":
+    case "plan":
+    case "review":
+    case "stuck":
+    case "command":
+      return report.run;
+    case "main":
+    case "idle":
+    case "env":
+    case "errors":
+    case "repeat":
+    case "warning":
+    case "turn":
+      return null;
   }
 }
 
@@ -457,6 +683,54 @@ export function unansweredCommandReport(input: {
   return { kind: "command", ...input };
 }
 
+/**
+ * The report a repeating error files: one agent's event, and the runs that logged it. A run that
+ * failed is this kind with `event` set to `FAILED_RUN_EVENT`.
+ */
+export function repeatErrorReport(input: {
+  repo: string;
+  agent: LogAgent;
+  event: string;
+  runs: readonly LoggedRun[];
+}): RepeatReport {
+  return { kind: "repeat", ...input };
+}
+
+/** The report the logs' first check files: every repeating error it found, in one issue. */
+export function firstCheckReport(input: {
+  repo: string;
+  errors: readonly FoundError[];
+}): ErrorsReport {
+  return { kind: "errors", ...input };
+}
+
+/** The report a warning event that rose over the day before files. */
+export function risingWarningReport(input: {
+  repo: string;
+  agent: LogAgent;
+  event: string;
+  runs: number;
+  share: number;
+  before: number;
+  windows: readonly number[];
+}): WarningReport {
+  return { kind: "warning", ...input };
+}
+
+/** The report a turn measure that got worse than the day before files. */
+export function worseTurnReport(input: {
+  repo: string;
+  agent: LogAgent;
+  measure: TurnMeasure;
+  value: number;
+  before: number;
+  models: readonly string[];
+  commits: readonly string[];
+  windows: readonly number[];
+}): TurnReport {
+  return { kind: "turn", ...input };
+}
+
 /** What a step read about an issue: its labels, and whether the App wrote it. */
 export interface IssueFacts {
   labels: readonly string[];
@@ -482,6 +756,10 @@ export function chainIssue(report: Report, issue: IssueFacts | null): number | n
     case "main":
     case "idle":
     case "env":
+    case "errors":
+    case "repeat":
+    case "warning":
+    case "turn":
       return null;
   }
 }

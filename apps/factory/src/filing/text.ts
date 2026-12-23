@@ -19,11 +19,25 @@ import { inlineCode } from "../markdown.ts";
 import { failureSummary } from "../plan/report.ts";
 import {
   GROUP_WINDOW_MS,
+  MAX_GROUP_ROWS,
   type FilingGroup,
   type GroupMember,
   type GroupedReport,
 } from "./group.ts";
-import { reportKey, reportSource, type Report, type UnansweredReport } from "./report.ts";
+import {
+  FAILED_RUN_EVENT,
+  isEventName,
+  isLogReport,
+  reportKey,
+  reportSource,
+  type ErrorsReport,
+  type LogAgent,
+  type LoggedRun,
+  type LogReport,
+  type Report,
+  type TurnReport,
+  type UnansweredReport,
+} from "./report.ts";
 
 /** The window of `GROUP_WINDOW_MS` in hours, as a group's body says it. */
 const GROUP_WINDOW_HOURS = GROUP_WINDOW_MS / (60 * 60 * 1000);
@@ -94,6 +108,50 @@ function taskLabel(task: string): string {
   return inlineCode(taskId(task) ?? "a task");
 }
 
+/**
+ * The agents a report names, as a title and a body write them: the Worker's own line has no run
+ * and no page, so it is `the Worker` and not `the worker agent`.
+ */
+function agentLabel(agent: LogAgent): string {
+  return agent === "worker" ? "the Worker" : `the ${agent} agent`;
+}
+
+/**
+ * An event name as a title and a body write it: in code when it is one (`isEventName()`), and
+ * `unknown` otherwise, so the text the logs did not write never reaches an issue.
+ */
+function eventLabel(event: string): string {
+  return isEventName(event) ? inlineCode(event) : "unknown";
+}
+
+/**
+ * The event names a body lists, oldest name first: every name that is an event name
+ * (`isEventName()`), each in code, once. Null when none of them is one, so the line is left out.
+ */
+function eventList(events: readonly string[]): string | null {
+  const names = [...new Set(events.filter((event) => isEventName(event)))].sort();
+  return names.length === 0 ? null : names.map((event) => inlineCode(event)).join(", ");
+}
+
+/**
+ * The name of `model` in a body: as it is when `allowed` names it, and `another model` otherwise.
+ * `allowed` is what `FACTORY_MODELS` names (`FactoryModels.allow` in `src/model.ts`), so a body
+ * never names a model the factory does not run.
+ */
+export function modelLabel(model: string, allowed: readonly string[]): string {
+  return allowed.includes(model) ? inlineCode(model) : "another model";
+}
+
+/** A measure as a body writes it: at most three decimals, and `?` for a value that is not one. */
+function measureText(value: number): string {
+  return Number.isFinite(value) ? String(Math.round(value * 1000) / 1000) : "?";
+}
+
+/** A count of runs, as a title and a body write it: `1 run`, `3 runs`. */
+function runsText(runs: number): string {
+  return runs === 1 ? "1 run" : `${runs} runs`;
+}
+
 /** The factory's own fixed phrase for `report`, never text from a log, a model or an issue. */
 export function reportPhrase(report: Report): string {
   switch (report.kind) {
@@ -115,6 +173,14 @@ export function reportPhrase(report: Report): string {
       return "a writer's command has had no answer from the factory";
     case "env":
       return "the environment's build failed twice in a row, so every run in this repository waits for it to be fixed";
+    case "errors":
+      return "the factory's logs hold errors that repeat, and none of them has an issue yet";
+    case "repeat":
+      return "the same error repeats in the factory's logs";
+    case "warning":
+      return "a warning event takes a larger share of the agent's runs than the day before";
+    case "turn":
+      return "a turn measure got worse than the day before";
   }
 }
 
@@ -141,6 +207,16 @@ export function reportTitle(report: Report, filedIn?: string): string {
       return `Factory: ${issueRef(report, report.issue, filedIn)} a command has no answer`;
     case "env":
       return "Factory: the environment is broken";
+    case "errors":
+      return `Factory: the logs repeat ${report.errors.length === 1 ? "1 error" : `${report.errors.length} errors`}`;
+    case "repeat":
+      return report.event === FAILED_RUN_EVENT
+        ? `Factory: ${agentLabel(report.agent)} failed ${runsText(report.runs.length)}`
+        : `Factory: ${agentLabel(report.agent)} logs ${eventLabel(report.event)} ${runsText(report.runs.length)}`;
+    case "warning":
+      return `Factory: ${agentLabel(report.agent)} warnings rise (${eventLabel(report.event)})`;
+    case "turn":
+      return `Factory: ${agentLabel(report.agent)} turns got worse (${inlineCode(report.measure)})`;
   }
 }
 
@@ -165,6 +241,14 @@ function headline(report: Report, filedIn?: string): string {
       return `**Unanswered command** (${kind}): ${issueRef(report, report.issue, filedIn)}, ${commandLabel(report)} in ${repo}.`;
     case "env":
       return `**Broken environment** (${kind}): ${repo}.`;
+    case "errors":
+      return `**Repeating errors** (${kind}): ${report.errors.length === 1 ? "1 error" : `${report.errors.length} errors`} in ${repo}.`;
+    case "repeat":
+      return `**Repeating error** (${kind}): ${agentLabel(report.agent)}, ${runsText(report.runs.length)} in ${repo}.`;
+    case "warning":
+      return `**Rising warning** (${kind}): ${agentLabel(report.agent)}, ${measureText(report.share)} of ${runsText(report.runs)} in ${repo}.`;
+    case "turn":
+      return `**Worse turn measure** (${kind}): ${agentLabel(report.agent)}, ${measureText(report.value)} from ${measureText(report.before)} in ${repo}.`;
   }
 }
 
@@ -209,21 +293,39 @@ function websiteLink(report: Report, website: string | null, filedIn?: string): 
       return `[The build agent on the website](${website}/agents/build)`;
     case "env":
       return `[The build agent on the website](${website}/agents/build)`;
+    // A log report can name the Worker, which has no page, and a first check's issue covers
+    // several agents, so the link is the website's own list of the agents and their runs.
+    case "errors":
+    case "repeat":
+    case "warning":
+    case "turn":
+      return `[The factory's runs on the website](${website}/)`;
   }
+}
+
+/** What a body is written from: the website's URL, the repository it is filed in, and the models. */
+export interface BodyOptions {
+  website?: string | undefined;
+  /**
+   * The repository the issue is filed in: the numbers are a bare `#N` there when it is the
+   * report's own repository, and `owner/repo#N` in code when it is not.
+   */
+  filedIn?: string | undefined;
+  /** The models `FACTORY_MODELS` names (`modelLabel()`); a model it does not is `another model`. */
+  models?: readonly string[] | undefined;
 }
 
 /**
  * The body of a filed issue: a marker with the report's key, the kind and the numbers, the
  * factory's fixed phrase, and a link to the website when `options.website` is one
- * (`websiteUrl()`). Nothing else, ever: this body is never edited, so a repeat adds a comment (a
- * group's run list is, `groupBody()`). `options.filedIn` is the repository the issue is filed in:
- * the numbers are a bare `#N` there when it is the report's own repository, and `owner/repo#N` in
- * code when it is not.
+ * (`websiteUrl()`). A log report adds the factory's own facts it found — the runs and when they
+ * began, the errors, the models, the commits, the checks — in rows bounded by `MAX_GROUP_ROWS`
+ * and `MAX_GROUP_BODY_CHARS`. Nothing else, ever: this body is never edited, so a repeat adds a
+ * comment (a group's run list is, `groupBody()`). `options.filedIn` is the repository the issue is
+ * filed in.
  */
-export function reportBody(
-  report: Report,
-  options: { website?: string | undefined; filedIn?: string | undefined } = {},
-): string {
+export function reportBody(report: Report, options: BodyOptions = {}): string {
+  if (isLogReport(report)) return logBody(report, options);
   const lines = [
     filedMarker(reportKey(report)),
     headline(report, options.filedIn),
@@ -233,6 +335,110 @@ export function reportBody(
   const link = websiteLink(report, websiteUrl(options.website), options.filedIn);
   if (link !== null) lines.push("", link);
   return lines.join("\n");
+}
+
+/**
+ * The body of a log report's issue: its head, the rows of the factory's own facts it found, and
+ * the website's link. At most `MAX_GROUP_ROWS` rows are listed and the rest counted, and rows are
+ * dropped until the body fits `MAX_GROUP_BODY_CHARS`, so a long list never reaches GitHub's own
+ * limit.
+ */
+function logBody(report: LogReport, options: BodyOptions): string {
+  const rows = logRows(report, options.models ?? []);
+  const head = [
+    filedMarker(reportKey(report)),
+    headline(report, options.filedIn),
+    "",
+    reportPhrase(report),
+    "",
+  ];
+  const link = websiteLink(report, websiteUrl(options.website), options.filedIn);
+  const tail = link === null ? [] : ["", link];
+  let listed = Math.min(rows.listed.length, MAX_GROUP_ROWS);
+  const render = (): string =>
+    [
+      ...head,
+      ...rows.listed.slice(0, listed),
+      ...(listed < rows.count ? [rows.more(rows.count - listed)] : []),
+      ...tail,
+    ].join("\n");
+  let body = render();
+  while (body.length > MAX_GROUP_BODY_CHARS && listed > 0) {
+    listed--;
+    body = render();
+  }
+  return body;
+}
+
+/** The rows a log report lists, how many there are, and the line that counts the rest. */
+interface LogRows {
+  listed: readonly string[];
+  count: number;
+  more: (rest: number) => string;
+}
+
+/** The rows a log report's body lists, from the factory's own facts alone. */
+function logRows(report: LogReport, models: readonly string[]): LogRows {
+  switch (report.kind) {
+    case "errors":
+      return {
+        listed: report.errors.map(errorsRow),
+        count: report.errors.length,
+        more: (rest) => `- …and ${rest === 1 ? "1 more error" : `${rest} more errors`}.`,
+      };
+    case "repeat":
+      return {
+        listed: report.runs.map(runRow),
+        count: report.runs.length,
+        more: (rest) => `- …and ${rest === 1 ? "1 more run" : `${rest} more runs`}.`,
+      };
+    case "warning":
+      return fixedRows([
+        `- ${measureText(report.share)} of ${runsText(report.runs)} logged it, from ${measureText(report.before)} the day before`,
+        ...windowRows(report.windows),
+      ]);
+    case "turn":
+      return fixedRows([
+        `- now ${measureText(report.value)}, from ${measureText(report.before)}`,
+        modelRow(report, models),
+        commitRow(report),
+        ...windowRows(report.windows),
+      ]);
+  }
+}
+
+/** Rows a report lists whole: a warning's or a turn's handful, never more than `MAX_GROUP_ROWS`. */
+function fixedRows(rows: readonly string[]): LogRows {
+  return { listed: rows, count: rows.length, more: () => "" };
+}
+
+/** The rows that say when each daily check a part-3 report counts began, in UTC. */
+function windowRows(windows: readonly number[]): string[] {
+  return windows.length === 0 ? [] : [`- checks began at ${windows.map(utcStamp).join(", ")}`];
+}
+
+/** The models a turn report's turns ran on: named when `FACTORY_MODELS` names them, else generic. */
+function modelRow(report: TurnReport, models: readonly string[]): string {
+  const named = report.models.map((model) => modelLabel(model, models));
+  return `- models: ${named.length === 0 ? "none named" : [...new Set(named)].join(", ")}`;
+}
+
+/** The commits deployed between a turn report's two values, each in code. */
+function commitRow(report: TurnReport): string {
+  const commits = report.commits.map((commit) => inlineCode(commit));
+  return `- commits: ${commits.length === 0 ? "none" : commits.join(", ")}`;
+}
+
+/** One error the logs' first check found: its event, its agent, and how many runs logged it. */
+function errorsRow(error: ErrorsReport["errors"][number]): string {
+  return `- ${eventLabel(error.event)}: ${agentLabel(error.agent)}, ${runsText(error.runs.length)}`;
+}
+
+/** One run a part-2 report counts: its id, when it started, and the other errors it logged. */
+function runRow(run: LoggedRun): string {
+  const events = run.events === undefined ? null : eventList(run.events);
+  const at = `- run ${inlineCode(run.run)} at ${utcStamp(run.started)}`;
+  return events === null ? at : `${at}, errors ${events}`;
 }
 
 /** `now` as the comment's line: UTC, to the second, e.g. `2026-01-02T03:04:05Z`. */

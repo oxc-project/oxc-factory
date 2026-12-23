@@ -12,21 +12,34 @@ import {
   type PendingNote,
   type PendingOpen,
 } from "./decide.ts";
-import { GROUP_WINDOW_MS } from "./group.ts";
+import { GROUP_WINDOW_MS, MAX_GROUP_ROWS } from "./group.ts";
+import { MAX_GROUP_BODY_CHARS } from "./text.ts";
 import { SELF_FILED_LABEL } from "./labels.ts";
 import {
+  FAILED_RUN_EVENT,
   buildFailureReport,
   environmentBrokenReport,
+  firstCheckReport,
   idlePullRequestReport,
   incompleteReviewReport,
   mainRedReport,
   planFailureReport,
+  repeatErrorReport,
+  repeatKey,
   reportKey,
+  reportRun,
+  risingWarningReport,
   stuckRunReport,
   unansweredCommandReport,
+  worseTurnReport,
+  type ErrorsReport,
   type FilingRepos,
   type IssueFacts,
+  type LoggedRun,
+  type RepeatReport,
   type Report,
+  type TurnReport,
+  type WarningReport,
 } from "./report.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -603,5 +616,194 @@ describe("filingDecision: the narrower switch", () => {
   it("keeps the chain comment on the factory's own repository's issue with the switch off", () => {
     const off = filingDecision(ask({ config: DEFAULT_CONFIG, own: OWN }));
     expect(off.decision).toMatchObject({ action: "comment", repo: REPO, issue: 225 });
+  });
+});
+
+describe("filingDecision: the logs' kinds", () => {
+  /** A day, as the daily checks of part 3 count their windows. */
+  const DAY = 24 * 60 * 60 * 1000;
+  /** The close of an issue an hour before `NOW`: inside the reopen window. */
+  const CLOSED_AT = NOW - 60 * 60 * 1000;
+
+  /** `count` runs that started at `started`, one second apart, logging `events`. */
+  function runs(count: number, started: number, events: readonly string[] = []): LoggedRun[] {
+    return Array.from({ length: count }, (_, index) => ({
+      run: `triage-${index}-aaaaaaaa`,
+      started: started + index * 1000,
+      events,
+    }));
+  }
+
+  /** The triage agent's `failed-run`, with `count` runs that started at `started`. */
+  function failed(count = 3, started = NOW - 60_000): RepeatReport {
+    return repeatErrorReport({
+      repo: REPO,
+      agent: "triage",
+      event: FAILED_RUN_EVENT,
+      runs: runs(count, started),
+    });
+  }
+
+  /** A rising warning whose daily checks began at `windows`. */
+  function warning(windows: readonly number[]): WarningReport {
+    return risingWarningReport({
+      repo: REPO,
+      agent: "build",
+      event: "slow-step",
+      runs: 9,
+      share: 0.3,
+      before: 0.1,
+      windows,
+    });
+  }
+
+  /** A worse turn time whose daily checks began at `windows`. */
+  function turn(windows: readonly number[]): TurnReport {
+    return worseTurnReport({
+      repo: REPO,
+      agent: "build",
+      measure: "turn-time",
+      value: 90,
+      before: 30,
+      models: ["glm"],
+      commits: [REV],
+      windows,
+    });
+  }
+
+  /** The body an open decision writes, or a throw: every test here opens or records. */
+  function opened(answer: ReturnType<typeof filingDecision>): string {
+    if (answer.decision?.action !== "open") throw new Error("expected an open");
+    return answer.decision.body;
+  }
+
+  it("files in the factory's own repository whatever the switch says, and stores no run", () => {
+    for (const report of [failed(), warning([NOW]), turn([NOW - DAY, NOW])]) {
+      const answer = filingDecision(ask({ report, repos: SPLIT, config: DEFAULT_CONFIG }));
+      expect(answer.decision).toMatchObject({ action: "open", repo: REPO });
+      expect(reportRun(report)).toBeNull();
+    }
+  });
+
+  it("writes nothing at all while the key's issue is open", () => {
+    for (const report of [failed(), warning([NOW]), turn([NOW - DAY, NOW])]) {
+      const answer = filingDecision(ask({ report, keyed: keyed("open") }));
+      expect(answer.decision).toMatchObject({ action: "record", reason: "open" });
+    }
+  });
+
+  it("takes three runs started after a close, and nothing for two", () => {
+    const two = filingDecision(
+      ask({ report: failed(2, CLOSED_AT + 1000), keyed: keyed("completed") }),
+    );
+    expect(two.decision).toMatchObject({ action: "record", reason: "few" });
+    const three = filingDecision(
+      ask({ report: failed(3, CLOSED_AT + 1000), keyed: keyed("completed") }),
+    );
+    expect(three.decision).toMatchObject({ action: "reopen", repo: REPO, issue: 12 });
+  });
+
+  it("files a new issue when the close is older than a day", () => {
+    const old = keyed("old");
+    const answer = filingDecision(ask({ report: failed(3, NOW - REOPEN_WINDOW_MS), keyed: old }));
+    expect(answer.decision).toMatchObject({ action: "open", repo: REPO });
+  });
+
+  it("never reports an issue closed as not planned again", () => {
+    const answer = filingDecision(
+      ask({ report: failed(3, CLOSED_AT + 1000), keyed: keyed("not-planned") }),
+    );
+    expect(answer.decision).toMatchObject({ action: "record", reason: "closed" });
+  });
+
+  it("files nothing for two failed triage runs, and one issue for three", () => {
+    expect(filingDecision(ask({ report: failed(2) })).decision).toMatchObject({
+      action: "record",
+      reason: "few",
+    });
+    const events = ["slow-step", "model-http-500"];
+    const report = repeatErrorReport({
+      repo: REPO,
+      agent: "triage",
+      event: FAILED_RUN_EVENT,
+      runs: runs(3, NOW - 60_000, events),
+    });
+    const answer = filingDecision(ask({ report }));
+    expect(answer.decision).toMatchObject({ action: "open", repo: REPO });
+    expect(answer.decision?.action === "open" && answer.decision.title).toBe(
+      "Factory: the triage agent failed 3 runs",
+    );
+    const body = opened(answer);
+    for (const [index] of runs(3, NOW - 60_000).entries()) {
+      expect(body).toContain(`run \`triage-${index}-aaaaaaaa\` at `);
+    }
+    // Each run's start time and the other errors it logged, and never a message or a stack.
+    expect(body).toContain(new Date(NOW - 60_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+    expect(body).toContain("errors `model-http-500`, `slow-step`");
+    expect(body).not.toContain("Error:");
+  });
+
+  it("files the first check once, covering every error key it lists", () => {
+    const report = firstCheckReport({
+      repo: REPO,
+      errors: [
+        { agent: "build", event: "slow-step", runs: runs(3, NOW - 60_000) },
+        { agent: "worker", event: "fetch-failed", runs: runs(3, NOW - 60_000) },
+      ],
+    });
+    const answer = filingDecision(ask({ report }));
+    expect(answer.decision).toMatchObject({ action: "open", repo: REPO, firstCheck: true });
+    expect(answer.decision?.action === "open" && answer.decision.keys).toEqual([
+      repeatKey("build", "slow-step"),
+      repeatKey("worker", "fetch-failed"),
+    ]);
+    expect(opened(answer)).toContain("the Worker, 3 runs");
+    // The object's record of the first check ends it: a second check writes nothing.
+    expect(filingDecision(ask({ report, firstCheck: 12 })).decision).toMatchObject({
+      action: "record",
+      reason: "filed",
+    });
+  });
+
+  it("counts only the daily checks that began after a close", () => {
+    const closed = keyed("completed");
+    const before = filingDecision(ask({ report: warning([CLOSED_AT - DAY]), keyed: closed }));
+    expect(before.decision).toMatchObject({ action: "record", reason: "few" });
+    const after = filingDecision(ask({ report: warning([CLOSED_AT + 1000]), keyed: closed }));
+    expect(after.decision).toMatchObject({ action: "reopen", issue: 12 });
+  });
+
+  it("takes two checks in a row after a close for a worse measure", () => {
+    const closed = keyed("completed");
+    const one = filingDecision(ask({ report: turn([CLOSED_AT + 1000]), keyed: closed }));
+    expect(one.decision).toMatchObject({ action: "record", reason: "few" });
+    const two = filingDecision(
+      ask({ report: turn([CLOSED_AT + 1000, CLOSED_AT + DAY]), keyed: closed }),
+    );
+    expect(two.decision).toMatchObject({ action: "reopen", issue: 12 });
+  });
+
+  it("lists at most 30 runs and counts the rest, under the body's cap", () => {
+    const body = opened(filingDecision(ask({ report: failed(31) })));
+    const rows = body.split("\n").filter((line) => line.startsWith("- run "));
+    expect(rows).toHaveLength(MAX_GROUP_ROWS);
+    expect(body).toContain("- …and 1 more run.");
+    expect(body.length).toBeLessThanOrEqual(MAX_GROUP_BODY_CHARS);
+  });
+
+  it("lists at most 30 errors of the first check, counting the rest", () => {
+    const errors: ErrorsReport["errors"] = Array.from({ length: 31 }, (_, index) => ({
+      agent: "build" as const,
+      event: `error-${index}`,
+      runs: runs(3, NOW - 60_000),
+    }));
+    const report = firstCheckReport({ repo: REPO, errors });
+    const answer = filingDecision(ask({ report }));
+    expect(answer.decision?.action === "open" && answer.decision.keys).toHaveLength(31);
+    const body = opened(answer);
+    const rows = body.split("\n").filter((line) => line.startsWith("- `"));
+    expect(rows).toHaveLength(MAX_GROUP_ROWS);
+    expect(body).toContain("- …and 1 more error.");
+    expect(body.length).toBeLessThanOrEqual(MAX_GROUP_BODY_CHARS);
   });
 });

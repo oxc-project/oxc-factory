@@ -14,6 +14,8 @@
  *   once, the second finds the first's group and joins it instead of opening a second issue;
  * - the records the later tasks keep, by name: the red main (t05), the queue's commands (t12)
  *   (`getRecord()`, `putRecord()`);
+ * - the runs a report named, one entry each with its time, and the logs' first check's issue
+ *   (`storeRun()`, `storedRuns()`, `firstCheck()`), which parts 2 and 3 read to count a run once;
  * - the red-main record: the last read of the default branch's head and the hold it sets
  *   (`recordMain()`, `mainHeld()`), which the sweep and a run's advance report to and nothing
  *   else writes.
@@ -47,7 +49,7 @@ import {
 } from "./decide.ts";
 import { groupCause, GROUP_LEASE_MS, type FilingGroup } from "./group.ts";
 import { mainHeld as heldRecord, recordMainRead, type MainRead, type MainRecord } from "./main.ts";
-import { reportKey, type FilingRepos, type Report } from "./report.ts";
+import { isLogReport, reportKey, type FilingRepos, type Report } from "./report.ts";
 
 /** The day's ledger, as the object stores it. */
 const LEDGER_KEY = "ledger";
@@ -69,6 +71,22 @@ const GROUP_PREFIX = "group:";
 
 /** The prefix of the records the later tasks keep. */
 const RECORD_PREFIX = "record:";
+
+/** The prefix of a run a report named: one entry per run id, so two reports at once add two. */
+const RUN_PREFIX = "run:";
+
+/** The name of the record the logs' first check leaves: the issue it filed. */
+const FIRST_CHECK_RECORD = "first-check";
+
+/** How long the object remembers a run a report named: 14 days, longer than any check counts. */
+export const STORED_RUN_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** A run a report named, as the object stores it: the id, and when the report came. */
+export interface StoredRun {
+  run: string;
+  /** When the report that named it was filed, in epoch milliseconds. */
+  at: number;
+}
 
 /** The name of the red-main record: the last head read, and whether new builds are held. */
 const MAIN_RECORD = "main";
@@ -98,7 +116,7 @@ export interface BoardRecord {
 /** What a step asks `decide()`: everything a decision needs but the object's own records. */
 export type FilingAskInput = Omit<
   FilingAsk,
-  "ledger" | "pending" | "notes" | "repos" | "group" | "keyedBy"
+  "ledger" | "pending" | "notes" | "repos" | "group" | "keyedBy" | "firstCheck"
 >;
 
 /** What `filed()` answers: whether the group's issue must list members that joined meanwhile. */
@@ -152,6 +170,7 @@ export class FilingAgent extends DurableObject<Env> {
       notes,
       group,
       keyedBy: keyedRecord?.by ?? null,
+      firstCheck: isLogReport(ask.report) ? await this.firstCheck() : null,
     });
     if (answer.decision !== null) {
       if (answer.group !== undefined) {
@@ -213,10 +232,24 @@ export class FilingAgent extends DurableObject<Env> {
     group?: OpenedGroup | undefined;
     caller?: FilingCaller | undefined;
     now?: number | undefined;
+    /**
+     * The other keys the issue covers: the logs' first check maps every error it lists to it
+     * (`coveredKeys()`), so each error's key is that issue's from then on.
+     */
+    keys?: readonly string[] | undefined;
+    /** Whether this issue is the logs' first check's, which the object records once. */
+    firstCheck?: boolean | undefined;
   }): Promise<FiledAnswer> {
     const record: KeyedIssueRecord = { repo: input.repo, issue: input.issue };
     if (input.group !== undefined && input.caller !== undefined) record.by = input.caller;
     await this.ctx.storage.put(`${KEYED_PREFIX}${input.key}`, record);
+    for (const key of input.keys ?? []) {
+      if (key === input.key) continue;
+      await this.ctx.storage.put(`${KEYED_PREFIX}${key}`, record);
+    }
+    if (input.firstCheck === true) {
+      await this.putRecord(FIRST_CHECK_RECORD, { issue: input.issue });
+    }
     await this.ctx.storage.delete(`${PENDING_PREFIX}${input.key}`);
     await this.ctx.storage.delete(`${NOTING_PREFIX}${notedKey(input)}`);
     if (input.noted !== undefined) {
@@ -391,6 +424,40 @@ export class FilingAgent extends DurableObject<Env> {
     const next = withoutCommand(current, where);
     if (next.length !== current.length) await this.putRecord(COMMAND_RECORD, next);
     return current.length - next.length;
+  }
+
+  /**
+   * The issue the logs' first check filed, or null when it has not run yet (`./decide.ts`). A
+   * check that finds the record writes nothing: every error it listed maps to that issue already.
+   */
+  async firstCheck(): Promise<number | null> {
+    const record = await this.getRecord<{ issue: number }>(FIRST_CHECK_RECORD);
+    return record === null ? null : record.issue;
+  }
+
+  /**
+   * Stores `run`, a run a report named, with `at` the time the report came: one entry per run id,
+   * so two reports filed at once each keep their own. A later log check reads them
+   * (`storedRuns()`) and counts no run that already reported.
+   */
+  async storeRun(run: string, at: number): Promise<void> {
+    await this.ctx.storage.put(`${RUN_PREFIX}${run}`, at);
+  }
+
+  /**
+   * Every run a report named that is still worth remembering, oldest first, with the entries older
+   * than `STORED_RUN_MS` deleted on the way. The logs' part-2 check counts no run this answers.
+   */
+  async storedRuns(now: number): Promise<StoredRun[]> {
+    const stored = await this.ctx.storage.list<number>({ prefix: RUN_PREFIX });
+    const kept: StoredRun[] = [];
+    const stale: string[] = [];
+    for (const [name, at] of stored) {
+      if (now - at > STORED_RUN_MS) stale.push(name);
+      else kept.push({ run: name.slice(RUN_PREFIX.length), at });
+    }
+    if (stale.length > 0) await this.ctx.storage.delete(stale);
+    return kept.sort((one, other) => one.at - other.at);
   }
 
   /** A record a later task keeps by name: the red main (t05), the queue's commands (t12). */
