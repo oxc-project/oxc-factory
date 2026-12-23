@@ -11,6 +11,7 @@ import type { Authority } from "../run-queue-decision.ts";
 import { isBot, labelNames, type WebhookPayload } from "../webhook.ts";
 import { PLAN_COMMAND, isPlanCommand, planCommandSha256 } from "./amend-command.ts";
 import { hasQuoteAnswer, shownRevision, tickChanges, type Tick } from "./answers.ts";
+import { hasHoldLine, heldBy } from "./hold.ts";
 
 /**
  * A writer's `/plan add|edit|drop|confirm` on a direction's issue (`plan/amend-command.ts`),
@@ -201,7 +202,9 @@ export type PlanTriggerKind =
  * `default-branch-merged` is a pull request merged into the plan repository's default branch,
  * which may have done a task's work already: the fan-out starts one for every open approved
  * board that is not finished and not the merged pull request's own (`plan/merged.ts`), and the
- * run reads the board again, as it does on any advance.
+ * run reads the board again, as it does on any advance. A `hold` is a writer's comment that
+ * holds tasks, or the deletion of one that may have held them (`plan/hold.ts`): the run reads
+ * the issue's comments live, never the trigger, and records the holds in `status.json`.
  */
 export type AdvanceReason =
   | "stop"
@@ -211,6 +214,7 @@ export type AdvanceReason =
   | "review"
   | "fix-request"
   | "person-pr"
+  | "hold"
   | "default-branch-merged";
 
 /** A request to the issue's plan agent; also the PlanWorkflow's params. */
@@ -459,14 +463,21 @@ export function route(
  * - `created`, a `/plan` command (`isPlanCommand()`): an `amend` trigger carrying the comment's
  *   id and the sha256 of the body it was delivered with, never the body or the parsed command;
  *   it comes before the quote check, so a command that also quotes a line is a command;
- * - `created`, a comment that quote-replies a question or task line (`hasQuoteAnswer()`).
+ * - `created`, a comment that quote-replies a question or task line (`hasQuoteAnswer()`);
+ * - `created`, a comment with a line that is exactly `Hold: tNN tNN …` (`heldBy()` in
+ *   `plan/hold.ts`), and `deleted`, a comment that held a task that way or by a quote-reply: a
+ *   `hold` advance, which reads the issue's comments live, records the holds and lifts the ones
+ *   a deleted comment held. The body only says that the comment may hold something; which tasks
+ *   it holds, and whose comment it is, is the run's to read.
  * A bot's comment and the captain's mention never route, whatever they hold. Everything else is
  * ignored here, and goes on to triage's route, which skips issues with a `plan:` label. The run
  * checks the sender's write access, and that the comment is the App's status comment, live.
  */
 export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: string): PlanRoute {
   const action = payload.action;
-  if (action !== "edited" && action !== "created") return { ignore: `issue_comment.${action}` };
+  if (action !== "edited" && action !== "created" && action !== "deleted") {
+    return { ignore: `issue_comment.${action}` };
+  }
   if (payload.repository?.full_name?.toLowerCase() !== repo.toLowerCase()) {
     return { ignore: `repository ${payload.repository?.full_name ?? "(none)"}` };
   }
@@ -498,9 +509,29 @@ export function routeAnswer(payload: WebhookPayload, repo: string, deliveryId: s
         },
       };
     }
+    // A line that is exactly `Hold: tNN …` holds the tasks it names: nothing else reads it.
+    if (hasHoldLine(comment.body ?? "")) {
+      if (comment.id === undefined) return { ignore: "a hold with no comment id" };
+      return {
+        trigger: { ...base, kind: "advance", reason: "hold", comment: comment.id },
+      };
+    }
     if (!hasQuoteAnswer(comment.body ?? ""))
       return { ignore: "comment quotes no question or task" };
     return { trigger: comment.id === undefined ? base : { ...base, comment: comment.id } };
+  }
+  if (action === "deleted") {
+    // The comment is gone, so only the run can tell what it held: it reads the board's holds
+    // live and lifts the ones this comment held. A body that could have held nothing, and a
+    // bot's comment, which never holds, start no run.
+    if (comment.id === undefined) return { ignore: "a deleted comment with no id" };
+    if (isBot(comment.user)) return { ignore: "a deleted comment of a bot's" };
+    // A delivery that names no body may have held a task: the run reads the holds live and finds
+    // nothing to lift when it held none.
+    if (comment.body !== undefined && heldBy(comment.body).length === 0) {
+      return { ignore: "deleted comment held no task" };
+    }
+    return { trigger: { ...base, kind: "advance", reason: "hold", comment: comment.id } };
   }
   if (!isBot(comment.user) || comment.id === undefined) {
     return { ignore: "edit of a comment that is not the factory's" };

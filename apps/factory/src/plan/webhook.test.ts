@@ -378,6 +378,69 @@ describe("routeAnswer", () => {
     });
   });
 
+  it("turns a comment with an exact Hold: line into a hold advance", () => {
+    const hold = comment("created", "Hold: t02 t03", { author: "bob" });
+    expect(route("issue_comment", hold, REPO, DELIVERY)).toEqual({
+      trigger: {
+        issue: 42,
+        kind: "advance",
+        reason: "hold",
+        deliveryId: DELIVERY,
+        sender: "bob",
+        comment: 7,
+      },
+    });
+  });
+
+  it("reads a Hold: line as a command, or as prose, when it is not a line of its own", () => {
+    // A command comes first: it changes the board, and the run reads it as a command.
+    const command = comment("created", "/plan edit t02 Hold: t03", { author: "bob" });
+    expect(route("issue_comment", command, REPO, DELIVERY)).toMatchObject({
+      trigger: { kind: "amend", comment: 7 },
+    });
+    // A `tNN` in prose, or a quoted Hold line, holds nothing and quotes no line.
+    const ignored = (body: string) =>
+      "ignore" in
+      route("issue_comment", comment("created", body, { author: "bob" }), REPO, DELIVERY);
+    expect(ignored("Hold t02 until I look")).toBe(true);
+    expect(ignored("Please hold t02")).toBe(true);
+    expect(ignored("> Hold: t02\n\nIt does.")).toBe(true);
+    expect(ignored("**Hold: t02**")).toBe(true);
+  });
+
+  it("turns the deletion of a comment that held a task into a hold advance, which lifts it", () => {
+    for (const body of ["Hold: t02", "> Task t02: Add it\n\nWait for t01."]) {
+      expect(
+        route("issue_comment", comment("deleted", body, { author: "bob" }), REPO, DELIVERY),
+      ).toEqual({
+        trigger: {
+          issue: 42,
+          kind: "advance",
+          reason: "hold",
+          deliveryId: DELIVERY,
+          sender: "bob",
+          comment: 7,
+        },
+      });
+    }
+  });
+
+  it("routes no deletion of a comment that held nothing, or of a bot's comment", () => {
+    const ignored = (payload: WebhookPayload) =>
+      "ignore" in route("issue_comment", payload, REPO, DELIVERY);
+    expect(ignored(comment("deleted", "Thanks, that works.", { author: "bob" }))).toBe(true);
+    expect(ignored(comment("deleted", "t02 looks wrong to me", { author: "bob" }))).toBe(true);
+    // A bot's comment never holds, whoever deletes it, and a bot's delivery starts nothing.
+    expect(ignored(comment("deleted", "Hold: t02", { author: "oxc-factory[bot]" }))).toBe(true);
+    expect(ignored(comment("deleted", "Hold: t02", { author: "bob", sender: "x[bot]" }))).toBe(
+      true,
+    );
+    // A deletion elsewhere starts nothing: no plan label, a closed issue, a pull request.
+    expect(ignored(comment("deleted", "Hold: t02", { author: "bob", labels: [] }))).toBe(true);
+    expect(ignored(comment("deleted", "Hold: t02", { author: "bob", state: "closed" }))).toBe(true);
+    expect(ignored(comment("deleted", "Hold: t02", { author: "bob", pr: true }))).toBe(true);
+  });
+
   it("leaves a captain mention to the captain, even one that quotes a question", () => {
     const mention = comment("created", `${CAPTAIN_COMMAND} is #42 solved?`, { author: "bob" });
     expect("ignore" in route("issue_comment", mention, REPO, DELIVERY)).toBe(true);
