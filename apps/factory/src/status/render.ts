@@ -7,15 +7,24 @@
  * is unit-tested, and bounded so no render passes `MAX_STATUS_BYTES` (`composeStatusComment()`).
  */
 import { inlineCode, neutralize } from "../markdown.ts";
-import { MAX_STATUS_BYTES, renderStatus, type StatusInput } from "../plan/report.ts";
+import type { BoardChanges } from "../plan/board.ts";
+import { inline, MAX_STATUS_BYTES, renderStatus, type StatusInput } from "../plan/report.ts";
 import {
   latestRuns,
   nowRun,
+  planningRuns,
   type StatusBoundary,
   type StatusRun,
   type StatusState,
 } from "./events.ts";
-import { boardUrl, briefPath, runPath, websiteLink, type StatusOwnerRef } from "./links.ts";
+import {
+  boardUrl,
+  briefPath,
+  revisionLink,
+  runPath,
+  websiteLink,
+  type StatusOwnerRef,
+} from "./links.ts";
 
 /** The most lines one of the owner's sections shows; the rest are counted in its own line. */
 export const MAX_SHOWN_SECTION_LINES = 5;
@@ -52,6 +61,12 @@ export interface StatusSectionInput {
   sha: string | null;
   /** What the Now line says, when the owner was told; else the state's newest run says it. */
   now?: StatusNow | null;
+  /**
+   * What the board's last re-plan changed, with the planner's reason on each task (`what_changed`
+   * in `board.json`): the Plan changes section's lines. A pull request's owner has no board, and
+   * passes none.
+   */
+  changes?: BoardChanges | null;
 }
 
 /** What the whole status comment is rendered from: the board's own comment, and the sections'. */
@@ -179,12 +194,73 @@ function historyLine(boundary: StatusBoundary, website: string | null): string {
 }
 
 /**
- * The owner's sections, in the order the room is given to them: each task's latest run first, then
- * the newest history. Each holds at most `MAX_SHOWN_SECTION_LINES` of its lines (`fitSections()`),
- * and counts the rest in a line of its own.
+ * One plan run's line in the Planning section: its run page, the board revision it wrote and what
+ * it did. The result is the run's own recorded words, so it goes through `neutralize()`; the
+ * revision is a short commit link, never a `Board revision:` line, so the comment's shown revision
+ * is still the board's own.
+ */
+function planningLine(run: StatusRun, input: StatusSectionInput): string {
+  const url = websiteLink(input.website, runPath(run.agent, run.runId));
+  const who =
+    url === null ? `${neutralize(run.agent)} run` : `[${neutralize(run.agent)} run](${url})`;
+  const did = neutralize(run.result ?? "", { comment: true });
+  const wrote = run.revision === null ? null : revisionLink(input.owner.repo, run.revision);
+  return wrote === null ? `- ${who}: ${did}` : `- ${who} wrote ${wrote}: ${did}`;
+}
+
+/** A re-plan's reason, on a Plan changes line: the planner's words, escaped, on the one line. */
+function changeReason(reason: string | undefined): string {
+  return reason === undefined ? "" : `: ${inline(reason)}`;
+}
+
+/**
+ * The Plan changes section's lines: what the board's last re-plan changed, each added, dropped or
+ * changed task with the planner's reason for it. A changed task names the fields that differ; the
+ * board comment shows the same list without the reasons, which are the planner's own words.
+ */
+function changeSectionLines(changes: BoardChanges): string[] {
+  const lines: string[] = [];
+  if (changes.summary) lines.push("- the summary changed");
+  for (const task of changes.tasks) {
+    lines.push(
+      `- ${inlineCode(task.id)} changed (${task.fields.map((field) => neutralize(field)).join(", ")})${changeReason(task.reason)}`,
+    );
+  }
+  for (const task of changes.added) {
+    lines.push(`- ${inlineCode(task.id)} added: ${inline(task.title)}${changeReason(task.reason)}`);
+  }
+  for (const task of changes.dropped) {
+    lines.push(
+      `- ${inlineCode(task.id)} dropped: ${inline(task.title)}${changeReason(task.reason)}`,
+    );
+  }
+  for (const question of changes.questions) {
+    lines.push(
+      `- ${inlineCode(question.id)} no longer names ${question.removed.map((id) => inlineCode(id)).join(", ")}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The owner's sections, in the order the room is given to them: the Planning section (what each
+ * plan, answer or tasks run did), the Plan changes the board's last re-plan made, each task's
+ * latest run, then the newest history. Each holds at most `MAX_SHOWN_SECTION_LINES` of its lines
+ * (`fitSections()`), and counts the rest in a line of its own.
  */
 function statusSections(input: StatusSectionInput): StatusSection[] {
+  const changes = input.changes ?? null;
   return [
+    {
+      heading: "#### Planning",
+      noun: "plan runs",
+      lines: planningRuns(input.state).map((run) => planningLine(run, input)),
+    },
+    {
+      heading: "#### Plan changes",
+      noun: "changes",
+      lines: changes === null ? [] : changeSectionLines(changes),
+    },
     {
       heading: "#### Runs",
       noun: "runs",
@@ -266,7 +342,10 @@ function joinComment(
  * them, and the two always-shown lines take at most `ALWAYS_LINES_MAX_BYTES` of it.
  */
 export function renderStatusComment(input: StatusCommentInput): string {
-  return composeStatusComment(input, renderStatus(input.status));
+  return composeStatusComment(
+    { ...input, changes: input.status.board.what_changed ?? null },
+    renderStatus(input.status),
+  );
 }
 
 /**

@@ -65,3 +65,11 @@ export function boardUrl(
   if (sha === null) return null;
   return { link: blobLink(owner.repo, sha, "board.json") };
 }
+
+/**
+ * A board revision as a short link to its commit: what a plan run's Planning line names, which is
+ * no `Board revision:` line, so the comment's shown revision stays the board's own.
+ */
+export function revisionLink(repository: string, sha: string): string {
+  return `[\`${sha.slice(0, 7)}\`](https://github.com/${repository}/commit/${sha})`;
+}

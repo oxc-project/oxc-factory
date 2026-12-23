@@ -7,6 +7,7 @@ import {
   applyEvent,
   latestRuns,
   nowRun,
+  planningRuns,
   stateVersion,
   type StatusEvent,
 } from "./events.ts";
@@ -38,6 +39,8 @@ describe("applyEvent", () => {
       task: "t01",
       phase: "ended",
       ended: true,
+      revision: null,
+      result: null,
       startedAt: "2026-12-04T09:03:00Z",
       at: "2026-12-04T09:20:00Z",
     });
@@ -138,5 +141,54 @@ describe("latestRuns", () => {
       "plan-256-1",
       "build-256-t01-a2",
     ]);
+  });
+});
+
+describe("a plan run's line", () => {
+  it("keeps the board revision and the result it recorded", () => {
+    const state = applyEvent(
+      EMPTY_STATUS,
+      event({
+        agent: "plan",
+        task: null,
+        kind: "ended",
+        revision: "a".repeat(40),
+        result: "published the board for approval",
+      }),
+    );
+    expect(state.runs[0]).toMatchObject({
+      agent: "plan",
+      revision: "a".repeat(40),
+      result: "published the board for approval",
+    });
+    expect(planningRuns(state).map((run) => run.runId)).toEqual(["build-256-t01-a1"]);
+  });
+
+  it("ignores a repeated boundary that carries the same revision and result", () => {
+    const once = event({ kind: "ended", revision: "a".repeat(40), result: "published the board" });
+    const state = applyEvent(applyEvent(EMPTY_STATUS, once), {
+      ...once,
+      at: "2026-12-04T10:00:00Z",
+    });
+    expect(state.history).toHaveLength(1);
+  });
+
+  it("renders again when a run's result or revision moves", () => {
+    const first = applyEvent(EMPTY_STATUS, event({ kind: "ended", result: "published the board" }));
+    const second = applyEvent(first, event({ kind: "ended", result: "recorded the answers" }));
+    expect(stateVersion(second)).not.toBe(stateVersion(first));
+  });
+
+  it("cuts a long revision or result as it cuts the other fields", () => {
+    const state = applyEvent(
+      EMPTY_STATUS,
+      event({
+        kind: "ended",
+        revision: "a".repeat(MAX_EVENT_CHARS + 40),
+        result: "r".repeat(MAX_EVENT_CHARS + 40),
+      }),
+    );
+    expect(state.runs[0]?.revision).toHaveLength(MAX_EVENT_CHARS);
+    expect(state.runs[0]?.result).toHaveLength(MAX_EVENT_CHARS);
   });
 });

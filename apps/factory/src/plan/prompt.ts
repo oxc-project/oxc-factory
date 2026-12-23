@@ -255,7 +255,7 @@ export function planPrompt(input: PlanPromptInput): string {
     "",
     ...(previousBoard
       ? [
-          "The previous plan for this direction, with the answers maintainers gave to its questions and any feedback on its tasks. An answered question rides its `settled` list, whole, with its answer: plan by the answer, do not ask it again, and do not return it in `questions`; a new question takes a fresh id no settled entry uses, and ids may pass q9. A question may be reworded only when a writer's comment after its answer quotes or names it. Revise the plan where the direction, the comments, the answers or the feedback ask; keep what still holds.",
+          "The previous plan for this direction, with the answers maintainers gave to its questions and any feedback on its tasks. An answered question rides its `settled` list, whole, with its answer: plan by the answer, do not ask it again, and do not return it in `questions`; a new question takes a fresh id no settled entry uses, and ids may pass q9. A question may be reworded only when a writer's comment after its answer quotes or names it. Revise the plan where the direction, the comments, the answers or the feedback ask; keep what still holds. Return in `changes` one entry for each task you add, drop or change since that plan, with a short `reason` of at most 160 characters: a writer reads those lines on the status comment, and the factory shows none without them.",
           "",
           ...approvalLines(approval),
           "<previous-plan>",

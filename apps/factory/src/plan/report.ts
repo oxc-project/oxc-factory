@@ -24,6 +24,7 @@ import {
   type BoardAnswer,
   type BoardChanges,
   type BoardComment,
+  type ChangeReason,
   type CommentOutcome,
   type PickAnswer,
   type PlanPick,
@@ -76,6 +77,36 @@ function utf8Bytes(text: string): number {
 /** Marks a run's own short comment, so a retried step updates it instead of posting again. */
 export function runMarker(runId: string): string {
   return `<!-- oxc-factory:plan run=${runId} -->`;
+}
+
+/** The run marker a comment's body starts with, and the run id it names. */
+const RUN_MARKER = /^<!-- oxc-factory:plan run=(\S+) -->/;
+
+/**
+ * Whether `body` is the scheduler's on-hold comment (`renderProblem()` wrote it, under
+ * `problemMarker()`), which the factory stopped writing: the owner minimizes it
+ * (`MINIMIZE_TESTS` in `status/minimize.ts`).
+ */
+export function isProblemComment(body: string): boolean {
+  return /<!-- oxc-factory:plan scheduler issue=\d+ -->/.test(body);
+}
+
+/**
+ * Whether `body` is one of the run-note comments the factory stopped writing: an answer run's
+ * notes (`runMarker(`${runId}-answers`)`) or its tasks-not-started note.
+ */
+export function isRunNoteComment(body: string): boolean {
+  const id = RUN_MARKER.exec(body)?.[1];
+  return id !== undefined && (id.endsWith("-answers") || id.endsWith("-tasks-not-started"));
+}
+
+/**
+ * Whether `body` is a failure notice the factory posted in a run's own comment, before the status
+ * comment and a short ask carried it: the run marker, then "This plan run failed" or "This amend
+ * run failed".
+ */
+export function isFailureNoticeComment(body: string): boolean {
+  return /^<!-- oxc-factory:plan run=\S+ -->\nThis (plan|amend) run failed/.test(body);
 }
 
 /** An approval, as the factory recorded it: the login comes from the issue's events. */
@@ -209,7 +240,7 @@ function prose(text: string): string {
 }
 
 /** Agent text after a list marker or a label on the same line, its `<` escaped. */
-function inline(text: string): string {
+export function inline(text: string): string {
   return noHtml(neutralize(text.replaceAll(/\s+/g, " ").trim(), { comment: true }));
 }
 
@@ -288,6 +319,8 @@ export function boardChanges(
   previousText: string | null,
   previousSha: string | null,
   next: Board,
+  /** The planner's own reasons for the tasks it changed, added or dropped, on a full re-plan. */
+  planned?: readonly ChangeReason[],
 ): BoardChanges | null {
   if (previousText === null || previousSha === null) return null;
   if (next.phase === "questions") return null;
@@ -308,6 +341,17 @@ export function boardChanges(
   const before = previousTasks(previous.tasks);
   if (before === null) return null;
   const after = new Map(next.tasks.map((task) => [task.id, task]));
+  // The reasons: a carry's own record (`carry.follow_ons`, `carry.adds`, `carry.drops`), then the
+  // planner's list, which is the only one a full re-plan has.
+  const reasons = new Map<string, string>();
+  for (const entry of next.carry?.follow_ons ?? []) reasons.set(entry.id, entry.reason);
+  for (const entry of next.carry?.adds ?? []) reasons.set(entry.id, entry.reason);
+  for (const entry of next.carry?.drops ?? []) reasons.set(entry.id, entry.reason);
+  for (const entry of planned ?? []) reasons.set(entry.id, entry.reason);
+  const reasonOf = (id: string): { reason?: string } => {
+    const reason = reasons.get(id);
+    return reason === undefined ? {} : { reason };
+  };
   const tasks: { id: string; fields: TaskChangeField[] }[] = [];
   for (const task of next.tasks) {
     const was = before.get(task.id);
@@ -315,14 +359,18 @@ export function boardChanges(
     const fields = TASK_CHANGE_FIELDS.filter(
       (field) => fieldText(task, field) !== fieldText(was, field),
     );
-    if (fields.length > 0) tasks.push({ id: task.id, fields });
+    if (fields.length > 0) tasks.push({ id: task.id, fields, ...reasonOf(task.id) });
   }
   const added = next.tasks
     .filter((task) => !before.has(task.id))
-    .map((task) => ({ id: task.id, title: task.title }));
+    .map((task) => ({ id: task.id, title: task.title, ...reasonOf(task.id) }));
   const dropped = [...before]
     .filter(([id]) => !after.has(id))
-    .map(([id, task]) => ({ id, title: typeof task.title === "string" ? task.title : "" }));
+    .map(([id, task]) => ({
+      id,
+      title: typeof task.title === "string" ? task.title : "",
+      ...reasonOf(id),
+    }));
   const gone = new Set(dropped.map((task) => task.id));
   return {
     previous_sha: previousSha,
@@ -1902,10 +1950,10 @@ export function failureNotice(input: {
   if (input.amend) {
     return {
       marker: runMarker(runId),
-      body: [
+      body: renderAsk(
         runMarker(runId),
-        `${failedAt("This amend run", cause)}. See the run log (\`${runId}\`). The status comment shows the board as it stands. A \`${PLAN_COMMAND}\` comment the factory has not answered is handled by the issue's next plan run.`,
-      ].join("\n"),
+        `Needs a writer: ${failedAt("this amend run", cause)}. See the run log (\`${runId}\`). The status comment shows the board as it stands. A \`${PLAN_COMMAND}\` comment the factory has not answered is handled by the issue's next plan run.`,
+      ),
     };
   }
   if (!statusRendered && board === "not-shown") {
@@ -1916,13 +1964,49 @@ export function failureNotice(input: {
     : board === "shown"
       ? "The status comment shows the current board."
       : "The status comment was left as it is.";
+  // A run's own comment is a short ask now: the run-note comments stopped (t03).
   return {
     marker: runMarker(runId),
-    body: [
-      runMarker(runId),
-      `${failedAt("This plan run", cause)}. See the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`,
-    ].join("\n"),
+    body: renderAsk(runMarker(runId), failureAsk(runId, cause, kept)),
   };
+}
+
+/**
+ * The short ask a failed plan, answer or tasks run posts when the status comment still shows a
+ * usable board: what failed, where its log is, and what a writer can do. The factory's own words,
+ * never the error's text.
+ */
+function failureAsk(runId: string, cause: FailureCause | null, kept: string): string {
+  return `Needs a writer: ${failedAt("this plan run", cause)}. See the run log (\`${runId}\`). ${kept} Add \`${PLAN_LABELS.run.name}\` to try again.`;
+}
+
+/**
+ * A short ask that needs a writer: the run marker, GitHub's alert, and the factory's own words,
+ * quoted so the alert renders. It posts as a new comment, so it notifies, and `askKind()` in
+ * `plan/asks.ts` reads its first words. A run that writes the status comment after its
+ * ask says the same in the Now line.
+ */
+export function renderAsk(marker: string, text: string): string {
+  return [marker, IMPORTANT, ...text.split("\n").map((line) => `> ${line}`)].join("\n");
+}
+
+/**
+ * The short ask a board on hold posts, in place of the on-hold comment the factory stopped
+ * writing: what it cannot build, one line for each check that failed, and, when the board's last re-plan recorded reasons, one line for
+ * each of them (`what_changed`), which the status comment cannot show while `writeStatus()` writes
+ * no status beside a failing board. The planner's reasons are data, escaped.
+ */
+export function onHoldAsk(input: {
+  reason: string;
+  /** The checks that failed (`checkPlan()`'s errors): they may quote the board, so they are escaped. */
+  details: readonly string[];
+  reasons: readonly string[];
+}): string {
+  const lines = [
+    `Needs a writer: the factory cannot build this plan: ${inline(input.reason)}. Nothing starts for it until it passes the checks again; running attempts finish, and open pull requests stay open. To change the plan, add \`${PLAN_LABELS.stop.name}\` and then \`${PLAN_LABELS.run.name}\`.`,
+  ];
+  for (const line of [...input.details, ...input.reasons]) lines.push(`- ${inline(line)}`);
+  return lines.join("\n");
 }
 
 /** How many times a plan failed its checks, in the comment's words: "twice" for two. */
@@ -2067,28 +2151,24 @@ export function renderBumpBuilding(runId: string, repo: string, sha: string, sta
 }
 
 /**
- * The comment of an answer run that ignored answers or task feedback. The notes name questions,
- * tasks, comment ids and logins, and quote nothing a person wrote; they go in a list,
- * neutralized all the same.
+ * The short ask an answer run posts for the answers or task feedback it did not record. The notes
+ * name questions, tasks, comment ids and logins, and quote nothing a person wrote; each goes on a
+ * line of its own, escaped all the same.
  */
-export function renderAnswerNotes(marker: string, notes: readonly string[]): string {
+export function answerNotesAsk(notes: readonly string[]): string {
   return [
-    marker,
-    "Some answers or task feedback were not recorded:",
-    "",
+    "Needs a writer: some answers or task feedback were not recorded:",
     ...notes.map((note) => `- ${inline(note)}`),
   ].join("\n");
 }
 
 /**
- * The answer run's note when the queue dropped the tasks run it asked for (another run was
- * waiting): every design question has an answer, and a writer's `plan: run` plans the tasks.
+ * The short ask an answer run posts when the queue dropped the tasks run it asked for (another
+ * run was waiting): every design question has an answer, and a writer's `plan: run` plans the
+ * tasks if that run does not.
  */
-export function renderTasksNotStarted(marker: string): string {
-  return [
-    marker,
-    `Every design question has an answer, but the factory could not start planning the tasks: another run was waiting. If that run does not plan them, add \`${PLAN_LABELS.run.name}\`.`,
-  ].join("\n");
+export function tasksNotStartedAsk(): string {
+  return `Needs a writer: every design question has an answer, but the factory could not start planning the tasks, because another run was waiting. If that run does not plan them, add \`${PLAN_LABELS.run.name}\`.`;
 }
 
 /**
@@ -2184,27 +2264,6 @@ export function problemMarker(issue: number): string {
 }
 
 /**
- * The comment of an advance that cannot act on the approved board: its branch or files fail the
- * factory's checks, or the policy on the default branch is invalid. Nothing is built from it,
- * and `status.json` cannot record why, since a status is written only beside a board that passes
- * (`writeStatus()`). `reason` is the factory's own text; `details` may quote the board, so they
- * go in a code block.
- */
-export function renderProblem(input: {
-  issue: number;
-  runId: string;
-  reason: string;
-  details: readonly string[];
-}): string {
-  const lines = [
-    problemMarker(input.issue),
-    `Building is on hold: ${input.reason}. The factory starts nothing for this plan until it passes again (checked by run \`${input.runId}\`); running attempts finish, and open pull requests stay open. To change the plan, add \`${PLAN_LABELS.stop.name}\` and then \`${PLAN_LABELS.run.name}\`.`,
-  ];
-  if (input.details.length > 0) lines.push("", fence(input.details.join("\n")));
-  return lines.join("\n");
-}
-
-/**
  * One `stale` notice's line: the tasks it marks, and the merge that marked them when one did, or
  * that the default branch changed their area on another advance. Never a path: the build reads
  * those, and the plan's state cell says when the compare cannot tell which changed.
@@ -2243,6 +2302,16 @@ function noticeLine(repo: string, notice: Notice): string {
 }
 
 /**
+ * The Now line of an advance that needs a writer: the same words as the first line of the ask it
+ * posts (`renderNotices()`), so the status comment and the ask say the same thing.
+ */
+export function noticesNow(count: number): string {
+  const noun = count === 1 ? "thing" : "things";
+  const verb = count === 1 ? "waits" : "wait";
+  return `Needs a writer: ${count} ${noun} on this board ${verb} for you.`;
+}
+
+/**
  * The short comment of an advance with notices: what a writer must act on now (`openAsks()`), so
  * it replaces the earlier one, which the advance then minimizes.
  */
@@ -2255,7 +2324,7 @@ export function renderNotices(
   return [
     marker,
     IMPORTANT,
-    `> **Needs a writer** ([the plan](${statusUrl})):`,
+    `> **${noticesNow(notices.length)}** ([the plan](${statusUrl}))`,
     ">",
     ...notices.map((notice) => `> ${noticeLine(repo, notice)}`),
   ].join("\n");
@@ -2288,4 +2357,17 @@ export function replanRefusalReason(check: ReplanCheck, stopOnIssue: boolean): s
         : `the approved board is building ${tasks}; add \`${stop}\` first, then \`${run}\` again once they end`;
     }
   }
+}
+
+/**
+ * The reasons a board's last re-plan recorded, in the order its Plan changes lines show them: what
+ * an on-hold ask lists, since no status can be written beside a board that fails the checks.
+ */
+export function changeReasons(changes: BoardChanges | undefined): string[] {
+  if (changes === undefined) return [];
+  const reasons: string[] = [];
+  for (const task of changes.tasks) if (task.reason !== undefined) reasons.push(task.reason);
+  for (const task of changes.added) if (task.reason !== undefined) reasons.push(task.reason);
+  for (const task of changes.dropped) if (task.reason !== undefined) reasons.push(task.reason);
+  return reasons;
 }

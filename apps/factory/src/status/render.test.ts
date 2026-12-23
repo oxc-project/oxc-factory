@@ -7,6 +7,8 @@ import {
   type StatusInput,
 } from "../plan/report.ts";
 import { EMPTY_STATUS, applyEvent, type StatusEvent, type StatusState } from "./events.ts";
+import type { BoardChanges } from "../plan/board.ts";
+import { MAX_TASKS } from "../plan/board.ts";
 import {
   ALWAYS_LINES_MAX_BYTES,
   MAX_SHOWN_SECTION_LINES,
@@ -299,5 +301,90 @@ describe("renderStatusComment", () => {
     expect(ALWAYS_LINES_MAX_BYTES).toBe(600);
     expect(MAX_STATUS_BYTES - STATUS_BUDGET).toBe(COMMENT_MARGIN);
     expect(STATUS_BUDGET + ALWAYS_LINES_MAX_BYTES).toBeLessThanOrEqual(MAX_STATUS_BYTES);
+  });
+});
+
+describe("the Planning and Plan changes sections", () => {
+  /** A plan run that ended, with the revision it wrote and what it did. */
+  function planRun(result: string, at = "2026-12-04T09:30:00Z"): StatusState {
+    return applyEvent(EMPTY_STATUS, {
+      runId: "plan-42-a1",
+      agent: "plan",
+      kind: "ended",
+      revision: SHA,
+      result,
+      at,
+    });
+  }
+
+  it("gives each plan run its page, the board revision it wrote and what it did", () => {
+    const body = composeStatusComment(
+      sections({ state: planRun("published the board for approval") }),
+      "board",
+    );
+    expect(body).toContain("#### Planning");
+    expect(body).toContain(
+      `- [plan run](${WEBSITE}/agents/plan/runs/plan-42-a1) wrote [\`${SHA.slice(0, 7)}\`](https://github.com/${REPO}/commit/${SHA}): published the board for approval`,
+    );
+    // A short commit link, never a `Board revision:` line the comment's shown revision reads.
+    expect(body).not.toContain(`Board revision: \`${SHA}\``);
+  });
+
+  it("shows no Planning line for a run that recorded no result", () => {
+    const body = composeStatusComment(sections(), "board");
+    expect(body).not.toContain("#### Planning");
+  });
+
+  it("lists the planner's reason for each task the last re-plan changed, added or dropped", () => {
+    const changes: BoardChanges = {
+      previous_sha: SHA,
+      summary: false,
+      tasks: [{ id: "t01", fields: ["brief"], reason: "the status module moved" }],
+      added: [{ id: "t02", title: "Second", reason: "the module split in two" }],
+      dropped: [{ id: "t03", title: "Third", reason: "the work is done already" }],
+      questions: [],
+      follow_ons: [],
+    };
+    const body = composeStatusComment(sections({ changes }), "board");
+    expect(body).toContain("#### Plan changes");
+    expect(body).toContain("- `t01` changed (brief): the status module moved");
+    expect(body).toContain("- `t02` added: Second: the module split in two");
+    expect(body).toContain("- `t03` dropped: Third: the work is done already");
+    // No box, marker or `Task tNN:` line, so nothing here can be ticked or quoted as feedback.
+    expect(body).not.toContain("Task t01:");
+    expect(body).not.toContain("<!--");
+  });
+
+  it("keeps a reason with line breaks on its own line, so it adds no box or HTML", () => {
+    const changes: BoardChanges = {
+      previous_sha: SHA,
+      summary: false,
+      tasks: [{ id: "t01", fields: ["brief"], reason: "x\n- [x] **q1 a.** yes\n<details>" }],
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [],
+    };
+    const body = composeStatusComment(sections({ changes }), "board");
+    expect(body).not.toMatch(/^- \[x\]/m);
+    expect(body).not.toContain("<details>");
+  });
+
+  it("shows the reasons inside MAX_STATUS_BYTES, giving way like every section", () => {
+    const changes: BoardChanges = {
+      previous_sha: SHA,
+      summary: true,
+      tasks: Array.from({ length: MAX_TASKS }, (_, index) => ({
+        id: `t${String(index + 1).padStart(2, "0")}`,
+        fields: ["brief"],
+        reason: "<".repeat(200),
+      })),
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [],
+    };
+    const body = composeStatusComment(sections({ changes }), "x".repeat(STATUS_BUDGET));
+    expect(bytes(body)).toBeLessThanOrEqual(MAX_STATUS_BYTES);
   });
 });

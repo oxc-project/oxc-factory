@@ -2434,6 +2434,8 @@ describe("the plan Workflow", () => {
     // advance writes nothing, and an advance never writes a board).
     expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(approvedText);
     await refused.dispose();
+    // The run ended, so the reconcile's status write shows the task that builds, not the run.
+    expect(statusComment().body).toContain("**Now:** The factory builds t01.");
   }, 240_000);
 
   it("settles an approved board whose approval.json predates the carry the same way", async () => {
@@ -2620,6 +2622,11 @@ describe("the plan Workflow", () => {
         ?.labels.map((label) => label.name) ?? [];
     expect(labels).not.toContain("plan: planning");
     await run.dispose();
+    const { runs } = await planAgent(`${REPO}#${ISSUE}`).statusState();
+    expect(runs.at(-1)).toMatchObject({
+      ended: true,
+      result: "refused; the run's comment says why",
+    });
   }, 120_000);
 
   it("ends plan-invalid when the carry and all three fix turns fail the checks, and says four times", async () => {
@@ -3227,6 +3234,11 @@ describe("the plan Workflow", () => {
         .join("\n") ?? "";
     expect(bodies).toContain("failed the factory's checks 4 times");
     await run.dispose();
+    const { runs } = await planAgent(`${REPO}#${ISSUE}`).statusState();
+    expect(runs.at(-1)).toMatchObject({
+      ended: true,
+      result: "the plan failed the factory's checks",
+    });
   }, 180_000);
 
   it("publishes a plan over one limit once a later fix turn fixes it", async () => {
@@ -4893,6 +4905,13 @@ describe("a writer's hold on an approved board", () => {
     expect((await branchStatus()).tasks).toMatchObject([
       { id: "t01", held: { comment: comment.id, author: "maintainer", outcome: null } },
     ]);
+    const held = await planAgent(`${REPO}#${ISSUE}`).statusState();
+    expect(held.runs.at(-1)?.result).toContain("the plan is approved");
+    expect(
+      fakeGitHub()
+        .issue(ISSUE)
+        ?.comments.some((item) => item.body.includes("were not recorded")),
+    ).toBe(false);
   }, 120_000);
 
   it("holds nothing for a comment written before the approval, or one from someone who cannot push", async () => {

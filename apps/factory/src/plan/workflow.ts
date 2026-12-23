@@ -104,6 +104,7 @@ import {
   questionsRoundOf,
   type ApprovalRecord,
   type Board,
+  type BoardChanges,
   type BoardComment,
   type BoardFeedback,
   type BoardQuestion,
@@ -204,31 +205,34 @@ import {
   boardChanges,
   closingMarker,
   notedAmends,
+  answerNotesAsk,
+  changeReasons,
+  onHoldAsk,
   renderAmendRefused,
-  renderAnswerNotes,
+  renderAsk,
   renderBumpBuilding,
   renderCarryRefused,
-  renderTasksNotStarted,
   renderBugBuilding,
   renderBugReady,
   renderClosing,
   renderImplementing,
+  noticesNow,
   renderNotices,
   renderPlanInvalid,
   renderPlanReady,
-  renderProblem,
   renderRefused,
   renderStatus,
+  tasksNotStartedAsk,
   failureDetail,
   failureNotice,
   plannerStepOf,
   type FailureCause,
-  problemMarker,
   replanRefusalReason,
   runMarker,
   statusMarker,
   unreadComments,
   type RecordedApproval,
+  type StatusInput,
   type StatusLinks,
   type UnreadComment,
 } from "./report.ts";
@@ -245,7 +249,10 @@ import {
   type RunOutcome,
   type TaskFacts,
 } from "./schedule.ts";
-import { commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
+import { askKind, commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
+import { githubStatusComments, StatusOwner } from "../status/owner.ts";
+import { nowRun, type StatusEvent } from "../status/events.ts";
+import type { StatusNow } from "../status/render.ts";
 import {
   RUNNING_STATES,
   STATUS_FILE,
@@ -670,7 +677,11 @@ type Advanced =
    * registry (`#registry()`).
    */
   | { kind: "skip"; reason: string; closed?: boolean }
-  | { kind: "problem"; reason: string; details: string[] }
+  /**
+   * `reasons`: the planner's reasons the board's last re-plan recorded (`what_changed`), which the
+   * on-hold ask lists, since no status can be written beside a board that fails the checks.
+   */
+  | { kind: "problem"; reason: string; details: string[]; reasons: string[] }
   | {
       kind: "ok";
       board: Board;
@@ -865,6 +876,23 @@ function boardReplan(text: string): boolean | null {
     return typeof replan === "boolean" ? replan : null;
   } catch {
     return null;
+  }
+}
+
+/** What a refused plan, answer or tasks run's Planning line says. */
+const REFUSED_RESULT = "refused; the run's comment says why";
+
+/**
+ * The `what_changed` a board's text holds, or undefined: the reasons an on-hold ask lists, read
+ * from the board the advance could not build.
+ */
+function readChanges(text: string | null): BoardChanges | undefined {
+  if (text === null) return undefined;
+  try {
+    const changes: unknown = (JSON.parse(text) as { what_changed?: unknown }).what_changed;
+    return typeof changes === "object" && changes !== null ? (changes as BoardChanges) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -1311,6 +1339,102 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     };
   }
 
+  /**
+   * The issue's status owner (`StatusOwner`): `this.agent` is the reader of the state the owner
+   * keeps (`statusState()`), and the step's own client makes the GitHub calls
+   * (`githubStatusComments()`). The board, the client and the credentials stay in the step; the
+   * agent never writes to GitHub.
+   */
+  #statusOwner(
+    github: Octokit,
+    ownLogins: OwnLogins,
+    botLogin: string,
+    issue: number,
+    open: boolean,
+  ): StatusOwner {
+    return new StatusOwner(
+      this.agent,
+      { kind: "issue", repo: this.#repository, number: issue },
+      githubStatusComments(github, this.#repo, issue),
+      ownLogins,
+      botLogin,
+      open,
+    );
+  }
+
+  /**
+   * Writes the issue's status comment through its owner, in the step `name`: the board comment
+   * the owner's sections sit above, or the notice that replaces it when no board can be shown. The
+   * links and the `not read yet` lines are read live in the step, and the write is awaited, so a
+   * GitHub error fails the step and its retry writes again. A write of neither a board nor a
+   * notice is skipped: an event alone never creates an issue's status comment.
+   */
+  async #writeStatus(
+    step: ThinkWorkflowStep,
+    name: string,
+    issue: number,
+    input: {
+      /** The board the comment shows, as `renderStatus()` takes it; null for the notice below. */
+      status: StatusInput | null;
+      /** The body that replaces the board when there is none to show (`renderStatusFailed()`). */
+      notice?: string | null;
+      /** What the Now line says, when the run should say it rather than the newest run. */
+      now?: StatusNow | null;
+    },
+  ): Promise<string> {
+    return await step.do(name, GITHUB_RETRY, async () => {
+      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+      let status = input.status;
+      if (status !== null) {
+        const view = await this.#statusView(github, issue, status.board, ownLogins);
+        status = { ...status, links: view.links, unread: view.unread };
+      }
+      const { data: current } = await github.rest.issues.get({
+        ...this.#repo,
+        issue_number: issue,
+      });
+      const owner = this.#statusOwner(github, ownLogins, botLogin, issue, current.state === "open");
+      const written = await owner.writeStatusComment({
+        status,
+        notice: input.notice ?? null,
+        website: websiteUrl(this.env.WEBSITE_URL),
+        now: input.now ?? (await this.#buildsNow(status)),
+      });
+      log("status-written", {
+        issue,
+        id: written.id,
+        writes: written.writes,
+        minimized: written.minimized,
+      });
+      return written.url;
+    });
+  }
+
+  /**
+   * The Now line while tasks build and no plan run is going: build runs do not record their
+   * boundaries yet (t04), so the owner's own state would say that nothing is running.
+   */
+  async #buildsNow(status: StatusInput | null): Promise<StatusNow | null> {
+    const running = (status?.build?.status.tasks ?? []).filter((task) =>
+      RUNNING_STATES.includes(task.state),
+    );
+    if (running.length === 0 || nowRun(await this.agent.statusState()) !== null) return null;
+    return { text: `The factory builds ${running.map((task) => task.id).join(", ")}.` };
+  }
+
+  /**
+   * Records one status boundary in the issue's owner (`QueuedSandboxAgent.recordStatusEvent()`),
+   * in the step `name`: the run's own line for the comment's sections. It needs no GitHub client,
+   * and nothing it returns reaches a step result.
+   */
+  async #recordStatus(
+    step: ThinkWorkflowStep,
+    name: string,
+    event: (at: string) => StatusEvent,
+  ): Promise<void> {
+    await step.do(name, () => this.agent.recordStatusEvent(event(new Date().toISOString())));
+  }
+
   override async run(
     event: AgentWorkflowEvent<PlanTrigger>,
     step: ThinkWorkflowStep,
@@ -1355,6 +1479,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                       : trigger.kind === "amend"
                         ? await this.#amend(trigger, runId, tracked)
                         : await this.#plan(trigger as LabelTrigger, runId, tracked);
+      // A refused run, and a plan that failed its checks, end here, before the reconcile's status
+      // write, so neither shows as running.
+      const ended = result.status;
+      if (
+        (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks") &&
+        (ended === "refused" || ended === "plan-invalid")
+      ) {
+        await this.#recordStatus(tracked, "status-refused", (at) => ({
+          runId,
+          agent: "plan",
+          kind: "ended",
+          result: ended === "refused" ? REFUSED_RESULT : "the plan failed the factory's checks",
+          at,
+        }));
+      }
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -1377,6 +1516,27 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             },
             "error",
           );
+          // The run records its end and its result before its last status write (the reconcile
+          // below), so an ended run never shows as running. A failed record is logged, never
+          // raised: the run's own error is the one reported.
+          if (
+            trigger.kind === "plan" ||
+            trigger.kind === "answer" ||
+            trigger.kind === "tasks" ||
+            trigger.kind === "amend"
+          ) {
+            try {
+              await this.agent.recordStatusEvent({
+                runId,
+                agent: "plan",
+                kind: "ended",
+                result: "failed",
+                at: new Date().toISOString(),
+              });
+            } catch (recordError) {
+              log("status-failed-record", { runId, ...describeError(recordError) }, "warn");
+            }
+          }
           if (late) return null;
           // The planner's turn runs in the agent, which recorded why it failed under the
           // submission the prompt's error names: the error itself carries only its text. Every
@@ -1444,14 +1604,36 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               cause: failed,
               amend: trigger.kind === "amend",
             });
-            await upsertMarkedComment(
-              github,
-              this.#repo,
-              trigger.issue,
-              botLogin,
-              notice.marker,
-              notice.body,
-            );
+            if (notice.marker === statusMarker(trigger.issue)) {
+              // No usable board: the owner writes the failure body in the status comment, with
+              // the sections above it. A write of neither is skipped, not an error.
+              const { data: current } = await github.rest.issues.get({
+                ...this.#repo,
+                issue_number: trigger.issue,
+              });
+              const owner = this.#statusOwner(
+                github,
+                ownLogins,
+                botLogin,
+                trigger.issue,
+                current.state === "open",
+              );
+              await owner.writeStatusComment({
+                status: null,
+                notice: notice.body,
+                website: websiteUrl(this.env.WEBSITE_URL),
+              });
+            } else {
+              // A board is still shown: the run's own comment is a short ask.
+              await upsertMarkedComment(
+                github,
+                this.#repo,
+                trigger.issue,
+                botLogin,
+                notice.marker,
+                notice.body,
+              );
+            }
             // A failure in the planner's own steps is reported once, from the run's own failure
             // record (`planFailureReport()`); any other step's files nothing. After the notice,
             // and best effort: a filing error is logged, and the notice stands.
@@ -1699,6 +1881,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       await removeLabels(github, this.#repo, trigger.issue, [PLAN_LABELS.run.name]);
     });
     await step.do("plan-started", () => this.agent.planStarted(runId));
+    await this.#recordStatus(step, "status-start", (at) => ({
+      runId,
+      agent: "plan",
+      kind: "started",
+      phase: "planning",
+      at,
+    }));
     await this.#planningLabel(step, runId, trigger.issue, "on");
     if (loaded.problem !== null)
       return this.#refusePlan(step, runId, trigger.issue, loaded.problem);
@@ -2154,32 +2343,34 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       input.issue,
       renderCarryRefused({ runId, reason }),
     );
-    await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+    const sha = await step.do("status-tip", GITHUB_RETRY, async () => {
+      const { github, ownLogins } = await connectApp(this.#creds, this.#repo);
       // The tip the board stands at, read again: nothing here writes a revision.
       const current = await readBoardBranch(github, this.#repo, input.issue, ownLogins);
-      const sha = current.tip ?? input.boardTip;
-      if (sha === null) {
-        log("carry-refused-no-board", { runId, issue: input.issue }, "warn");
-        return null;
-      }
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        input.issue,
-        botLogin,
-        statusMarker(input.issue),
-        renderStatus({
+      const tip = current.tip ?? input.boardTip;
+      if (tip === null) log("carry-refused-no-board", { runId, issue: input.issue }, "warn");
+      return tip;
+    });
+    // Before the write below, so the run's Planning line says it was refused.
+    await this.#recordStatus(step, "status-end-refused", (at) => ({
+      runId,
+      agent: "plan",
+      kind: "ended",
+      result: REFUSED_RESULT,
+      at,
+    }));
+    if (sha !== null) {
+      await this.#writeStatus(step, "status", input.issue, {
+        status: {
           repo: this.#repository,
           board: input.previous,
           sha,
           branch: planBranch(input.issue),
           approval: null,
-          links: this.#statusLinks(),
           refusal: { reason, url: comment },
-        }),
-      );
-    });
+        },
+      });
+    }
     await step.do("record-end", async () => {
       log("run-end", { runId, status: "refused", reason, carry: "broader" });
     });
@@ -2481,7 +2672,10 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       // exist: field by field, never as a text compare, which would show a whole brief as changed.
       // Every later render shows it as stored, so an approval or an answer run shows the same
       // list. It is null on a first plan, and on a re-plan of a questions revision.
-      const changes = boardChanges(input.previousBoard, input.boardTip, board);
+      // The planner's own reasons for the tasks it changed, added or dropped ride the list, so a
+      // writer reads them on the status comment's Plan changes lines.
+      const planned = "plan" in input.content ? input.content.plan.changes : undefined;
+      const changes = boardChanges(input.previousBoard, input.boardTip, board, planned);
       if (changes !== null) board = { ...board, what_changed: changes };
       const { data: repository } = await github.rest.repos.get(this.#repo);
       const sha = await writeRevision(github, this.#repo, {
@@ -2508,25 +2702,27 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     });
     if (!published.ok) return this.#refusePlan(step, runId, input.issue, published.refused);
 
-    const status = await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-      const view = await this.#statusView(github, input.issue, published.board, ownLogins);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        input.issue,
-        botLogin,
-        statusMarker(input.issue),
-        renderStatus({
-          repo,
-          board: published.board,
-          sha: published.sha,
-          branch,
-          approval: null,
-          links: view.links,
-          unread: view.unread,
-        }),
-      );
+    // The run records its end and its result before its last status write, so an ended run never
+    // shows as running, and its Planning line names the revision it wrote.
+    await this.#recordStatus(step, "status-published", (at) => ({
+      runId,
+      agent: "plan",
+      kind: "ended",
+      revision: published.sha,
+      result:
+        "phase" in input.content
+          ? "published a questions revision"
+          : "published the board for approval",
+      at,
+    }));
+    const status = await this.#writeStatus(step, "status", input.issue, {
+      status: {
+        repo,
+        board: published.board,
+        sha: published.sha,
+        branch,
+        approval: null,
+      },
     });
     // A new board is not approved: `plan: approved` goes, and `plan: ready` says it waits.
     await step.do("labels", GITHUB_RETRY, async () => {
@@ -2848,25 +3044,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       checked.boardBlob,
     );
 
-    await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-      const view = await this.#statusView(github, trigger.issue, checked.board, ownLogins);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        trigger.issue,
-        botLogin,
-        statusMarker(trigger.issue),
-        renderStatus({
-          repo,
-          board: checked.board,
-          sha,
-          branch,
-          approval: { by: loaded.by, sha, commit, at: loaded.labeled.at },
-          links: view.links,
-          unread: view.unread,
-        }),
-      );
+    await this.#writeStatus(step, "status", trigger.issue, {
+      status: {
+        repo,
+        board: checked.board,
+        sha,
+        branch,
+        approval: { by: loaded.by, sha, commit, at: loaded.labeled.at },
+      },
     });
     // Approved: no longer waiting for an approval.
     await step.do("labels", GITHUB_RETRY, async () => {
@@ -3078,23 +3263,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     };
     const commit = await this.#recordApproval(step, runId, trigger.issue, record, published.blob);
     const board = JSON.parse(text) as Board;
-    const status = await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        trigger.issue,
-        botLogin,
-        statusMarker(trigger.issue),
-        renderStatus({
-          repo,
-          board,
-          sha,
-          branch,
-          approval: { by, sha, commit, at: labeled.at },
-          links: this.#statusLinks(),
-        }),
-      );
+    const status = await this.#writeStatus(step, "status", trigger.issue, {
+      status: { repo, board, sha, branch, approval: { by, sha, commit, at: labeled.at } },
     });
     const comment = await this.#comment(
       step,
@@ -3228,23 +3398,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           labels: [PLAN_LABELS.ready.name],
         });
       });
-      const status = await step.do("status", GITHUB_RETRY, async () => {
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        return upsertMarkedComment(
-          github,
-          this.#repo,
-          trigger.issue,
-          botLogin,
-          statusMarker(trigger.issue),
-          renderStatus({
-            repo,
-            board,
-            sha,
-            branch,
-            approval: null,
-            links: this.#statusLinks(),
-          }),
-        );
+      const status = await this.#writeStatus(step, "status", trigger.issue, {
+        status: { repo, board, sha, branch, approval: null },
       });
       const comment = await this.#comment(
         step,
@@ -3287,23 +3442,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       at: labeled.at,
     };
     const commit = await this.#recordApproval(step, runId, trigger.issue, record, published.blob);
-    const status = await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        trigger.issue,
-        botLogin,
-        statusMarker(trigger.issue),
-        renderStatus({
-          repo,
-          board,
-          sha,
-          branch,
-          approval: { by: record.by, sha, commit, at: record.at },
-          links: this.#statusLinks(),
-        }),
-      );
+    const status = await this.#writeStatus(step, "status", trigger.issue, {
+      status: { repo, board, sha, branch, approval: { by: record.by, sha, commit, at: record.at } },
     });
     const comment = await this.#comment(
       step,
@@ -3472,23 +3612,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       at: labeled.at,
     };
     const commit = await this.#recordApproval(step, runId, trigger.issue, record, blob);
-    const status = await step.do("status", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        trigger.issue,
-        botLogin,
-        statusMarker(trigger.issue),
-        renderStatus({
-          repo,
-          board,
-          sha,
-          branch,
-          approval: { by: record.by, sha, commit, at: record.at },
-          links: this.#statusLinks(),
-        }),
-      );
+    const status = await this.#writeStatus(step, "status", trigger.issue, {
+      status: { repo, board, sha, branch, approval: { by: record.by, sha, commit, at: record.at } },
     });
     const comment = await this.#comment(
       step,
@@ -3625,8 +3750,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * only option ticks on detail questions is a **patch** (`answerEffect()`): the run records them
    * with `replan: false`, with no sandbox, no planner and no `plan-started`, so the board can
    * still be approved and each build gets the answer beside its brief (`buildPrompt()`).
-   * Answers that change nothing, or that may not be recorded, end the run with a note, and the
-   * status comment is rendered from the board again, which undoes stray ticks.
+   * Answers that change nothing, or that may not be recorded, end the run with a short ask, and
+   * the status comment is rendered from the board again, which undoes stray ticks. A quote-reply
+   * that holds a task on an approved board (#404) is the run's Planning line, never an ask.
    */
   async #answer(trigger: PlanTrigger, runId: string, step: ThinkWorkflowStep): Promise<PlanResult> {
     const repo = this.#repository;
@@ -3705,6 +3831,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }
       }
       const notes: string[] = [];
+      // #404: a quote-reply on an approved board holds its task, and that note is the run's
+      // Planning line, never an ask (`held`).
+      let held = false;
 
       // Ticks count only from someone who can push, checked live; anyone else's are undone.
       const sender = trigger.sender ?? "";
@@ -3731,16 +3860,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         );
       }
       if (approval) {
-        if ((edit && writer) || quotes.length > 0) {
-          // On an approved board an answer is no answer: a quote-reply of a task's line holds the
-          // task instead, and the advance that ends this run records the hold (`plan/hold.ts`).
-          notes.push(
-            `The plan is approved at ${approval.sha}; these answers and task feedback are not ` +
-              `recorded on the approved board, where a quote-reply of a \`Task tNN:\` line, or a ` +
-              `line that is exactly \`Hold: tNN …\`, holds that task and the tasks built on it`,
-          );
-        }
-        log("answers-resolved", { runId, tip, approved: true, notes });
+        // On an approved board an answer is no answer: a quote-reply of a task's line holds the
+        // task instead, and the advance that ends this run records the hold (`plan/hold.ts`). The
+        // run's Planning line says so, and no ask is posted (#404).
+        if ((edit && writer) || quotes.length > 0) held = true;
+        log("answers-resolved", { runId, tip, approved: true, held });
         return {
           kind: "unchanged" as const,
           tip,
@@ -3748,6 +3872,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           approval,
           build,
           notes,
+          held,
           rerender: edit !== null,
         };
       }
@@ -3869,33 +3994,39 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               trigger.issue,
               botLogin,
               marker,
-              renderAnswerNotes(marker, loaded.notes),
+              renderAsk(marker, answerNotesAsk(loaded.notes)),
             );
           })
         : null;
 
+    // The Now line says what the ask above says, while it is the newest thing that needs a writer.
+    const notesNow: StatusNow | null =
+      loaded.notes.length > 0
+        ? { text: "Needs a writer: some answers or task feedback were not recorded." }
+        : null;
+
     if (loaded.kind === "unchanged") {
+      await this.#recordStatus(step, "status-end", (at) => ({
+        runId,
+        agent: "plan",
+        kind: "ended",
+        result: loaded.held
+          ? "recorded no answer: the plan is approved, where only a task's quote-reply or a Hold line counts, and holds the task"
+          : "recorded nothing new",
+        at,
+      }));
       if (loaded.rerender) {
         // Undoes ticks the board does not record.
-        await step.do("status", GITHUB_RETRY, async () => {
-          const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-          await upsertMarkedComment(
-            github,
-            this.#repo,
-            trigger.issue,
-            botLogin,
-            statusMarker(trigger.issue),
-            (comments) =>
-              renderStatus({
-                repo,
-                board: loaded.board,
-                sha: loaded.approval?.sha ?? loaded.tip,
-                branch,
-                approval: loaded.approval,
-                build: loaded.build,
-                links: this.#statusLinks(comments, ownLogins, trigger.issue),
-              }),
-          );
+        await this.#writeStatus(step, "status", trigger.issue, {
+          status: {
+            repo,
+            board: loaded.board,
+            sha: loaded.approval?.sha ?? loaded.tip,
+            branch,
+            approval: loaded.approval,
+            build: loaded.build,
+          },
+          now: notesNow,
         });
       }
       await step.do("record-end", async () => {
@@ -3953,23 +4084,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       return sha;
     });
-    await step.do("status-answers", GITHUB_RETRY, async () => {
-      const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-      await upsertMarkedComment(
-        github,
-        this.#repo,
-        trigger.issue,
-        botLogin,
-        statusMarker(trigger.issue),
-        renderStatus({
-          repo,
-          board: loaded.board,
-          sha: recorded,
-          branch,
-          approval: null,
-          links: this.#statusLinks(),
-        }),
-      );
+    await this.#recordStatus(step, "status-end", (at) => ({
+      runId,
+      agent: "plan",
+      // A re-plan goes on in this run, which its publish, refusal or failure ends.
+      ...(questions || patch
+        ? {
+            kind: "ended" as const,
+            revision: recorded,
+            result: questions
+              ? "recorded the answers on the questions revision"
+              : "recorded the answers on the board",
+          }
+        : { kind: "phase" as const, phase: "planning again" }),
+      at,
+    }));
+    await this.#writeStatus(step, "status-answers", trigger.issue, {
+      status: { repo, board: loaded.board, sha: recorded, branch, approval: null },
+      now: notesNow,
     });
     if (questions) {
       // Every design question has a writer's answer: the tasks run plans them, in a run of its
@@ -4008,7 +4140,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
               trigger.issue,
               botLogin,
               marker,
-              renderTasksNotStarted(marker),
+              renderAsk(marker, tasksNotStartedAsk()),
             );
             log("tasks-not-started", { runId, url }, "warn");
           } catch (error) {
@@ -4993,25 +5125,15 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     if (shown !== null) {
       // The status comment shows the new board and its amends at once; the reconcile's advance
       // renders it again with what it starts.
-      await step.do(`${name}-status`, GITHUB_RETRY, async () => {
-        const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-        return upsertMarkedComment(
-          github,
-          this.#repo,
-          issue,
-          botLogin,
-          statusMarker(issue),
-          (comments) =>
-            renderStatus({
-              repo,
-              board: shown.board,
-              sha: shown.approvedSha,
-              branch: planBranch(issue),
-              approval: shown.approval,
-              build: { status: shown.status, tip: shown.tip },
-              links: this.#statusLinks(comments, ownLogins, issue),
-            }),
-        );
+      await this.#writeStatus(step, `${name}-status`, issue, {
+        status: {
+          repo,
+          board: shown.board,
+          sha: shown.approvedSha,
+          branch: planBranch(issue),
+          approval: shown.approval,
+          build: { status: shown.status, tip: shown.tip },
+        },
       });
     }
     return drained;
@@ -5091,6 +5213,13 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     }
 
     await step.do("plan-started", () => this.agent.planStarted(runId));
+    await this.#recordStatus(step, "status-start", (at) => ({
+      runId,
+      agent: "plan",
+      kind: "started",
+      phase: "planning the tasks",
+      at,
+    }));
     await this.#planningLabel(step, runId, trigger.issue, "on");
     return this.#planFrom(step, runId, trigger.issue, {
       direction: loaded.direction,
@@ -5319,8 +5448,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
    * sets `plan: building`, removes a recorded `plan: stop`, renders the status comment from the
    * new status, and posts the notices a writer must act on. Level-triggered: everything
    * is read again from GitHub, and the trigger only says why it ran. A board that fails the
-   * factory's checks now is on hold: nothing starts, and a comment says why, since a status is
-   * never written beside a board that fails them (`writeStatus()`).
+   * factory's checks now is on hold: nothing starts, and a short ask says why, with one line per
+   * reason the board's last re-plan recorded, since a status is never written beside a board that
+   * fails them (`writeStatus()`), and its Plan changes lines cannot show.
    */
   async #advance(
     step: ThinkWorkflowStep,
@@ -5352,7 +5482,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       const problem = (reason: string, details: string[] = []) => {
         if (closed) return skip("the issue is not open", true);
         log("advance-problem", { runId, issue, reason, details }, "warn");
-        return { kind: "problem" as const, reason, details };
+        // The reasons the board's last re-plan recorded, which the on-hold ask lists: the status
+        // comment's Plan changes lines cannot show while no status is written.
+        return {
+          kind: "problem" as const,
+          reason,
+          details,
+          reasons: changeReasons(readChanges("board" in read ? read.board : null)),
+        };
       };
       const { data: issueData } = await github.rest.issues.get({
         ...this.#repo,
@@ -5765,17 +5902,43 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     await this.#registry(step, runId, issue, advanced);
     if (advanced.kind === "skip") return { status: "skipped", reason: advanced.reason };
     if (advanced.kind === "problem") {
+      // The on-hold comment stopped: its notice is a short ask now, and `status.json` holds no
+      // reason, so the step compares its text with the last on-hold ask's and posts again only
+      // when it differs.
       const comment = await step.do("advance-problem", GITHUB_RETRY, async () => {
         const { github, botLogin } = await connectApp(this.#creds, this.#repo);
         await removeLabels(github, this.#repo, issue, [PLAN_LABELS.building.name]);
-        return upsertMarkedComment(
-          github,
-          this.#repo,
-          issue,
-          botLogin,
-          problemMarker(issue),
-          renderProblem({ issue, runId, reason: advanced.reason, details: advanced.details }),
+        const marker = runMarker(`${runId}-on-hold`);
+        const body = renderAsk(
+          marker,
+          onHoldAsk({
+            reason: advanced.reason,
+            details: advanced.details,
+            // A problem cached before the deploy that added the reasons has none.
+            reasons: advanced.reasons ?? [],
+          }),
         );
+        const comments = await github.paginate(github.rest.issues.listComments, {
+          ...this.#repo,
+          issue_number: issue,
+          per_page: 100,
+        });
+        const last = comments
+          .filter(
+            (comment) =>
+              comment.user?.login === botLogin && askKind(comment.body ?? "") === "on-hold",
+          )
+          .at(-1);
+        // The ask's own text, without the run marker the last one carried: the same words say
+        // nothing new, whatever run wrote them.
+        const text = (body: string): string => body.split("\n").slice(1).join("\n");
+        if (last !== undefined && text(last.body ?? "") === text(body)) {
+          log("advance-problem-unchanged", { runId, issue, comment: last.id });
+          return last.html_url;
+        }
+        const url = await upsertMarkedComment(github, this.#repo, issue, botLogin, marker, body);
+        log("advance-problem", { runId, issue, reason: advanced.reason, url });
+        return url;
       });
       return { status: "on-hold", reason: advanced.reason, comment };
     }
@@ -5882,33 +6045,24 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         }
       }
     });
-    const statusUrl = await step.do("advance-status", GITHUB_RETRY, async () => {
-      const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-      const view = await this.#statusView(github, issue, advanced.board, ownLogins);
-      return upsertMarkedComment(
-        github,
-        this.#repo,
-        issue,
-        botLogin,
-        statusMarker(issue),
-        renderStatus({
-          repo,
-          board: advanced.board,
-          sha: advanced.approvedSha,
-          branch,
-          approval: advanced.approval,
-          build: { status: advanced.status, tip: advanced.tip },
-          links: view.links,
-          unread: view.unread,
-        }),
-      );
-    });
     const notices = advanced.actions
       .filter((action): action is { kind: "notify"; notice: Notice } => action.kind === "notify")
       .map((action) => action.notice);
     // A done board asks no one: advance-close below says so and closes the issue.
     const asks = openAsks(advanced.status);
     const shown = asks.length > 0 ? asks : notices.filter((notice) => notice.kind !== "done");
+    const statusUrl = await this.#writeStatus(step, "advance-status", issue, {
+      status: {
+        repo,
+        board: advanced.board,
+        sha: advanced.approvedSha,
+        branch,
+        approval: advanced.approval,
+        build: { status: advanced.status, tip: advanced.tip },
+      },
+      // The Now line says what the ask below says, in the same words.
+      now: shown.length > 0 ? { text: noticesNow(shown.length) } : null,
+    });
     if (notices.length > 0 && shown.length > 0) {
       // A new comment notifies; it lists every ask still open, so the earlier one can go.
       const url = await step.do("advance-notices", GITHUB_RETRY, async () => {

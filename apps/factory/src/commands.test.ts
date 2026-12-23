@@ -14,7 +14,11 @@ import { FIX_COMMAND } from "./fix-command.ts";
 import { PLAN_COMMAND, parsePlanCommand, planCommandText } from "./plan/amend-command.ts";
 import { PLAN_BOX_TEXT, questionLine, taskLine } from "./plan/answers.ts";
 import { MAX_TASKS } from "./plan/board.ts";
-import { renderAnswerNotes, renderCarryRefused } from "./plan/report.ts";
+import { answerNotesAsk } from "./plan/report.ts";
+import { renderAsk } from "./plan/report.ts";
+import { askKind } from "./plan/asks.ts";
+import { renderCarryRefused } from "./plan/report.ts";
+import { runMarker } from "./plan/report.ts";
 import { IMPLEMENT_LABEL, PLAN_LABELS, doneLabel, personBuildLineText } from "./plan/webhook.ts";
 import { MERGE_COMMAND, MERGE_LABEL, REBASE_SKIP_LABEL } from "./rebase/webhook.ts";
 import { REVIEW_COMMAND, SKIP_LABEL as REVIEW_SKIP_LABEL } from "./review/webhook.ts";
@@ -235,23 +239,29 @@ describe("PERSON_TEXTS", () => {
     expect(where).not.toContain("factory/build-<");
   });
 
-  it("says a refused answer or feedback gets a notes comment, never silence", () => {
+  it("says a refused answer or feedback gets a short ask, never silence", () => {
     for (const text of [PLAN_BOX_TEXT, questionLine("qN"), taskLine("tNN")]) {
       const refusal = entry(text).refusal;
       expect(refusal).not.toContain("silence");
-      expect(refusal).toContain("a notes comment in the factory's own words");
-      expect(refusal).toContain(`\`${renderAnswerNotes.name}()\``);
+      expect(refusal).toContain("a short ask in the factory's own words");
+      expect(refusal).toContain(`\`${answerNotesAsk.name}()\``);
       expect(refusal).toContain("not record");
+      // The run-note comments stopped: no text promises one.
+      expect(refusal).not.toContain("notes comment");
     }
-    // A tick is undone by the next render, and the answer run posts the notes comment itself.
+    // A tick is undone by the next render, and the answer run posts the ask itself.
     for (const text of [PLAN_BOX_TEXT, questionLine("qN"), taskLine("tNN")]) {
       expect(entry(text).refusal).toContain(
         "a tick that is not recorded is also undone on the next render",
       );
     }
-    const notes = renderAnswerNotes("<!-- marker -->", ["no answer below the quote"]);
-    expect(notes).toContain("Some answers or task feedback were not recorded");
-    expect(notes).toContain("no answer below the quote");
+    const ask = renderAsk(
+      runMarker("plan-42-x-answers"),
+      answerNotesAsk(["no answer below the quote"]),
+    );
+    expect(ask).toContain("Needs a writer: some answers or task feedback were not recorded");
+    expect(ask).toContain("no answer below the quote");
+    expect(askKind(ask)).toBe("run-note");
   });
 
   it("says feedback alone re-plans only the tasks it names, and a broader change is refused", () => {
