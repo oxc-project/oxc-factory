@@ -477,6 +477,13 @@ const configFields = {
       fast_path_paths: z.array(areaPattern).min(1).max(MAX_LIST).nullable().default(null),
       /** How many unfinished fast-path boards may be open at once; absent, no cap. */
       fast_path_max_open: z.number().int().min(1).max(20).nullable().default(null),
+      /**
+       * With it false, a feature request whose author can push gets its labels, but no comment and
+       * no assignee. A command run still comments.
+       */
+      comment_on_writer_features: z.boolean().default(true),
+      /** With it false, triage assigns nobody, and the comment says a maintainer decides. */
+      assign_owners: z.boolean().default(true),
       /** Triage and record on the website, writing nothing to GitHub. */
       shadow: z.boolean().default(false),
       /**
@@ -492,6 +499,8 @@ const configFields = {
       fast_path: false,
       fast_path_paths: null,
       fast_path_max_open: null,
+      comment_on_writer_features: true,
+      assign_owners: true,
       shadow: false,
       skill: TRIAGE_SKILL_FOLDER,
     })),
