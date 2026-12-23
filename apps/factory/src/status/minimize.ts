@@ -9,6 +9,7 @@
  * is left as it is: a closed one moves on no event (Q2 a).
  */
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
+import { BUILDS_MARKER_PREFIX, PROGRESS_MARKER_PREFIX } from "../build/progress.ts";
 import type { Octokit } from "../github.ts";
 import { MAX_MINIMIZED, askKind } from "../plan/asks.ts";
 import { isFailureNoticeComment, isProblemComment, isRunNoteComment } from "../plan/report.ts";
@@ -35,7 +36,26 @@ export const MINIMIZE_TESTS: readonly MinimizeTest[] = [
   isProblemComment,
   isRunNoteComment,
   isFailureNoticeComment,
+  isBuildsComment,
+  isProgressComment,
 ];
+
+/**
+ * The issue's builds comment, which the build stopped writing when it reported to the issue's
+ * owner instead (t04): its rows and fix-round lines are the owner's now. Its marker carries the
+ * issue, so the test is its prefix.
+ */
+function isBuildsComment(body: string): boolean {
+  return body.startsWith(BUILDS_MARKER_PREFIX);
+}
+
+/**
+ * A per-task progress comment, which the build stopped writing before the builds comment. Its
+ * marker carries the issue and the task, so the test is its prefix.
+ */
+function isProgressComment(body: string): boolean {
+  return body.startsWith(PROGRESS_MARKER_PREFIX);
+}
 
 /** The parts of a comment a write reads: who wrote it, what it holds, and its ids. */
 export interface StatusComment {

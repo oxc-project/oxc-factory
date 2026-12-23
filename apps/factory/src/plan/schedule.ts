@@ -6,6 +6,7 @@
  * only delays work, and the caps below are enforced here. The scheduler (the plan agent's
  * `advance` run) gathers the facts and does the actions in steps.
  */
+import type { ReviewHandover } from "../build/outcome.ts";
 import type { FailureWhy } from "../build/progress.ts";
 import type { CheckState } from "../filing/report.ts";
 import type { FixRefusal } from "../fix-command.ts";
@@ -96,6 +97,13 @@ export type RunOutcome =
        * The scheduler closes the task as done, with no pull request to review.
        */
       alreadyOnMain?: { commits: string[] };
+      /**
+       * What the build's request-review step did, once its pull request was open (`ReviewHandover`
+       * in `build/outcome.ts`): the scheduler keeps it with the run, so a later task re-asks a
+       * review that never started (t07). Absent on a run that opened no pull request, and on one
+       * recorded before it was kept.
+       */
+      reviewRequest?: ReviewHandover;
     }
   | {
       kind: "failed";

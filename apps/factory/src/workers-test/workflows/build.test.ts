@@ -23,12 +23,25 @@ import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { BOARD_BUDGET_MS } from "../../plan/schedule.ts";
 import type { BuildStatus, TaskStatus } from "../../plan/status.ts";
 import { NO_POLICY } from "../../policy.ts";
-import { SELF_REVIEW_STEP_BUDGET, SELF_REVIEW_TURN_MS } from "../../build/budget.ts";
+import {
+  MAX_CONTINUATIONS,
+  SELF_REVIEW_STEP_BUDGET,
+  SELF_REVIEW_TURN_MS,
+} from "../../build/budget.ts";
+import { buildsMarker } from "../../build/progress.ts";
+import type { ReviewAgent } from "../../review/agent.ts";
 import type { BuildTrigger } from "../../build/trigger.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
 import { fakeModel, systemText } from "../fakes/model.ts";
-import { reset, setupFakes, startRun, teardownFakes, type RunModifier } from "../fakes/runs.ts";
+import {
+  reset,
+  setupFakes,
+  startRun,
+  teardownFakes,
+  trackAll,
+  type RunModifier,
+} from "../fakes/runs.ts";
 
 /** The progress writes and the hand-back, best-effort GitHub writes that start plan runs. */
 async function mockWrites(m: RunModifier): Promise<void> {
@@ -662,6 +675,172 @@ describe("the build agent's run", () => {
     }
   }, 60_000);
 
+  it("reports its stages to the issue's owner and its start and end to the pull request's", async () => {
+    fakeSandbox().scriptPrepare({ headSha: head });
+    scriptChange();
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+    // The plan runs each stage's advance starts are tracked, and their GitHub writes mocked, so
+    // they never outlive the test.
+    const plans = await trackAll("PLAN_WORKFLOW", async (m) => {
+      for (const name of ["advance-labels", "advance-closing", "advance-status", "minimize-asks"]) {
+        await m.mockStepResult({ name }, "mocked");
+      }
+    });
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-events",
+      params: TRIGGER,
+      modify: async (m) => {
+        await m.mockStepResult({ name: "load-task" }, loaded());
+        await m.mockStepResult(
+          { name: "pull-request" },
+          { status: "pr-opened", pr: PR, url: `https://github.test/pull/${PR}` },
+        );
+        // The progress steps run for real; the review hand-over and the hand-back are mocked.
+        for (const name of [
+          "progress-verifying",
+          "progress-fixing-gate",
+          "progress-verifying-again",
+          "progress-self-reviewing",
+          "progress-opening-pr",
+          "request-review",
+          "hand-back",
+        ]) {
+          await m.mockStepResult({ name }, "mocked");
+        }
+      },
+    });
+    try {
+      // The stage's own line, while the run goes: its task, its phase, its turn and its limit.
+      await run.step("progress-implementing");
+      const state = await runInDurableObject(
+        planAgent(`${REPO}#${ISSUE}`),
+        async (one) => await one.statusState(),
+      );
+      const reported = state.runs.find((one) => one.runId === "build-124-t05-events");
+      expect(reported).toMatchObject({
+        task: TASK.id,
+        issue: ISSUE,
+        phase: "implementing",
+        turn: 1,
+        turns: MAX_CONTINUATIONS + 1,
+        ended: false,
+      });
+      await run.waitForStatus("complete");
+      // No builds comment: the rows are the issue's status comment's now.
+      const comments = fakeGitHub().issue(ISSUE)?.comments ?? [];
+      expect(comments.some((comment) => comment.body.startsWith(buildsMarker(ISSUE)))).toBe(false);
+      // Its end, once recorded, with the same task and issue.
+      const after = await runInDurableObject(
+        planAgent(`${REPO}#${ISSUE}`),
+        async (one) => await one.statusState(),
+      );
+      expect(after.runs.find((one) => one.runId === "build-124-t05-events")).toMatchObject({
+        task: TASK.id,
+        issue: ISSUE,
+        phase: "ended",
+        ended: true,
+      });
+      // The pull request's owner was told of the first build's start and end: Built from shows
+      // the issue and the task, and never a fix round.
+      const pull = await runInDurableObject(
+        (env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>).getByName(`${REPO}#${PR}`),
+        async (one) => await one.statusState(),
+      );
+      const built = pull.runs.find((one) => one.runId === "build-124-t05-events");
+      expect(built).toMatchObject({
+        task: TASK.id,
+        issue: ISSUE,
+        round: null,
+        ended: true,
+      });
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
+  it("reports a fix round's events to the pull request's owner too, with the round and why", async () => {
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: PR_HEAD, [PR_HEAD]: PR_HEAD },
+    });
+    scriptChange();
+    fakeModel().answer({ toolCalls: [{ name: "think_final_answer", args: REPORT }] });
+    const plans = await trackAll("PLAN_WORKFLOW", async (m) => {
+      for (const name of ["advance-labels", "advance-closing", "advance-status", "minimize-asks"]) {
+        await m.mockStepResult({ name }, "mocked");
+      }
+    });
+    const trigger: BuildTrigger = {
+      issue: ISSUE,
+      task: TASK.id,
+      kind: "fix",
+      attempt: 2,
+      round: 1,
+      cause: "review",
+      pr: PR,
+      head: PR_HEAD,
+      board: BOARD,
+    };
+    const fix = {
+      cause: "review",
+      pr: PR,
+      head: PR_HEAD,
+      review: { summary: "Fix the note.", findings: [] },
+    };
+    const run = await startRun({
+      workflow: "BUILD_WORKFLOW",
+      agent: { binding: "BUILD_AGENT", name: `oxc-project/oxc-factory#${ISSUE}/${TASK.id}` },
+      id: "build-124-t05-a2-f1-events",
+      params: trigger,
+      modify: async (m) => {
+        await m.mockStepResult({ name: "load-task" }, loaded(fix));
+        await m.mockStepResult(
+          { name: "pull-request" },
+          { status: "pr-opened", pr: PR, url: `https://github.test/pull/${PR}` },
+        );
+        for (const name of [
+          "progress-verifying",
+          "progress-fixing-gate",
+          "progress-verifying-again",
+          "progress-self-reviewing",
+          "progress-opening-pr",
+          "request-review",
+          "hand-back",
+        ]) {
+          await m.mockStepResult({ name }, "mocked");
+        }
+      },
+    });
+    try {
+      await run.waitForStatus("complete");
+      // The pull request's owner shows the round, why it ran, and the issue and task it built.
+      const pull = await runInDurableObject(
+        (env.REVIEW_AGENT as DurableObjectNamespace<ReviewAgent>).getByName(`${REPO}#${PR}`),
+        async (one) => await one.statusState(),
+      );
+      expect(pull.runs.find((one) => one.runId === "build-124-t05-a2-f1-events")).toMatchObject({
+        task: TASK.id,
+        issue: ISSUE,
+        round: 1,
+        why: "the review's findings",
+      });
+      // And so does the issue's owner: the Rebuilds line is the issue's.
+      const state = await runInDurableObject(
+        planAgent(`${REPO}#${ISSUE}`),
+        async (one) => await one.statusState(),
+      );
+      expect(state.runs.find((one) => one.runId === "build-124-t05-a2-f1-events")).toMatchObject({
+        round: 1,
+        why: "the review's findings",
+        ended: true,
+      });
+    } finally {
+      await run.dispose();
+      await plans.dispose();
+    }
+  }, 120_000);
   it("runs the repository's configured check", async () => {
     // A default branch whose environment file sets the check verify runs.
     const github = fakeGitHub();

@@ -6,9 +6,50 @@
  */
 import type { RunOutcome } from "../plan/schedule.ts";
 
+/**
+ * What the build's request-review step did with the pull request it opened or pushed to: the review
+ * agent started a review, queued one behind its own run, found the run it already had (a retried
+ * step), dropped the trigger, or the step gave up; or the repository turns the review agent off.
+ * `handed` is an answer the build cannot read, which counts as handed over and never as a failure
+ * (a mocked step, a changed queue). The scheduler keeps it with the run's outcome, so a later task
+ * re-asks a review that never started (t07).
+ */
+export type ReviewHandover =
+  | "started"
+  | "queued"
+  | "duplicate"
+  | "dropped"
+  | "failed"
+  | "off"
+  | "handed";
+
+/**
+ * The handover the review agent's `enqueue()` answered, as the build reads it: its disposition
+ * when it is one the build knows, and `handed` for any other answer, which is never a failure.
+ */
+export function handoverOf(answer: unknown): ReviewHandover {
+  const disposition = (answer as { disposition?: unknown } | null | undefined)?.disposition;
+  switch (disposition) {
+    case "started":
+    case "queued":
+    case "duplicate":
+    case "dropped":
+      return disposition;
+    default:
+      return "handed";
+  }
+}
+
 /** A run's own record of how it ended. `ms` is its sandbox time, from prepare to its end. */
 export type BuildResult =
-  | { status: "pr-opened"; pr: number; url: string; ms: number }
+  | {
+      status: "pr-opened";
+      pr: number;
+      url: string;
+      ms: number;
+      /** What the request-review step did, once the pull request was open. Absent before it ran. */
+      reviewRequest?: ReviewHandover;
+    }
   /** A draft task's diff, posted as comment `comment` on the issue; nothing was committed. */
   | { status: "drafted"; comment: number; url: string; ms: number }
   /**
@@ -59,7 +100,13 @@ const ACTIVE = new Set(["queued", "running", "paused", "waiting", "waitingForPau
  */
 export function runOutcome(recorded: BuildResult | null, live: LiveRun): RunOutcome {
   if (recorded) {
-    if (recorded.status === "pr-opened") return { kind: "succeeded", ms: recorded.ms };
+    if (recorded.status === "pr-opened") {
+      return {
+        kind: "succeeded",
+        ms: recorded.ms,
+        ...(recorded.reviewRequest === undefined ? {} : { reviewRequest: recorded.reviewRequest }),
+      };
+    }
     if (recorded.status === "drafted") {
       return { kind: "succeeded", ms: recorded.ms, drafted: true };
     }

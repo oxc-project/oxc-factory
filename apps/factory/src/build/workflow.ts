@@ -112,19 +112,21 @@ import {
 } from "./budget.ts";
 import { coveredComment, renderCovered } from "./covered.ts";
 import { draftComments, hasFactoryMarker, renderDraft } from "./draft.ts";
-import { retryAfterError, sandboxMs, type BuildResult } from "./outcome.ts";
+import {
+  handoverOf,
+  retryAfterError,
+  sandboxMs,
+  type BuildResult,
+  type ReviewHandover,
+} from "./outcome.ts";
 import {
   implementerReason,
   noReportPhrase,
   pathList,
+  progressEvents,
   promptCause,
   tooBigPhrase,
-  buildsComment,
-  buildsMarker,
-  buildsVersion,
-  renderBuilds,
   runBase,
-  type TaskBuilds,
   websiteUrl,
   type FailureWhy,
   type ProgressEnd,
@@ -233,6 +235,11 @@ type LoadedTask =
       /** For a `fix` trigger, what the round fixes; set by `#loadFix()` in load-task. */
       fix: FixRequest | null;
       /**
+       * A writer's `/fix` comment's author, as load-task read them live: the round's Rebuilds line
+       * links the comment and its author. Absent on every other round, and on one that read none.
+       */
+      fixBy?: string | null;
+      /**
        * Whether the task is the board's last (`closingPull()`): its pull request's body then ends
        * with `Closes #<issue>`, a fix round's rewrite included.
        */
@@ -303,9 +310,6 @@ function turnEndOf(outcome: BuildReport | InvalidReport | null): TurnEnd {
 const sandboxLostEnd = (): Ended =>
   failed("its sandbox stopped during the implementer's turn", true, { kind: "sandbox-lost" });
 
-/** Most writes of the builds comment one progress step makes before it leaves it to the next. */
-const BUILDS_WRITES = 3;
-
 /**
  * Progress writes: a few quick tries, then the build goes on without them. A step, so a replay
  * never writes again what it wrote.
@@ -329,8 +333,13 @@ interface Progress {
    * review's or a writer's round. Null until then, and for a run that never reached prepare.
    */
   baseSha: string | null;
-  /** The approved board's task ids, once load-task read it, whose sections the builds comment shows. */
+  /** The approved board's task ids, once load-task read it. */
   tasks: string[];
+  /**
+   * The author of the `/fix` comment a writer's round answers, as load-task read them live
+   * (`LoadedTask.fixBy`): the round's Rebuilds line links the comment and its author.
+   */
+  fixBy: string | null;
 }
 
 /**
@@ -369,6 +378,9 @@ const GATE_TURN_MS = 60 * 60 * 1000;
 
 /** A verify step's limit: the largest check (`MAX_CHECK_MS`, 60 minutes) and room to record it. */
 const VERIFY_STEP_TIMEOUT = "65 minutes";
+
+/** `VERIFY_STEP_TIMEOUT` in milliseconds, which a verify round's line names as its limit. */
+const VERIFY_ROUND_MS = 65 * 60 * 1000;
 
 /** Whether `step` is one of the build's `step.prompt` steps, whose errors carry the agent's text. */
 function isPromptStep(step: string | null): boolean {
@@ -427,13 +439,25 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       title: null,
       baseSha: null,
       tasks: [],
+      fixBy: null,
     };
     let result: BuildResult | null = null;
     let failure: { error: unknown } | null = null;
     try {
       const ended = await this.#build(trigger, runId, step, clock, progress);
-      if (ended.status === "pr-opened") await this.#requestReview(ended.pr, runId, step);
-      result = await this.#record(step, "record", runId, clock, ended, aliasId(trigger, progress));
+      // What the review agent answered, recorded with the run so a later task re-asks a review
+      // that never started (t07). An answer the build cannot read counts as handed over.
+      const reviewRequest =
+        ended.status === "pr-opened" ? await this.#requestReview(ended.pr, runId, step) : null;
+      result = await this.#record(
+        step,
+        "record",
+        runId,
+        clock,
+        ended,
+        aliasId(trigger, progress),
+        reviewRequest,
+      );
       // A conflict round whose task the default branch already covers has nothing left to merge:
       // the factory closes its pull request, naming the commits that cover the task. A run that
       // could not check the claim leaves the pull request alone: it is a person's to close.
@@ -551,6 +575,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     progress.title = task.title;
     // A load-task result recorded before the ids were kept shows this task alone.
     progress.tasks = loaded.tasks ?? [];
+    // A writer's `/fix` comment's author, read live in load-task: its Rebuilds line links it.
+    progress.fixBy = loaded.fixBy ?? null;
 
     // A fresh conversation: earlier attempts are on GitHub, not in the agent's memory. A step,
     // so a replay never clears a prompt this run already submitted.
@@ -766,7 +792,6 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
             return diff;
           });
 
-    await this.#progress(step, "progress-implementing", progress, { stage: "implementing" });
     const steps = implementStepBudget(task, wide, fix?.cause ?? null, source === "bump");
     // The phase's start, for its continuations' share of the limit.
     const implementAt = await step.do("step-budget", async () => {
@@ -774,6 +799,12 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       return Date.now();
     });
     const limitMs = implementStepMs(fix?.cause ?? null, source === "bump");
+    // The phase's first turn, with the phase's limit: the line says both, so a long phase never
+    // reads as stuck.
+    await this.#progress(step, "progress-implementing", progress, {
+      stage: "implementing",
+      turn: { turn: 1, turns: MAX_CONTINUATIONS + 1, limitAt: implementAt + limitMs },
+    });
     let report: TurnOutcome = await this.#turn(
       step,
       runId,
@@ -848,6 +879,16 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       await step.do(`implement-budget-${turns}`, () =>
         this.agent.setStepBudget(steps, continueOnFallback(shortfalls)),
       );
+      // The continuation is the phase's next turn: its line says so, and its `since` time stays
+      // the phase's, so neither the line nor the stuck-run limit restarts.
+      await this.#progress(step, `progress-implementing-turn-${turns + 1}`, progress, {
+        stage: "implementing",
+        turn: {
+          turn: turns + 1,
+          turns: MAX_CONTINUATIONS + 1,
+          limitAt: implementAt + limitMs,
+        },
+      });
       report = await this.#turn(
         step,
         runId,
@@ -860,7 +901,10 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     // `done` comes only after a report.
     if (!built) throw new Error("the implement phase ended without a report");
     report = built;
-    await this.#progress(step, "progress-verifying", progress, { stage: "verifying" });
+    await this.#progress(step, "progress-verifying", progress, {
+      stage: "verifying",
+      turn: { turn: 1, turns: 2, limitAt: Date.now() + VERIFY_ROUND_MS },
+    });
     // Do not take the agent's word for it.
     let verified: Verified = await step.do("verify", { timeout: VERIFY_STEP_TIMEOUT }, async () => {
       log("build-report", { runId, ...built });
@@ -913,6 +957,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
       if (!gateRanOut && gateReport) report = gateReport;
       await this.#progress(step, "progress-verifying-again", progress, {
         stage: "verifying-again",
+        turn: { turn: 2, turns: 2, limitAt: Date.now() + VERIFY_ROUND_MS },
       });
       const checked = report;
       verified = await step.do("verify-again", { timeout: VERIFY_STEP_TIMEOUT }, async () =>
@@ -1025,6 +1070,7 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         );
         await this.#progress(step, "progress-self-reviewing", progress, {
           stage: "self-reviewing",
+          turn: { turn: 1, turns: 1, limitAt: Date.now() + selfReview.timeoutMs },
         });
         const selfAt: unknown = await step.do("self-review-step-budget", async () => {
           await this.agent.setStepBudget(SELF_REVIEW_STEP_BUDGET);
@@ -1580,7 +1626,19 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           found.refusal === "deleted" || found.refusal === "edited" || found.refusal === "other-pr";
         return gone ? { kind: "superseded", reason } : { kind: "refused", reason };
       }
-      return { ...loaded, fix: { cause, pr, head, request: found.request, report } };
+      // The comment's author, for the round's Rebuilds line: read live, like the request itself.
+      // A round without a comment is no request (`fixCommandRequest()` refused it above).
+      const commentId = trigger.comment;
+      if (commentId === undefined) return { kind: "refused", reason: fixRefusalReason("unnamed") };
+      const { data: comment } = await github.rest.issues.getComment({
+        ...this.#repo,
+        comment_id: commentId,
+      });
+      return {
+        ...loaded,
+        fix: { cause, pr, head, request: found.request, report },
+        fixBy: comment.user?.login ?? null,
+      };
     }
     if (cause === "conflict") {
       // Where the pull request's change starts, from GitHub: the sandbox's shallow clone cannot
@@ -2017,6 +2075,8 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
     clock: Clock,
     ended: Ended,
     alias: string | null,
+    /** What the request-review step did, for a run that opened a pull request. */
+    reviewRequest: ReviewHandover | null = null,
   ): Promise<BuildResult> {
     return step.do(name, GITHUB_RETRY, async () => {
       const ms = sandboxMs(clock.startedAt, Date.now());
@@ -2033,7 +2093,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
                 ? { unchecked_done: true as const }
                 : {}),
             }
-          : { ...ended, ms };
+          : {
+              ...ended,
+              ms,
+              ...(ended.status === "pr-opened" && reviewRequest !== null ? { reviewRequest } : {}),
+            };
       await this.agent.recordResult(runId, result);
       if (alias !== null) await this.agent.recordResult(alias, result);
       log("run-end", { runId, ...result, ...(alias !== null ? { alias } : {}) });
@@ -2042,11 +2106,14 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   }
 
   /**
-   * Records `update` in the task's build agent and shows it in the issue's builds comment, with
-   * every task's runs (`renderBuilds()`): edited by the id the agent keeps, else found by its
-   * marker among the App's comments, else created (`upsertBuildsComment()`). Best effort: a
-   * failed write never fails or retries the build. A step, so a replay never writes again; a
-   * retried step finds the comment it created.
+   * Records `update` in the task's progress record, tells the run's owners, and asks the issue's
+   * plan agent for the advance that writes the line. The issue's owner shows the run's Building row
+   * and, for a fix round, its Rebuilds line; a fix round's events go to the pull request's owner
+   * too, and a first build's start and end once its pull request is open, so its comment shows
+   * Built from and Fix round N running. Only a stage or a turn asks for an advance — the hand-back
+   * writes the end — and `enqueueIfIdle()` never takes a writer's waiting trigger, such as a
+   * `/fix`: when the queue is busy the line shows at the next write. Best effort: a failed write
+   * never fails or retries the build. A step, so a replay never sends what it sent.
    */
   async #progress(
     step: ThinkWorkflowStep,
@@ -2066,51 +2133,47 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
           startedAt: progress.startedAt,
           update,
         });
+        // A run that never reached a stage has no line: its end or a turn changes nothing.
         if (!recorded) return;
-        const { github, botLogin } = await connectApp(this.#creds, this.#repo);
-        // Every task's progress, from each task's build agent, so the comment shows the board's
-        // runs; after the write, read again, and write again if another task's run recorded
-        // meanwhile, so the last writer never leaves the comment behind the agents.
-        const read = () => this.#allProgress(trigger, progress, recorded);
-        let tasks = await read();
-        let id = -1;
-        for (let write = 0; write < BUILDS_WRITES; write++) {
-          id = await upsertBuildsComment(github, this.#repo, {
-            issue: trigger.issue,
-            botLogin,
-            known: write === 0 ? recorded.commentId : id,
-            body: renderBuilds({
-              repo: this.#repository,
-              issue: trigger.issue,
-              tasks,
-              now: Date.now(),
-              website: websiteUrl(this.env.WEBSITE_URL),
-            }),
-          });
-          const again = await read();
-          if (buildsVersion(again) === buildsVersion(tasks)) break;
-          tasks = again;
+        const at = new Date().toISOString();
+        const events = progressEvents({
+          trigger,
+          runId,
+          update,
+          at,
+          fixBy: progress.fixBy,
+        });
+        // The issue's owner: every build run's Building row, and a fix round's Rebuilds line.
+        const plan = await planAgent(this.env, this.#repository, trigger.issue);
+        for (const event of events) await plan.recordStatusEvent(event);
+        const pr = pullOf(trigger, update);
+        if (pr !== null) {
+          // The pull request's owner: a fix round's whole run, and a first build's start and end
+          // once its pull request is open (`Built from`).
+          const review = await reviewAgent(this.env, this.#repository, pr);
+          if (trigger.kind === "build") {
+            await review.recordStatusEvent({
+              ...events[0]!,
+              kind: "started",
+              at: new Date(progress.startedAt).toISOString(),
+            });
+          }
+          for (const event of events) await review.recordStatusEvent(event);
         }
-        if (id === recorded.commentId) return;
-        // A comment the agent did not know yet, which the status comment, rendered by the advance
-        // that started this run, may not link: another advance shows the link now. Before the id
-        // is recorded, so a retry after a failed request asks again; the delivery id, by run and
-        // comment, makes a repeat start nothing new.
+        // The advance writes the line; an end's line is the hand-back's own advance.
+        if ("end" in update) return;
         const advance: PlanTrigger = {
           issue: trigger.issue,
           kind: "advance",
-          deliveryId: `${runId}-progress-${id}`,
+          deliveryId: progressDeliveryId(runId, update),
           reason: "build",
         };
-        const result = await (
-          await planAgent(this.env, this.#repository, trigger.issue)
-        ).enqueue(advance);
-        log("advance-requested", { runId, trigger: advance, ...result });
-        await this.agent.setProgressComment(id);
+        const result = await plan.enqueueIfIdle(advance);
+        log("advance-requested", { runId, trigger: advance, disposition: result });
       })
       .catch(async (error: unknown) => {
-        // Best effort: the build goes on without its progress comment. Logged in a step, so a
-        // replay does not log it again.
+        // Best effort: the build goes on without its line. Logged in a step, so a replay does not
+        // log it again.
         await step
           .do(`${name}-failed`, async () => {
             log("progress-write-failed", { runId, step: name, ...describeError(error) }, "warn");
@@ -2120,46 +2183,23 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
   }
 
   /**
-   * The progress of each task of the board `progress` names, in board order, read from each task's
-   * build agent: this task's as just `recorded`, the others' as they stand, those on the same
-   * approved revision only, so a re-plan's comment shows no run of the replaced board.
-   */
-  async #allProgress(
-    trigger: LegacyBuildTrigger,
-    progress: Progress,
-    recorded: TaskProgress,
-  ): Promise<TaskBuilds[]> {
-    const ids = progress.tasks.includes(trigger.task) ? progress.tasks : [trigger.task];
-    const tasks: TaskBuilds[] = [];
-    for (const task of ids) {
-      const record =
-        task === trigger.task
-          ? await this.agent.readProgress()
-          : await (
-              await buildAgent(this.env, this.#repository, trigger.issue, task)
-            ).readProgress();
-      const shown = record ?? (task === trigger.task ? recorded : null);
-      if (!shown || shown.runs.length === 0) continue;
-      if ((shown.approvedSha ?? null) !== (recorded.approvedSha ?? null)) continue;
-      tasks.push({ task, progress: shown });
-    }
-    return tasks;
-  }
-
-  /**
    * Hands the pull request to the review agent with a `build` trigger named after its head commit,
    * so a retried step finds its run instead of starting another. The review agent records its
    * verdict for the scheduler and advances the board when it ends (and again when it merges), since
    * the relay skips the App's own events. Best effort: a `/review` from a writer reviews it too.
    */
-  async #requestReview(pr: number, runId: string, step: ThinkWorkflowStep): Promise<void> {
-    await step
-      .do("request-review", GITHUB_RETRY, async () => {
+  async #requestReview(
+    pr: number,
+    runId: string,
+    step: ThinkWorkflowStep,
+  ): Promise<ReviewHandover> {
+    return await step
+      .do("request-review", GITHUB_RETRY, async (): Promise<ReviewHandover> => {
         const { github } = await connectApp(this.#creds, this.#repo);
         // Only where the repository leaves the review agent on, read live in this step.
         if (!(await agentServes(github, this.env, this.#repository, "review", runId))) {
           log("review-not-requested", { runId, pr, reason: "the repository turns review off" });
-          return;
+          return "off";
         }
         const { data } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
         const trigger: ReviewTrigger = {
@@ -2169,9 +2209,11 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         };
         const result = await (await reviewAgent(this.env, this.#repository, pr)).enqueue(trigger);
         log("review-requested", { runId, trigger, ...result });
+        return handoverOf(result);
       })
-      .catch(() => {
+      .catch((): ReviewHandover => {
         // The step's own error is recorded with the run; the build still records its pull request.
+        return "failed";
       });
   }
 
@@ -2269,6 +2311,25 @@ export class BuildWorkflow extends ThinkWorkflow<BuildAgent, LegacyBuildTrigger>
         // The step's own error is recorded with the run; the next advance reads the same.
       });
   }
+}
+
+/**
+ * The pull request a run's status events go to, when it has one: a fix round's own, or a first
+ * build's once its pull request is open. Null for a first build before that.
+ */
+function pullOf(trigger: LegacyBuildTrigger, update: ProgressUpdate): number | null {
+  if (trigger.kind === "fix") return trigger.pr;
+  return "end" in update && update.end.kind === "pr-opened" ? update.end.pr : null;
+}
+
+/**
+ * The delivery id of the advance a stage or a turn asks for: the run, the stage and the turn, so a
+ * retried step finds its advance and a later turn's is its own.
+ */
+function progressDeliveryId(runId: string, update: ProgressUpdate): string {
+  if (!("stage" in update)) return `${runId}-end`;
+  const turn = update.turn;
+  return turn === undefined ? `${runId}-${update.stage}` : `${runId}-${update.stage}-t${turn.turn}`;
 }
 
 /**
@@ -2468,52 +2529,4 @@ async function coveringCommitsAt(
     perPath.push(data.map((commit) => commit.sha));
   }
   return coveringCommits(perPath, input.listed);
-}
-
-/**
- * Writes the issue's builds comment: by `known`, the id the build agent kept, unless that comment
- * is gone or is not the App's builds comment; else the App's oldest builds comment
- * (`buildsComment()`, which `progressComments()` links too); else a new one. When two runs
- * created one at once, the newer is deleted after a fresh read, so every writer settles on the
- * oldest. Returns its id.
- */
-async function upsertBuildsComment(
-  github: Octokit,
-  ref: RepoRef,
-  input: { issue: number; botLogin: string; known: number | null; body: string },
-): Promise<number> {
-  const { issue, botLogin, known, body } = input;
-  const marker = buildsMarker(issue);
-  if (known !== null) {
-    try {
-      const { data } = await github.rest.issues.getComment({ ...ref, comment_id: known });
-      // Only the current App's: an App cannot edit another App's comment, so a former App's builds
-      // comment is left as it was, and the current App writes its own.
-      if (data.user?.login === botLogin && data.body?.startsWith(marker)) {
-        await github.rest.issues.updateComment({ ...ref, comment_id: known, body });
-        return known;
-      }
-    } catch (error) {
-      if ((error as { status?: unknown }).status !== 404) throw error;
-    }
-  }
-  const list = () =>
-    github.paginate(github.rest.issues.listComments, {
-      ...ref,
-      issue_number: issue,
-      per_page: 100,
-    });
-  const existing = buildsComment(await list(), [botLogin], issue);
-  if (existing) {
-    await github.rest.issues.updateComment({ ...ref, comment_id: existing.id, body });
-    return existing.id;
-  }
-  const { data } = await github.rest.issues.createComment({ ...ref, issue_number: issue, body });
-  const oldest = buildsComment(await list(), [botLogin], issue);
-  if (oldest && oldest.id !== data.id) {
-    await github.rest.issues.deleteComment({ ...ref, comment_id: data.id });
-    await github.rest.issues.updateComment({ ...ref, comment_id: oldest.id, body });
-    return oldest.id;
-  }
-  return data.id;
 }

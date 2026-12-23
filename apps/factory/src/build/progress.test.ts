@@ -1,31 +1,23 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   MAX_KEPT_RUNS,
-  MAX_PROGRESS_CHARS,
   MAX_SHOWN_PATHS,
-  MAX_SHOWN_RUNS_PER_TASK,
-  applyProgress,
-  duration,
   MAX_REASON_CHARS,
+  applyProgress,
+  buildsMarker,
   doneProblemPhrase,
   failurePhrase,
   implementerReason,
   pathList,
-  promptCause,
-  progressComments,
+  progressEvents,
   progressMarker,
-  buildsComment,
-  buildsMarker,
-  buildsTaskMarker,
-  buildsTasks,
-  buildsVersion,
-  renderBuilds,
+  promptCause,
   runBase,
   runBaseOf,
   websiteUrl,
   type TaskProgress,
 } from "./progress.ts";
-import { MAX_TASKS } from "../plan/board.ts";
+import { implementStepMs, MAX_CONTINUATIONS } from "./budget.ts";
 import type { BuildTrigger } from "./trigger.ts";
 
 const REPO = "oxc-project/oxc-factory";
@@ -177,270 +169,130 @@ describe("applyProgress", () => {
   });
 });
 
-describe("renderBuilds", () => {
-  const render = (progress: TaskProgress, website: string | null = null) =>
-    renderBuilds({
-      repo: REPO,
-      issue: 43,
-      tasks: [{ task: "t01", progress }],
-      now: T0 + 15 * MIN,
-      website,
-    });
-
-  it("shows the running step, its start and the time so far", () => {
-    const progress = apply(
-      apply(null, { stage: "preparing" })!,
-      { stage: "implementing" },
-      {
-        now: T0 + 3 * MIN,
-      },
-    )!;
-    const body = render(progress);
-    expect(body.startsWith(buildsMarker(43))).toBe(true);
-    expect(body).toContain(`${buildsTaskMarker("t01")}\n**\`t01\`** Add the thing\n`);
-    expect(body).toContain(
-      "- **Attempt 1**, started 2026-12-08 10:02 UTC: implementing the task since 10:05 UTC; 3 min in at 10:05 UTC.",
-    );
-    expect(body).toContain("<sub>Updated 2026-12-08 10:17 UTC</sub>");
-    expect(body).not.toContain("The factory edits this comment");
-  });
-
-  it("links the website's run page when it has one", () => {
-    const body = render(apply(null, { stage: "preparing" })!, "https://site.example");
-    expect(body).toContain("([log](https://site.example/agents/build/runs/build-43-t01-a1))");
-  });
-
-  it("shows a section per task that has run, in the order given", () => {
-    const one = apply(null, { stage: "preparing" })!;
-    const two = apply(null, { stage: "implementing" }, { title: "Second" })!;
-    const body = renderBuilds({
-      repo: REPO,
-      issue: 43,
-      tasks: [
-        { task: "t02", progress: two },
-        { task: "t03", progress: { ...one, runs: [] } },
-        { task: "t01", progress: one },
-      ],
-      now: T0,
-      website: null,
-    });
-    expect(buildsTasks(body, 43)).toEqual(["t02", "t01"]);
-    expect(buildsTasks(body, 44)).toEqual([]);
-  });
-
-  it("fits every task's longest run within the budget", () => {
-    const long = Array.from({ length: 10 }, (_, index) => `${index}${"p".repeat(300)}`);
-    let progress: TaskProgress | null = null;
-    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS_PER_TASK; attempt++) {
-      const runId = `run-${attempt}`;
-      progress = apply(progress, { stage: "verifying" }, { runId });
-      progress = apply(
-        progress,
-        {
-          end: {
-            kind: "failed",
-            retry: false,
-            why: { kind: "area", outside: pathList(long), links: pathList(long) },
-          },
-        },
-        { runId, title: "t".repeat(500) },
-      );
-    }
-    const tasks = Array.from({ length: MAX_TASKS }, (_, index) => ({
-      task: `t${String(index + 1).padStart(2, "0")}`,
-      progress: progress!,
-    }));
-    const body = renderBuilds({ repo: REPO, issue: 43, tasks, now: T0, website: null });
-    expect(body.length).toBeLessThanOrEqual(MAX_PROGRESS_CHARS);
-    expect(buildsTasks(body, 43)).toHaveLength(MAX_TASKS);
-    expect(body).toMatch(/^- \d+ earlier runs$/m);
-  });
-
-  it("shows a fix round's own phrases and the pull request it pushed to", () => {
-    const started = apply(null, { stage: "implementing" }, { trigger: fix, runId: "f" })!;
-    expect(render(started)).toContain(
-      "- **Attempt 1, fix round 2 (review findings)**, started 2026-12-08 10:02 UTC: fixing the review's findings since 10:03 UTC",
-    );
-    const ended = apply(
+describe("a phase's turns", () => {
+  it("records a turn of the stage the run is in, and keeps when the stage started", () => {
+    const started = apply(null, { stage: "implementing" })!;
+    const limitAt = T0 + implementStepMs();
+    const turned = apply(
       started,
-      { end: { kind: "pr-opened", pr: 70 } },
-      {
-        trigger: fix,
-        runId: "f",
-        now: T0 + 65 * MIN,
-      },
+      { stage: "implementing", turn: { turn: 2, turns: MAX_CONTINUATIONS + 1, limitAt } },
+      { now: T0 + 10 * MIN },
     )!;
-    expect(render(ended)).toContain(
-      `**Pushed** to [#70](https://github.com/${REPO}/pull/70) after 1 h 05 min; the review agent reviews it next.`,
-    );
+    // The stage, and when it started, stand: the line's `since` time and its limit do not restart.
+    expect(turned.runs[0]).toMatchObject({
+      stage: "implementing",
+      stageAt: T0 + MIN,
+      turn: 2,
+      turns: MAX_CONTINUATIONS + 1,
+      limitAt,
+      updatedAt: T0 + 10 * MIN,
+    });
   });
 
-  it("names a writer's round and what it fixes in fixed phrases", () => {
-    const writer: BuildTrigger = { ...fix, cause: "writer", comment: 900 };
-    const started = apply(null, { stage: "implementing" }, { trigger: writer, runId: "w" })!;
-    expect(started.runs[0]!.cause).toBe("writer");
-    expect(render(started)).toContain(
-      "- **Attempt 1, fix round 2 (a writer's request)**, started 2026-12-08 10:02 UTC: fixing what a writer asked for since 10:03 UTC",
-    );
-  });
-
-  it("links a draft's diff", () => {
-    const ended = apply(apply(null, { stage: "drafting" })!, {
-      end: { kind: "drafted", comment: 88 },
+  it("starts the turn fields afresh on another stage, and clears them without a turn", () => {
+    const turned = apply(null, {
+      stage: "implementing",
+      turn: { turn: 2, turns: 3, limitAt: T0 + MIN },
     })!;
-    expect(render(ended)).toContain(
-      `**Drafted** after 1 min: [the diff](https://github.com/${REPO}/issues/43#issuecomment-88) waits for a person to apply it`,
-    );
+    const verifying = apply(turned, { stage: "verifying" }, { now: T0 + 20 * MIN })!;
+    expect(verifying.runs[0]).toMatchObject({
+      stage: "verifying",
+      stageAt: T0 + 20 * MIN,
+      turn: null,
+      limitAt: null,
+    });
   });
 
-  it("ends a run whose task the default branch already covers, naming the commits", () => {
-    const started = apply(null, { stage: "verifying" })!;
-    const reported = apply(started, {
-      end: { kind: "already-on-main", by: "reported", commits: ["a".repeat(40), "b".repeat(40)] },
-    })!;
-    expect(render(reported)).toContain(
-      "**Already on main** after 1 min: the implementer showed the task's done conditions already hold on the default branch (commits `aaaaaaa`, `bbbbbbb`). The factory opened no pull request; the task is done.",
-    );
-    // An exact duplicate says what it found, and a run that named no commit shows no list.
-    const body = render(
-      apply(started, { end: { kind: "already-on-main", by: "exact", commits: [] } })!,
-    );
-    expect(body).toContain(
-      "**Already on main** after 1 min: the run's own change is already on the default branch. The factory opened no pull request; the task is done.",
-    );
-    expect(body).not.toContain("(commits");
+  it("adds no line for the end of a run that never reached a stage", () => {
+    // A superseded or refused dispatch ends before its first stage: no line, and no comment.
+    expect(apply(null, { end: { kind: "superseded" } })).toBe(null);
   });
 
-  it("shows a person an already_done claim the factory could not check, with the claim and its paths", () => {
-    const progress = apply(apply(null, { stage: "verifying" })!, {
-      end: {
-        kind: "failed",
-        retry: false,
-        why: {
-          kind: "already-done-unchecked",
-          problem: "sibling",
-          reason: "The work is in #261.",
-          paths: pathList(["docs/a.md"]),
+  it("reads a record written before turns were kept", () => {
+    const old: TaskProgress = {
+      title: "Add the thing",
+      commentId: null,
+      runs: [
+        {
+          runId: "build-43-t01-a1",
+          attempt: 1,
+          round: null,
+          cause: null,
+          startedAt: T0,
+          stage: "implementing",
+          stageAt: T0,
+          updatedAt: T0,
+          end: null,
+          endedAt: null,
         },
-      },
+      ],
+    };
+    const turned = apply(old, {
+      stage: "implementing",
+      turn: { turn: 2, turns: 3, limitAt: T0 + MIN },
     })!;
-    expect(render(progress)).toContain(
-      "**Failed** after 1 min: the implementer said the task is already done on the default branch, and the factory's check failed (a cited path was changed by this board's own task): `The work is in #261.`; it cited `docs/a.md`. Another attempt would fail the same way; a person decides.",
+    expect(turned.runs[0]).toMatchObject({ turn: 2, turns: 3 });
+  });
+});
+
+describe("progressEvents", () => {
+  it("names each continuation turn, with the phase's limit", () => {
+    const limitAt = T0 + implementStepMs();
+    const events = [1, 2].map(
+      (turn) =>
+        progressEvents({
+          trigger: build,
+          runId: "build-43-t01-a1",
+          update: { stage: "implementing", turn: { turn, turns: MAX_CONTINUATIONS + 1, limitAt } },
+          at: new Date(T0 + turn * MIN).toISOString(),
+        })[0]!,
     );
+    expect(events.map((event) => event.turn)).toEqual([1, 2]);
+    expect(events.every((event) => event.turns === MAX_CONTINUATIONS + 1)).toBe(true);
+    // The phase's own limit, from `implementStepMs()`: a first build's, not a fix round's.
+    expect(events[0]?.limitAt).toBe(new Date(limitAt).toISOString());
+    expect(events[0]).toMatchObject({
+      agent: "build",
+      task: "t01",
+      issue: 43,
+      kind: "phase",
+      phase: "implementing",
+    });
   });
 
-  it("names why a run failed, with the paths the factory checked", () => {
-    const progress = apply(apply(null, { stage: "verifying" })!, {
-      end: {
-        kind: "failed",
-        retry: false,
-        why: {
-          kind: "area",
-          outside: pathList(["docs/x.md", "@alice`|"]),
-          links: pathList([]),
-        },
-      },
-    })!;
-    const body = render(progress);
-    expect(body).toContain(
-      "**Failed** after 1 min: area check: it changed paths outside the task's area: `docs/x.md`, ``@alice`|``. Another attempt would fail the same way; a person decides.",
-    );
-  });
-
-  it("says who acts on a failure that may change", () => {
-    const why = { kind: "gate", exitCode: 1 } as const;
-    const attempt = apply(apply(null, { stage: "verifying" })!, {
-      end: { kind: "failed", retry: true, why },
-    })!;
-    expect(render(attempt)).toContain(
-      "The scheduler starts another attempt if the task has one left.",
-    );
-    const round = apply(
-      apply(null, { stage: "verifying" }, { trigger: fix, runId: "f" })!,
-      { end: { kind: "failed", retry: true, why } },
-      { trigger: fix, runId: "f" },
-    )!;
-    expect(render(round)).toContain(
-      "The scheduler starts another fix round if the task has one left and still needs it; otherwise the task goes to a person.",
-    );
-    // A writer's round, and a failure a retry cannot change, go to a person.
+  it("names a fix round, why it ran, and a writer's /fix comment", () => {
     const writer = { ...fix, cause: "writer" as const, comment: 900 };
-    for (const [trigger, retry] of [
-      [writer, true],
-      [fix, false],
-    ] as const) {
-      const ended = apply(
-        apply(null, { stage: "verifying" }, { trigger, runId: "f" })!,
-        { end: { kind: "failed", retry, why } },
-        { trigger, runId: "f" },
-      )!;
-      expect(render(ended)).toContain("The task goes to a person.");
-      expect(render(ended)).not.toContain("another fix round");
-    }
+    const [event] = progressEvents({
+      trigger: writer,
+      runId: "build-43-t01-a1-f2",
+      update: { stage: "preparing" },
+      at: new Date(T0).toISOString(),
+      fixBy: "maintainer",
+    });
+    expect(event).toMatchObject({
+      round: 2,
+      why: "a writer's `/fix`",
+      fix: { pr: 70, comment: 900, by: "maintainer" },
+    });
+    // A review's round says so, and a first build names neither a round nor why.
+    expect(
+      progressEvents({ trigger: fix, runId: "r", update: { stage: "preparing" }, at: "x" })[0]?.why,
+    ).toBe("the review's findings");
+    expect(
+      progressEvents({ trigger: build, runId: "r", update: { stage: "preparing" }, at: "x" })[0],
+    ).toMatchObject({ round: null });
   });
 
-  it("neutralizes the task's title", () => {
-    const body = render(apply(null, { stage: "preparing" }, { title: "Ping @alice\nfixes #1" })!);
-    expect(body).toContain(`**\`t01\`** Ping @${ZWSP}alice f${ZWSP}ixes #1`);
-  });
-
-  it("shows only the newest MAX_SHOWN_RUNS_PER_TASK runs", () => {
-    let progress: TaskProgress | null = null;
-    for (let attempt = 1; attempt <= MAX_SHOWN_RUNS_PER_TASK + 2; attempt++) {
-      progress = apply(progress, { stage: "preparing" }, { runId: `run-${attempt}` });
-    }
-    const body = render(progress!);
-    expect(body).toContain("- 2 earlier runs");
-    expect(body.match(/^- \*\*Attempt/gm)).toHaveLength(MAX_SHOWN_RUNS_PER_TASK);
-  });
-
-  it("changes its version when any task's newest run does", () => {
-    const one = apply(null, { stage: "preparing" })!;
-    const later = apply(one, { stage: "implementing" }, { now: T0 + 9 * MIN })!;
-    expect(buildsVersion([{ task: "t01", progress: one }])).toBe(
-      buildsVersion([{ task: "t01", progress: { ...one } }]),
-    );
-    expect(buildsVersion([{ task: "t01", progress: one }])).not.toBe(
-      buildsVersion([{ task: "t01", progress: later }]),
-    );
+  it("ends a run with its end event, and says where it started", () => {
+    const [event] = progressEvents({
+      trigger: build,
+      runId: "build-43-t01-a1",
+      update: { end: { kind: "pr-opened", pr: 70 } },
+      at: new Date(T0).toISOString(),
+    });
+    expect(event).toMatchObject({ kind: "ended", issue: 43, task: "t01" });
   });
 });
-
-describe("the builds comment's links", () => {
-  const bot = { login: "oxc-factory[bot]" };
-  const body = `${buildsMarker(43)}\n### Builds\n\n${buildsTaskMarker("t02")}\n**\`t02\`** x\n`;
-
-  it("links each task its oldest builds comment shows, else a per-task progress comment", () => {
-    const comments = [
-      { id: 5, user: bot, body: `${progressMarker(43, "t01")}\nold` },
-      { id: 6, user: bot, body: `${progressMarker(43, "t02")}\nold` },
-      { id: 9, user: bot, body },
-      { id: 12, user: bot, body: body.replace("t02", "t03") },
-      { id: 13, user: { login: "someone" }, body },
-    ];
-    expect(buildsComment(comments, [bot.login], 43)?.id).toBe(9);
-    expect([...progressComments(comments, [bot.login], 43)]).toEqual([
-      ["t01", 5],
-      ["t02", 9],
-    ]);
-  });
-  it("after a switch of Apps, writes only the current App's and links the current one first", () => {
-    const former = { login: "oxc-captain[bot]" };
-    const comments = [
-      { id: 9, user: former, body: body.replace("t02", "t01") + `${buildsTaskMarker("t02")}\n` },
-      { id: 20, user: bot, body },
-    ];
-    // The writer reads the current App's alone, so it never edits the former App's comment.
-    expect(buildsComment(comments.slice(0, 1), [bot.login], 43)).toBeNull();
-    expect(buildsComment(comments, [bot.login], 43)?.id).toBe(20);
-    // The status links read both: t02 is in the current App's, t01 only in the former App's.
-    expect([...progressComments(comments, [bot.login, former.login], 43)]).toEqual([
-      ["t01", 9],
-      ["t02", 20],
-    ]);
-  });
-});
-
 describe("failurePhrase", () => {
   it("names the gate's exit code, or its timeout", () => {
     expect(failurePhrase({ kind: "gate", exitCode: 1 })).toBe(
@@ -612,31 +464,6 @@ describe("failurePhrase", () => {
     expect(failurePhrase({ kind: "skill", path: ".agents/skills/bump-deps/SKILL.md" })).toBe(
       "the skill `.agents/skills/bump-deps/SKILL.md` is missing or invalid",
     );
-  });
-});
-
-describe("duration", () => {
-  it("reads in seconds, minutes, or hours and minutes", () => {
-    expect(duration(45_000)).toBe("45 s");
-    expect(duration(12 * MIN)).toBe("12 min");
-    expect(duration(65 * MIN)).toBe("1 h 05 min");
-    expect(duration(-5)).toBe("0 s");
-  });
-});
-
-describe("progressComments", () => {
-  it("finds the App's newest progress comment for each task of the issue", () => {
-    const comments = [
-      { id: 1, user: { login: "someone" }, body: progressMarker(43, "t01") },
-      { id: 2, user: { login: "app[bot]" }, body: `${progressMarker(43, "t01")}\nx` },
-      { id: 3, user: { login: "app[bot]" }, body: progressMarker(43, "t01") },
-      { id: 4, user: { login: "app[bot]" }, body: progressMarker(44, "t02") },
-      { id: 5, user: { login: "app[bot]" }, body: progressMarker(43, "t02") },
-    ];
-    expect([...progressComments(comments, ["app[bot]"], 43)]).toEqual([
-      ["t01", 3],
-      ["t02", 5],
-    ]);
   });
 });
 

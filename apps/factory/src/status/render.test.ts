@@ -21,6 +21,7 @@ import {
   MAX_SHOWN_SECTION_LINES,
   composeStatusComment,
   nowFromState,
+  phaseText,
   pullNow,
   renderStatusComment,
   type StatusCommentInput,
@@ -172,6 +173,82 @@ describe("renderStatusComment", () => {
     );
   });
 
+  it("says where a build run is, with its turn and its phase's limit, on the Now line and its row", () => {
+    let state = applyEvent(
+      EMPTY_STATUS,
+      event({ kind: "phase", phase: "implementing", at: "2026-12-04T09:23:00Z" }),
+    );
+    // A turn event moves the line on, and keeps when the phase started.
+    state = applyEvent(
+      state,
+      event({
+        kind: "phase",
+        phase: "implementing",
+        turn: 2,
+        turns: 3,
+        limitAt: "2026-12-04T11:23:00Z",
+        at: "2026-12-04T10:01:00Z",
+      }),
+    );
+    const body = composeStatusComment(sections({ state }), "board");
+    // The phase's own start, its turn and its limit: a long phase never reads as stuck.
+    const line = `implementing since 2026-12-04 09:23 UTC (turn 2 of 3); limit 2026-12-04 11:23 UTC`;
+    expect(alwaysLines(body).now).toBe(
+      `**Now:** The build run for t01: ${line}. ([run](${WEBSITE}/agents/build/runs/build-42-t01-a1))`,
+    );
+    // The Building row says the same, and links the run page.
+    expect(body).toContain(
+      `- [\`t01\`](${WEBSITE}/plans/${REPO}/42#t01) [build run](${WEBSITE}/agents/build/runs/build-42-t01-a1) ${line}.`,
+    );
+    expect(phaseText(state.runs[0]!)).toBe(line);
+  });
+
+  it("shows the same phase text on a pull request's Now line as on the board's", () => {
+    let state = applyEvent(
+      EMPTY_STATUS,
+      event({ kind: "phase", phase: "implementing", round: 1, at: "2026-12-04T09:23:00Z" }),
+    );
+    state = applyEvent(
+      state,
+      event({
+        kind: "phase",
+        phase: "implementing",
+        round: 1,
+        turn: 2,
+        turns: 3,
+        limitAt: "2026-12-04T11:23:00Z",
+        at: "2026-12-04T10:01:00Z",
+      }),
+    );
+    const phase = phaseText(state.runs[0]!);
+    expect(phase).toBe(
+      `implementing since 2026-12-04 09:23 UTC (turn 2 of 3); limit 2026-12-04 11:23 UTC`,
+    );
+    // The pull request's Now line and the board's say the phase in the same words.
+    expect(pullNow(state).text).toBe(`Fix round 1 running: ${phase}.`);
+    expect(nowFromState(state).text).toContain(phase);
+  });
+  it("shows a writer's /fix rebuild on the issue's comment, linking the comment and its author", () => {
+    let state = applyEvent(EMPTY_STATUS, event({ kind: "started", at: "2026-12-04T08:00:00Z" }));
+    state = applyEvent(
+      state,
+      event({
+        runId: "build-42-t01-a1-f1",
+        kind: "phase",
+        phase: "preparing",
+        round: 1,
+        why: "a writer's \`/fix\`",
+        fix: { pr: 7, comment: 900, by: "maintainer" },
+        at: "2026-12-04T09:00:00Z",
+      }),
+    );
+    const body = composeStatusComment(sections({ state }), "board");
+    expect(body).toContain("#### Rebuilds");
+    // The comment and its author, both through the factory's own escaping.
+    expect(body).toContain(
+      `- [${neutralize("Fix round 1")}](${WEBSITE}/agents/build/runs/build-42-t01-a1-f1): a writer's \`/fix\` by [\`maintainer\`](https://github.com/${REPO}/pull/7#issuecomment-900).`,
+    );
+  });
   it("shows each task's latest run first, then the newest history, five each with a count", () => {
     const body = composeStatusComment(
       sections({ state: stateWithTasks(["t01", "t02", "t03", "t04", "t05", "t06", "t07"], 8) }),

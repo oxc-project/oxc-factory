@@ -54,6 +54,7 @@ import {
   type WriterComment,
 } from "./carry.ts";
 import { MAX_WEBSITE_URL_CHARS } from "../build/progress.ts";
+import { BOARD_TAG_CHARS } from "../build/trigger.ts";
 import {
   COMMENT_MARGIN,
   MAX_AMEND_IDS,
@@ -261,18 +262,22 @@ function worstBoard(
   };
 }
 
+/** The longest build run id a task's cell can link: `buildRunId()` at its longest pieces. */
+export const WORST_RUN_ID = `build-${BIG}-t${"9".repeat(3)}-${"b".repeat(BOARD_TAG_CHARS)}-a${BIG}-f${BIG}`;
+
 /**
  * The longest links the status comment can show: a website URL at `MAX_WEBSITE_URL_CHARS`, and a
- * progress comment and a draft comment for every task, with the largest comment id JavaScript
- * holds exactly. A drafted task's cell, its diff link and its close-out box are shorter than the
- * needs-person cell the worst case renders (`fit.test.ts` checks it).
+ * run page and a draft comment for every task, the run id at its longest (`WORST_RUN_ID`) and the
+ * draft comment with the largest id JavaScript holds exactly. A drafted task's cell, its diff link
+ * and its close-out box are shorter than the needs-person cell the worst case renders
+ * (`fit.test.ts` checks it).
  */
 export function worstLinks(plan: ValidPlan): StatusLinks {
   const ids = (): Map<string, number> =>
     new Map(plan.tasks.map((task) => [task.id, Number.MAX_SAFE_INTEGER]));
   return {
     website: `https://${"w".repeat(MAX_WEBSITE_URL_CHARS - "https://".length)}`,
-    progress: ids(),
+    runs: new Map(plan.tasks.map((task) => [task.id, WORST_RUN_ID])),
     drafts: ids(),
   };
 }

@@ -23,6 +23,9 @@ const OWN = ownLogins(BOT, [FORMER]);
 /** A marker of a comment the owner stopped writing, as a later task adds one. */
 const DEAD = "<!-- oxc-factory:builds issue=42 -->";
 
+/** A per-task progress comment, which the factory stopped writing before the builds comment. */
+const PROGRESS = "<!-- oxc-factory:build-progress issue=42 task=t01 -->\n**`t01`** Add the note.";
+
 /** An ask: its body starts with the run marker and the factory's first words (`askKind()`). */
 const ASK =
   "<!-- oxc-factory:plan run=plan-42-x -->\n> [!IMPORTANT]\n> Plan ready: approve the board.";
@@ -91,11 +94,21 @@ describe("minimizableComments", () => {
   });
 
   it("names the tests it ships, one per comment the factory stopped writing", () => {
-    expect(MINIMIZE_TESTS).toHaveLength(3);
+    // The scheduler's on-hold comment, a run note, a failure notice, and the builds comment and
+    // the per-task progress comment the build stopped writing (t04).
+    expect(MINIMIZE_TESTS).toHaveLength(5);
     expect(MINIMIZE_TESTS.map((test) => test(FAILURE))).toContain(true);
     expect(
-      minimizableComments(request({ tests: undefined, comments: [comment(1, DEAD)] })),
-    ).toEqual([]);
+      minimizableComments(request({ tests: undefined, comments: [comment(1, FAILURE)] })),
+    ).toEqual(["node-1"]);
+  });
+
+  it("minimizes the builds comment and a per-task progress comment, by their markers' prefix", () => {
+    const both = request({ comments: [comment(1, DEAD), comment(2, PROGRESS)] });
+    expect(minimizableComments(both)).toEqual(["node-1", "node-2"]);
+    // The issue's own status comment carries a different marker, and stays.
+    const status = "<!-- oxc-factory:status issue=42 -->\n**Now:** Nothing is running.";
+    expect(minimizableComments(request({ comments: [comment(3, status)] }))).toEqual([]);
   });
 
   it("never minimizes an ask, even when a dead test matches it", () => {

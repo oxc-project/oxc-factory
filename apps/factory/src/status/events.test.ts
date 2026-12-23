@@ -11,6 +11,7 @@ import {
   latestRuns,
   nowRun,
   planningRuns,
+  runIdsByTask,
   stateVersion,
   type StatusEvent,
 } from "./events.ts";
@@ -113,6 +114,85 @@ describe("a late or repeated event", () => {
   });
 });
 
+describe("a build run's turns", () => {
+  it("keeps when the phase started, so its since time and limit do not restart", () => {
+    let state = applyEvent(
+      EMPTY_STATUS,
+      event({ kind: "phase", phase: "implementing", at: "2026-12-04T09:23:00Z" }),
+    );
+    const limitAt = "2026-12-04T11:23:00Z";
+    state = applyEvent(
+      state,
+      event({
+        kind: "phase",
+        phase: "implementing",
+        turn: 2,
+        turns: 3,
+        limitAt,
+        at: "2026-12-04T10:01:00Z",
+      }),
+    );
+    expect(state.runs[0]).toMatchObject({
+      phase: "implementing",
+      phaseAt: "2026-12-04T09:23:00Z",
+      turn: 2,
+      turns: 3,
+      limitAt,
+      at: "2026-12-04T10:01:00Z",
+    });
+    // A later stage starts its own phase: the turn and its limit are that stage's.
+    state = applyEvent(
+      state,
+      event({ kind: "phase", phase: "verifying", at: "2026-12-04T10:20:00Z" }),
+    );
+    expect(state.runs[0]?.phase).toBe("verifying");
+    expect(state.runs[0]?.phaseAt).toBeUndefined();
+    expect(state.runs[0]?.turn ?? null).toBeNull();
+    expect(state.runs[0]?.limitAt ?? null).toBeNull();
+  });
+
+  it("keeps a writer's /fix comment and the round a run is", () => {
+    const state = applyEvent(
+      EMPTY_STATUS,
+      event({
+        kind: "phase",
+        phase: "preparing",
+        round: 2,
+        fix: { pr: 7, comment: 900, by: "maintainer" },
+        at: "2026-12-04T09:23:00Z",
+      }),
+    );
+    expect(state.runs[0]).toMatchObject({
+      round: 2,
+      fix: { pr: 7, comment: 900, by: "maintainer" },
+    });
+    // A boundary that names neither keeps what the run recorded.
+    const next = applyEvent(state, event({ kind: "phase", phase: "implementing" }));
+    expect(next.runs[0]).toMatchObject({ round: 2, fix: { comment: 900 } });
+  });
+});
+describe("runIdsByTask", () => {
+  it("links each task's newest run, by its latest boundary", () => {
+    let state = applyEvent(
+      EMPTY_STATUS,
+      event({ runId: "build-256-t01-a1", at: "2026-12-04T09:03:00Z" }),
+    );
+    state = applyEvent(
+      state,
+      event({ runId: "build-256-t01-a1", kind: "ended", at: "2026-12-04T09:20:00Z" }),
+    );
+    // A fix round's later run wins over the attempt it followed.
+    state = applyEvent(state, event({ runId: "build-256-t01-a1-f1", at: "2026-12-04T10:00:00Z" }));
+    state = applyEvent(
+      state,
+      event({ runId: "build-256-t02-a1", task: "t02", at: "2026-12-04T09:00:00Z" }),
+    );
+    expect([...runIdsByTask(state)]).toEqual([
+      ["t01", "build-256-t01-a1-f1"],
+      ["t02", "build-256-t02-a1"],
+    ]);
+  });
+});
 describe("stateVersion", () => {
   it("changes when a boundary lands", () => {
     const first = applyEvent(EMPTY_STATUS, event());

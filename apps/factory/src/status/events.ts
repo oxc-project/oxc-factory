@@ -36,6 +36,16 @@ export function fixRoundOf(phase: string): number | null {
   return found === null ? null : Number(found[1]);
 }
 
+/** A writer's `/fix` comment a fix round answers, as GitHub read it. */
+export interface StatusFix {
+  /** The pull request the comment is on. */
+  pr: number;
+  /** The comment's id: its Rebuilds line links it. */
+  comment: number;
+  /** The comment's author, as GitHub read them live. Shown through `inlineCode()`. */
+  by: string;
+}
+
 /** One run boundary, as another agent tells the owner about it. */
 export interface StatusEvent {
   /** The run it is about: the same run's later event replaces the earlier one. */
@@ -79,6 +89,35 @@ export interface StatusEvent {
    */
   why?: string | null;
   /**
+   * The fix round a build run is (`round` of its trigger): its line says so from its first event,
+   * and the round stays once the run moves to a stage. Absent on a first build, and on every run
+   * that is no build's.
+   */
+  round?: number | null;
+  /**
+   * The `/fix` comment a writer's fix round answers: its Rebuilds line links the comment and its
+   * author. Absent on every other run, and on a round whose request the run could not read.
+   */
+  fix?: StatusFix | null;
+  /**
+   * When the run entered its `phase`, which a turn event keeps: the line's `since` time and the
+   * stuck-run limit do not restart on each turn. Absent from a run that names none.
+   */
+  phaseAt?: string | null;
+  /**
+   * The turn of the phase a build run is in, 1 for its first: its line shows it with the phase's
+   * limit, so a long phase never reads as stuck. Absent on every other run, and on a phase with
+   * no turns.
+   */
+  turn?: number | null;
+  /** The turns the phase may run in all, with `turn`. Absent where no turn is named. */
+  turns?: number;
+  /**
+   * When the phase's time limit runs out, as a time: the line names it beside the turn. Absent
+   * where no turn is named.
+   */
+  limitAt?: string | null;
+  /**
    * The merge step's result (`merged`, or why it merged nothing), for the Rebase and merge line.
    * Absent until a run decides, and on every run that merges nothing.
    */
@@ -109,6 +148,18 @@ export interface StatusBoundary {
   why: string | null;
   /** The merge step's result, or null. */
   merge: string | null;
+  /** The fix round a build run is, or null (`StatusEvent.round`). */
+  round?: number | null;
+  /** The `/fix` comment a writer's fix round answers, or null (`StatusEvent.fix`). */
+  fix?: StatusFix | null;
+  /** When the run entered its phase, or null (`StatusEvent.phaseAt`). */
+  phaseAt?: string | null;
+  /** The turn of the phase, or null (`StatusEvent.turn`). */
+  turn?: number | null;
+  /** The turns the phase may run in all (`StatusEvent.turns`). */
+  turns?: number;
+  /** When the phase's time limit runs out, or null (`StatusEvent.limitAt`). */
+  limitAt?: string | null;
   at: string;
 }
 
@@ -135,10 +186,25 @@ export interface StatusRun {
   /** The merge step's result, or null. */
   merge: string | null;
   /**
-   * The fix round this build run is, or null: kept once a boundary named it (`fixRoundOf()`), so a
-   * round is still one after it ended and after its boundaries left the bounded history.
+   * The fix round this build run is, or null: kept once a boundary named it (`round`, or
+   * `fixRoundOf()`), so a round is still one after it ended and after its boundaries left the
+   * bounded history.
    */
   round: number | null;
+  /** The `/fix` comment a writer's fix round answers, or null: its Rebuilds line links it. */
+  fix?: StatusFix | null;
+  /**
+   * When the run entered the phase it shows, when a turn moved the line on since: its `since` time
+   * and its limit do not restart on each turn. Absent on a run whose latest boundary began its
+   * phase, and on one recorded before turns were kept.
+   */
+  phaseAt?: string | null;
+  /** The turn of the phase the run is in, or null (`StatusEvent.turn`). */
+  turn?: number | null;
+  /** The turns the phase may run in all, with `turn`. */
+  turns?: number;
+  /** When the phase's time limit runs out, or null (`StatusEvent.limitAt`). */
+  limitAt?: string | null;
   /** When the owner first saw the run, or when it started. */
   startedAt: string;
   /** When its latest boundary happened. */
@@ -166,6 +232,20 @@ function issueNumber(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
 
+/** A count an event names (a turn, the turns), or null when it names no positive integer. */
+function countOf(value: number | null | undefined): number | null {
+  return issueNumber(value);
+}
+
+/** The `/fix` comment an event names, or null when it names none or one the factory cannot show. */
+function fixOf(fix: StatusFix | null | undefined): StatusFix | null {
+  if (fix === null || fix === undefined) return null;
+  const pr = issueNumber(fix.pr);
+  const comment = issueNumber(fix.comment);
+  const by = field(fix.by);
+  return pr === null || comment === null || by === null ? null : { pr, comment, by };
+}
+
 /**
  * The boundary `event` names, or null when it names none: no run, no agent, or a time that does
  * not parse. A boundary with no time would change a line to say when it happened with nothing, so
@@ -178,6 +258,7 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
   if (runId === null || agent === null || at === null) return null;
   if (Number.isNaN(Date.parse(at))) return null;
   const phase = event.kind === "phase" ? (field(event.phase) ?? "phase") : event.kind;
+  const turns = countOf(event.turns);
   return {
     runId,
     agent,
@@ -191,6 +272,12 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
     review: field(event.review),
     why: field(event.why),
     merge: field(event.merge),
+    round: countOf(event.round),
+    fix: fixOf(event.fix),
+    phaseAt: field(event.phaseAt),
+    turn: countOf(event.turn),
+    ...(turns === null ? {} : { turns }),
+    limitAt: field(event.limitAt),
     at,
   };
 }
@@ -204,7 +291,9 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
  * does. What a run recorded once (its verdict, its review, its merge, why it ran, ...) stays when a
  * later boundary names none, so the queue ending the wait of a run that already ended (a redelivered
  * webhook) never empties its line. A wait for a slot (`REVIEW_QUEUED`) comes before everything a run
- * records, so one recorded after any of it changes nothing.
+ * records, so one recorded after any of it changes nothing. A boundary in the phase the run is
+ * already in keeps when that phase started (`phaseAt`), so a turn event moves the line on without
+ * restarting its `since` time.
  */
 export function applyEvent(state: StatusState | null | undefined, event: StatusEvent): StatusState {
   const current = state ?? EMPTY_STATUS;
@@ -216,6 +305,19 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
   if (previous !== null && boundary.phase === REVIEW_QUEUED) return current;
   if (previous !== null && previous.ended && !ended) return current;
   const again = previous !== null && previous.ended;
+  // The phase the run is already in keeps when it started, and the turn it reached, so a turn
+  // event never restarts the line's `since` time or its limit.
+  // Only a phase boundary moves a run within the phase it is in: a start or an end names none, and
+  // a repeated one must change nothing.
+  const samePhase =
+    previous !== null &&
+    boundary.kind === "phase" &&
+    previous.phase === boundary.phase &&
+    !previous.ended;
+  const phaseAt = boundary.phaseAt ?? (samePhase ? (previous.phaseAt ?? previous.at) : boundary.at);
+  const turn = boundary.turn ?? (samePhase ? (previous.turn ?? null) : null);
+  const turns = boundary.turns ?? (samePhase ? previous.turns : undefined);
+  const limitAt = boundary.limitAt ?? (samePhase ? (previous.limitAt ?? null) : null);
   const run: StatusRun = {
     runId: boundary.runId,
     agent: boundary.agent,
@@ -229,7 +331,16 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
     review: boundary.review ?? previous?.review ?? null,
     why: boundary.why ?? previous?.why ?? null,
     merge: boundary.merge ?? previous?.merge ?? null,
-    round: fixRoundOf(boundary.phase) ?? previous?.round ?? null,
+    round: boundary.round ?? fixRoundOf(boundary.phase) ?? previous?.round ?? null,
+    // Kept only when a boundary names them, so a run that names none keeps its line as it was.
+    ...((boundary.fix ?? previous?.fix ?? null) === null
+      ? {}
+      : { fix: boundary.fix ?? previous?.fix ?? null }),
+    // Kept only when a turn moved the line on: a run in its phase's first boundary needs none.
+    ...(phaseAt === boundary.at ? {} : { phaseAt }),
+    ...(turn === null ? {} : { turn }),
+    ...(turns === undefined ? {} : { turns }),
+    ...(limitAt === null ? {} : { limitAt }),
     startedAt: previous?.startedAt ?? boundary.at,
     at: boundary.at,
   };
@@ -243,7 +354,13 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
     (previous.verdict ?? null) === run.verdict &&
     (previous.review ?? null) === run.review &&
     (previous.why ?? null) === run.why &&
-    (previous.merge ?? null) === run.merge
+    (previous.merge ?? null) === run.merge &&
+    (previous.round ?? null) === run.round &&
+    (previous.fix ?? null) === (run.fix ?? null) &&
+    (previous.phaseAt ?? null) === (run.phaseAt ?? null) &&
+    (previous.turn ?? null) === (run.turn ?? null) &&
+    (previous.turns ?? null) === (run.turns ?? null) &&
+    (previous.limitAt ?? null) === (run.limitAt ?? null)
   ) {
     return current;
   }
@@ -275,6 +392,12 @@ export function stateVersion(state: StatusState): string {
       run.review,
       run.why,
       run.merge,
+      run.round,
+      run.fix ?? null,
+      run.phaseAt ?? null,
+      run.turn ?? null,
+      run.turns ?? null,
+      run.limitAt ?? null,
       run.at,
     ]),
     last === undefined
@@ -290,6 +413,12 @@ export function stateVersion(state: StatusState): string {
           last.review,
           last.why,
           last.merge,
+          last.round ?? null,
+          last.fix ?? null,
+          last.phaseAt ?? null,
+          last.turn ?? null,
+          last.turns ?? null,
+          last.limitAt ?? null,
           last.at,
         ],
   ]);
@@ -324,6 +453,37 @@ export function latestRuns(state: StatusState): StatusRun[] {
     runs.push(run);
   }
   return runs;
+}
+
+/**
+ * The build runs the Building section shows, newest first: each task's latest build run, which is
+ * the line the issue's builds comment used to show.
+ */
+export function buildingRuns(state: StatusState): StatusRun[] {
+  const seen = new Set<string>();
+  const runs: StatusRun[] = [];
+  for (const run of state.runs.toReversed()) {
+    if (run.agent !== "build" || run.task === null) continue;
+    if (seen.has(run.task)) continue;
+    seen.add(run.task);
+    runs.push(run);
+  }
+  return runs;
+}
+
+/**
+ * Each task's newest run id, by task: the run its status cell links (`plan/workflow.ts`), chosen by
+ * its latest boundary (`StatusRun.at`), so a fix round or a newer attempt wins over the run before
+ * it. A run that names no task is left out.
+ */
+export function runIdsByTask(state: StatusState): Map<string, string> {
+  const newest = new Map<string, StatusRun>();
+  for (const run of state.runs) {
+    if (run.task === null) continue;
+    const seen = newest.get(run.task);
+    if (seen === undefined || run.at >= seen.at) newest.set(run.task, run);
+  }
+  return new Map([...newest].map(([task, run]) => [task, run.runId]));
 }
 
 /**
