@@ -1571,9 +1571,9 @@ describe("failureSummary", () => {
       cause: {
         kind: "schema",
         issues: [
-          { path: "tasks[0].size", code: "invalid_value" },
-          { path: "tasks[1].size", code: "invalid_value" },
-          { path: "tasks[2].size", code: "invalid_value" },
+          { path: "tasks[0].size", code: "invalid_value", values: ["S", "M", "L"] },
+          { path: "tasks[1].size", code: "invalid_value", values: ["S", "M", "L"] },
+          { path: "tasks[2].size", code: "invalid_value", values: ["S", "M", "L"] },
         ],
         more: 2,
       },
@@ -1585,8 +1585,53 @@ describe("failureSummary", () => {
       board: "shown",
       cause: { step: "plan", timedOut: false, detail },
     }).body;
-    expect(notice).toContain("`tasks[2].size`, `invalid_value`; and 2 more)");
+    expect(notice).toContain("`tasks[2].size`: one of `S`, `M`, `L`, `invalid_value`; and 2 more)");
     expect(notice).not.toContain("tasks[3].size");
+  });
+
+  it("names a limit and an enum's values in a schema failure's notice", () => {
+    const detail = failureDetail(
+      Object.assign(new Error("Think prompt returned invalid structured output"), {
+        name: "ThinkPromptValidationError",
+        cause: new z.ZodError([
+          {
+            path: ["tasks", 0, "done", 0],
+            code: "too_big",
+            origin: "string",
+            maximum: 300,
+            message: "Too big: expected string to have <=300 characters",
+          },
+          {
+            path: ["tasks", 0, "size"],
+            code: "invalid_value",
+            values: ["S", "M", "L"],
+            message: 'Invalid option: expected one of "S"|"M"|"L"',
+          },
+        ]),
+      }),
+      "plan",
+    );
+    expect(detail).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [
+          { path: "tasks[0].done[0]", code: "too_big", maximum: 300 },
+          { path: "tasks[0].size", code: "invalid_value", values: ["S", "M", "L"] },
+        ],
+        more: 0,
+      },
+    });
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "plan", timedOut: false, detail },
+    }).body;
+    expect(notice).toContain(
+      "the plan did not match its schema: `tasks[0].done[0]`: at most 300, `too_big`; `tasks[0].size`: one of `S`, `M`, `L`, `invalid_value`). See",
+    );
   });
 
   it("names the planner's failure in a fixed phrase", () => {

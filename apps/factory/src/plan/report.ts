@@ -5,6 +5,12 @@
 import { z } from "zod";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
+import {
+  NOTICE_SCHEMA_ISSUES,
+  limitText,
+  readSchemaIssues,
+  type SchemaIssue,
+} from "../schema-issues.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { pickLine, planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
@@ -1586,30 +1592,13 @@ export type PlannerCause =
   | TurnFailure
   | {
       kind: "schema";
-      /** The failing paths the notice names, at most `MAX_SCHEMA_PATHS`, each masked. */
+      /** The failing fields the notice names, at most `NOTICE_SCHEMA_ISSUES`, each masked. */
       issues: readonly SchemaIssue[];
       /** How many issues the notice does not name. */
       more: number;
     }
   | { kind: "aborted" }
   | { kind: "skipped" };
-
-/** Most failing paths a schema failure's notice names, so its sentence stays readable. */
-const MAX_SCHEMA_PATHS = 3;
-
-/**
- * One failing path of the planner's output, as the notice names it (`maskedPath()`): its path,
- * its Zod code, and the type Zod expected when the issue names one. Only those three fields are
- * read from a Zod issue, never its `message`, which can quote the model's output.
- */
-export interface SchemaIssue {
-  /** The path, each segment masked: an index, a declared key, or `?` for a key the model chose. */
-  path: string;
-  /** The issue's Zod code (`invalid_type`, `too_big`, ...), a literal of Zod's. */
-  code: string;
-  /** The type Zod expected, when the issue carries a string one. */
-  expected?: string;
-}
 
 /**
  * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
@@ -1708,13 +1697,14 @@ function plannerDetail(error: object, step: string, turn: unknown): FailureDetai
 
 /**
  * Why a planner turn's output failed its schema, from the Zod error
- * `ThinkPromptValidationError` carries as its `cause`: up to `MAX_SCHEMA_PATHS` failing paths,
- * each with its code and the type Zod expected, and how many more issues there are. An error
- * with no readable issues keeps the phrase alone.
+ * `ThinkPromptValidationError` carries as its `cause`: up to `NOTICE_SCHEMA_ISSUES` failing
+ * fields, each with its code, the type Zod expected, the values the schema allows or the limit
+ * the value passed, and how many more issues there are. An error with no readable issues keeps
+ * the phrase alone.
  */
 function schemaCause(error: object, step: string): PlannerCause {
   const { cause } = error as { cause?: unknown };
-  const { named, more } = readSchemaIssues(cause, stepSchema(step));
+  const { named, more } = readSchemaIssues(cause, stepSchema(step), NOTICE_SCHEMA_ISSUES);
   return { kind: "schema", issues: named, more };
 }
 
@@ -1725,99 +1715,6 @@ function stepSchema(step: string): z.ZodType | null {
   // A carry re-plan answers the carry schema, so a broken one names its paths the same way.
   if (step === "carry" || step === "fix-carry") return carryOutputSchema;
   return null;
-}
-
-/** The failing paths a Zod error names, at most `MAX_SCHEMA_PATHS`, and how many more there are. */
-function readSchemaIssues(
-  cause: unknown,
-  schema: z.ZodType | null,
-): { named: SchemaIssue[]; more: number } {
-  const issues =
-    typeof cause === "object" && cause !== null
-      ? (cause as { issues?: unknown }).issues
-      : undefined;
-  if (!Array.isArray(issues)) return { named: [], more: 0 };
-  const named: SchemaIssue[] = [];
-  let total = 0;
-  for (const issue of issues) {
-    const read = readSchemaIssue(issue, schema);
-    if (read === null) continue;
-    total++;
-    if (named.length < MAX_SCHEMA_PATHS) named.push(read);
-  }
-  return { named, more: total - named.length };
-}
-
-/** One Zod issue as the notice names it, or null when it is not issue-shaped. */
-function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue | null {
-  if (typeof issue !== "object" || issue === null) return null;
-  const { path, code, expected } = issue as { path?: unknown; code?: unknown; expected?: unknown };
-  if (typeof code !== "string") return null;
-  const read: SchemaIssue = { path: maskedPath(Array.isArray(path) ? path : [], schema), code };
-  if (typeof expected === "string") read.expected = expected;
-  return read;
-}
-
-/**
- * A Zod issue's path as the notice names it: an array index as its number, a key the output
- * schema declares at that point by its name, and any other segment, a key the model chose, as
- * `?`. Walking the schema is what keeps a key the model invented out of the comment.
- */
-function maskedPath(segments: readonly unknown[], schema: unknown): string {
-  const parts: string[] = [];
-  let current = walkable(schema);
-  for (const segment of segments) {
-    if (typeof segment === "number") {
-      parts.push(`[${segment}]`);
-      current = current instanceof z.ZodArray ? walkable(current.element) : null;
-      continue;
-    }
-    const named =
-      typeof segment === "string" ? declaredKey(current, segment) : { key: "?", next: null };
-    parts.push(parts.length === 0 ? named.key : `.${named.key}`);
-    current = named.next;
-  }
-  // The whole output failed, not a part of it.
-  return parts.length === 0 ? "(the whole output)" : parts.join("");
-}
-
-/** The name a key segment shows and the schema it descends into: `?` and nothing if undeclared. */
-function declaredKey(
-  schema: z.ZodObject | z.ZodArray | null,
-  segment: string,
-): { key: string; next: z.ZodObject | z.ZodArray | null } {
-  if (!(schema instanceof z.ZodObject) || !Object.hasOwn(schema.shape, segment)) {
-    return { key: "?", next: null };
-  }
-  return { key: segment, next: walkable(schema.shape[segment]) };
-}
-
-/**
- * The schema a path can walk at this point, Zod's wrappers unwrapped (`z.preprocess`, which
- * wraps `planOptions`, is a pipe): an object with declared keys, or an array. Null where the
- * path cannot descend any further.
- */
-function walkable(schema: unknown): z.ZodObject | z.ZodArray | null {
-  let current: unknown = schema;
-  for (let depth = 0; depth < 16; depth++) {
-    if (current instanceof z.ZodObject || current instanceof z.ZodArray) return current;
-    current = wrapped(current);
-    if (current === null) return null;
-  }
-  return null;
-}
-
-/**
- * The schema a wrapper holds: `ZodOptional`, `ZodNullable`, `ZodDefault`, `ZodPrefault`,
- * `ZodNonOptional`, `ZodReadonly` and `ZodCatch` keep theirs in `def.innerType`, and a pipe
- * (`z.preprocess`) its `out`.
- */
-function wrapped(schema: unknown): unknown {
-  if (typeof schema !== "object" || schema === null) return null;
-  const { def } = schema as { def?: unknown };
-  if (typeof def !== "object" || def === null) return null;
-  const { innerType, out } = def as { innerType?: unknown; out?: unknown };
-  return innerType ?? out ?? null;
 }
 
 /** The planner's failure as the notice shows it, a fixed phrase per kind, or "". */
@@ -1852,10 +1749,19 @@ function plannerText(cause: PlannerCause): string {
   }
 }
 
-/** One failing path as the notice names it: the path and Zod's code as code, the expected type. */
+/**
+ * One failing field as the notice names it: the path and Zod's code as code, and from the
+ * schema alone the type Zod expected, the values it allows or the limit the value passed.
+ */
 function schemaIssueText(issue: SchemaIssue): string {
-  const expected = issue.expected === undefined ? "" : `: expected ${inlineCode(issue.expected)}`;
-  return `${inlineCode(issue.path)}${expected}, ${inlineCode(issue.code)}`;
+  const details: string[] = [];
+  if (issue.expected !== undefined) details.push(`expected ${inlineCode(issue.expected)}`);
+  if (issue.values !== undefined) {
+    details.push(`one of ${issue.values.map((value) => inlineCode(value)).join(", ")}`);
+  }
+  details.push(...limitText(issue));
+  const detail = details.length === 0 ? "" : `: ${details.join("; ")}`;
+  return `${inlineCode(issue.path)}${detail}, ${inlineCode(issue.code)}`;
 }
 
 /** A failure's detail as the notice shows it, or "". */
