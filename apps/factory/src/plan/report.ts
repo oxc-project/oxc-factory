@@ -1602,8 +1602,10 @@ export type PlannerCause =
 
 /**
  * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
- * the plan and its fix round, the questions round and its fix round, and the carry re-plan and
- * its fix round. Their errors carry the planner's own text, never the factory's.
+ * the plan and its fix turns, the questions round and its fix turns, and the carry re-plan and
+ * its fix turn. Their errors carry the planner's own text, never the factory's. The names a turn
+ * runs under beside its base one (an ask, a later fix turn) are read as that turn
+ * (`plannerStepOf()`).
  */
 export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "plan",
@@ -1613,6 +1615,23 @@ export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "carry",
   "fix-carry",
 ]);
+
+/** An ask's suffix: `plan-ask-1` is the plan's first ask. */
+const ASK_SUFFIX = /-ask-\d+$/;
+
+/** A later turn's suffix: `fix-plan-2` is the plan's second fix turn. */
+const TURN_SUFFIX = /-[2-9]$/;
+
+/**
+ * The planner turn the step `step` belongs to, or null when it is no planner turn's: the base
+ * name (`PLANNER_STEPS`), with an ask's number (`plan-ask-1`) and a later turn's number
+ * (`fix-plan-2`, `fix-questions-3`) taken off. A failure on one of those names is explained, and
+ * filed, as the turn's own.
+ */
+export function plannerStepOf(step: string): string | null {
+  const base = step.replace(ASK_SUFFIX, "").replace(TURN_SUFFIX, "");
+  return PLANNER_STEPS.has(base) ? base : null;
+}
 
 /**
  * The `ThinkPrompt*Error` classes the planner's step can throw, by name, that say why: the
@@ -1636,6 +1655,9 @@ export interface FailureCause {
 /** The plan workflow's one step that runs sandbox commands. */
 const SANDBOX_STEPS = new Set(["prepare"]);
 
+/** The steps that check a plan turn's output: the base turn's, and each fix turn's own. */
+const PLAN_CHECK_STEPS = /^validate-(?:plan|fixed-plan(?:-\d+)?)$/;
+
 /**
  * What a failure in step `step` carries, or null:
  * - in the planner's own steps (`PLANNER_STEPS`), why its turn failed (`plannerDetail()`), from
@@ -1654,7 +1676,7 @@ export function failureDetail(
   turn: unknown = null,
 ): FailureDetail | null {
   if (typeof error !== "object" || error === null) return null;
-  if (step !== null && PLANNER_STEPS.has(step)) return plannerDetail(error, step, turn);
+  if (step !== null && plannerStepOf(step) !== null) return plannerDetail(error, step, turn);
   const { name, request, status, message } = error as {
     name?: unknown;
     request?: unknown;
@@ -1708,12 +1730,16 @@ function schemaCause(error: object, step: string): PlannerCause {
   return { kind: "schema", issues: named, more };
 }
 
-/** The output schema of the step whose output failed, whose keys mask the paths named. */
+/**
+ * The output schema of the step whose output failed, whose keys mask the paths named: the schema
+ * of the turn it belongs to, an ask's and a later fix turn's read as their turn's.
+ */
 function stepSchema(step: string): z.ZodType | null {
-  if (step === "plan" || step === "fix-plan") return planOutputSchema;
-  if (step === "questions" || step === "fix-questions") return questionsOutputSchema;
+  const turn = plannerStepOf(step) ?? step;
+  if (turn === "plan" || turn === "fix-plan") return planOutputSchema;
+  if (turn === "questions" || turn === "fix-questions") return questionsOutputSchema;
   // A carry re-plan answers the carry schema, so a broken one names its paths the same way.
-  if (step === "carry" || step === "fix-carry") return carryOutputSchema;
+  if (turn === "carry" || turn === "fix-carry") return carryOutputSchema;
   return null;
 }
 
@@ -1784,7 +1810,7 @@ function detailText(detail: FailureDetail | null | undefined): string {
 export function failureSummary(cause: FailureCause): string {
   const { step, timedOut } = cause;
   const late = timedOut ? " (it timed out)" : "";
-  if (step !== null && PLANNER_STEPS.has(step)) {
+  if (step !== null && plannerStepOf(step) !== null) {
     return timedOut ? "the planner timed out" : "the planner did not finish";
   }
   if (step === "prepare") return `the sandbox could not be prepared${late}`;
@@ -1793,9 +1819,7 @@ export function failureSummary(cause: FailureCause): string {
     return `the repository could not be read through the GitHub API${late}`;
   }
   if (step?.startsWith("load-")) return `the issue or its board could not be read${late}`;
-  if (step === "validate-plan" || step === "validate-fixed-plan") {
-    return `the plan could not be checked${late}`;
-  }
+  if (step !== null && PLAN_CHECK_STEPS.test(step)) return `the plan could not be checked${late}`;
   if (
     step === "publish-board" ||
     step === "record-answers" ||
@@ -1882,6 +1906,11 @@ export function failureNotice(input: {
   };
 }
 
+/** How many times a plan failed its checks, in the comment's words: "twice" for two. */
+function times(count: number): string {
+  return count === 2 ? "twice" : `${count} times`;
+}
+
 /**
  * The asks a writer must act on start with GitHub's `[!IMPORTANT]` alert, which renders as a
  * callout, then the factory's first words (`askKind()` reads them).
@@ -1898,13 +1927,14 @@ export function renderPlanReady(runId: string, repo: string, sha: string, status
 }
 
 /**
- * The comment of a run whose plan failed `validatePlan()` twice. The errors quote the agent's
- * plan, so they go in a code block, where nothing notifies or closes.
+ * The comment of a run whose plan failed `checkPlan()` on every turn it had: `turns` of them, the
+ * base turn and the fix turns beside it. The errors quote the agent's plan, so they go in a code
+ * block, where nothing notifies or closes.
  */
-export function renderPlanInvalid(runId: string, errors: readonly string[]): string {
+export function renderPlanInvalid(runId: string, errors: readonly string[], turns: number): string {
   return [
     runMarker(runId),
-    "The planner's plan failed the factory's checks twice, so nothing was published:",
+    `The planner's plan failed the factory's checks ${times(turns)}, so nothing was published:`,
     "",
     fence(errors.join("\n")),
     "",

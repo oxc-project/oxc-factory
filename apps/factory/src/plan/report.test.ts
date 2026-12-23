@@ -47,6 +47,7 @@ import {
   failureNotice,
   failureSummary,
   noHtml,
+  plannerStepOf,
   problemMarker,
   renderNotices,
   renderProblem,
@@ -893,10 +894,15 @@ describe("the run comments", () => {
     expect(renderStatusFailed(42, "run-1")).toContain(statusMarker(42));
   });
 
-  it("put the plan's errors in a code block", () => {
-    const body = renderPlanInvalid("run-1", ['t01: the pattern "@x" is bad', "``` <!-- y"]);
+  it("put the plan's errors in a code block, and count the turns checked", () => {
+    const body = renderPlanInvalid("run-1", ['t01: the pattern "@x" is bad', "``` <!-- y"], 4);
     expect(body).toContain("````\n");
     expect(body.split("<!--").length).toBe(2);
+    // The plan and the questions round check four turns, the carry and the amend two.
+    expect(body).toContain("failed the factory's checks 4 times");
+    expect(renderPlanInvalid("run-1", ["t01: x"], 2)).toContain(
+      "failed the factory's checks twice",
+    );
   });
 
   it("put a refusal's details in a code block", () => {
@@ -1388,6 +1394,34 @@ describe("failureSummary", () => {
     );
   });
 
+  it("reads a turn's ask and its later fix turns as the turn's own", () => {
+    // A report asked for again, and the fix turns beside the first: each is its turn's, so the
+    // notice says the planner did not finish rather than that the run stopped unexpectedly.
+    for (const step of [
+      "plan-ask-1",
+      "plan-ask-2",
+      "fix-plan-2",
+      "fix-plan-2-ask-1",
+      "fix-plan-3",
+      "questions-ask-1",
+      "fix-questions-2-ask-2",
+    ]) {
+      expect(failureSummary({ step, timedOut: false })).toBe("the planner did not finish");
+    }
+    expect(failureSummary({ step: "plan-ask-2", timedOut: true })).toBe("the planner timed out");
+    // Each fix turn's own check step says what it does.
+    expect(failureSummary({ step: "validate-fixed-plan-2", timedOut: false })).toBe(
+      "the plan could not be checked",
+    );
+    expect(failureSummary({ step: "validate-fixed-plan-3", timedOut: true })).toBe(
+      "the plan could not be checked (it timed out)",
+    );
+    // The questions round's checks keep the phrase its base turn's check has.
+    expect(failureSummary({ step: "validate-fixed-questions-2", timedOut: false })).toBe(
+      failureSummary({ step: "validate-questions", timedOut: false }),
+    );
+  });
+
   it("reads a GitHub status or a sandbox exit code, and nothing else", () => {
     const http = (status: unknown) =>
       Object.assign(new Error("Not Found - https://x/?token=secret"), {
@@ -1540,6 +1574,59 @@ describe("failureSummary", () => {
         more: 0,
       },
     });
+  });
+
+  it("names a field of a report asked for again as the turn's own", () => {
+    // A turn's ask and a later fix turn are the turn they continue, so a failure on one is the
+    // planner's, and its schema names the fields the notice shows.
+    expect(plannerStepOf("plan-ask-2")).toBe("plan");
+    expect(plannerStepOf("fix-plan-2")).toBe("fix-plan");
+    expect(plannerStepOf("fix-plan-2-ask-1")).toBe("fix-plan");
+    expect(plannerStepOf("fix-questions-3")).toBe("fix-questions");
+    expect(plannerStepOf("validate-fixed-plan-2")).toBeNull();
+    expect(plannerStepOf("prepare")).toBeNull();
+    const detail = failureDetail(
+      Object.assign(new Error("Think prompt returned invalid structured output"), {
+        name: "ThinkPromptValidationError",
+        cause: new z.ZodError([
+          {
+            path: ["tasks", 0, "size"],
+            code: "invalid_value",
+            values: ["S", "M", "L"],
+            message: "x",
+          },
+        ]),
+      }),
+      "plan-ask-2",
+    );
+    expect(detail).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [{ path: "tasks[0].size", code: "invalid_value", values: ["S", "M", "L"] }],
+        more: 0,
+      },
+    });
+    const notice = failureNotice({
+      issue: 42,
+      runId: "run-1",
+      statusRendered: false,
+      board: "shown",
+      cause: { step: "plan-ask-2", timedOut: false, detail },
+    }).body;
+    expect(notice).toContain(
+      "failed at step `plan-ask-2`: the planner did not finish (the plan did not match its schema: `tasks[0].size`: one of `S`, `M`, `L`, `invalid_value`)",
+    );
+    // A later fix turn that ended without a report is the planner's too.
+    expect(
+      failureDetail(
+        Object.assign(new Error("Model ended the turn without calling the report tool"), {
+          name: "ThinkPromptError",
+        }),
+        "fix-plan-2",
+        { kind: "no-output" },
+      ),
+    ).toEqual({ kind: "planner", cause: { kind: "no-output" } });
   });
 
   it("names three paths of a schema failure and counts the rest", () => {
