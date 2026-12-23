@@ -25,7 +25,7 @@ The mention is `@oxc-captain`, the App's own login. It is the comment's first wo
 
 ## The writes
 
-The list is in code (`captain/actions.ts`), and the report's `actions` schema is closed: an action outside the list, or one over a cap, fails the report, and the turn continues once with a prompt that names the fields that failed. A skill can neither add an action nor change its tier. One report holds at most one `open_issue`, one `triage`, three `cross_reference` and one approving action.
+The list is in code (`captain/actions.ts`), and the report's `actions` schema is closed: an action outside the list, or one over a cap, fails the report, and the turn continues with a prompt that names the fields that failed, at most twice (see [Limits](#limits)). A skill can neither add an action nor change its tier. One report holds at most one `open_issue`, one `triage`, three `cross_reference` and one approving action.
 
 Every write needs `maintain` or `admin`, read live again after the turn: a member of the organization without it keeps the answer and gets none of the writes. Each write runs in a step of its own, in the repository the request is on, and writes nothing twice: `open_issue` and the label record their attempt in the run's writes before the API call and find their own issue or label on a retry, `triage`'s delivery id is fixed by the run and the action, and `cross_reference` updates its own comment by the run's marker.
 
