@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 3
+      "tasks": 4
     },
     "needs_person": {
       "tasks": 0,
@@ -66,7 +66,7 @@
       "pr": 411,
       "reason": null,
       "review_counted": "a0f3c4229ac50a0eccdf9730b250b50f2a3cb247",
-      "state": "ready"
+      "state": "merged"
     },
     {
       "attempt": 1,
