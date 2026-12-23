@@ -325,6 +325,16 @@ export function worstConfirmTask(id: string): TaskStatus {
 }
 
 /**
+ * The worst a task's entry renders while a writer's comment holds it (`worstStatusBytes()`): the
+ * hold takes the state cell's place, with a link to the comment that holds it, the task's pull
+ * request and its progress link, so this render shows the longest held line a board can hold.
+ * `worstStatusBytes()` charges it, so the held lines are part of the bound.
+ */
+export function worstHeldTask(id: string): TaskStatus {
+  return { ...worstTask(id), held: { comment: COMMENT_ID, author: LOGIN, outcome: null } };
+}
+
+/**
  * The longest status comment the factory shows for `plan`, in UTF-8 bytes, but for
  * `COMMENT_MARGIN`: the largest of the board as published (waiting for approval, each question on
  * its recommendation),
@@ -343,7 +353,9 @@ export function worstConfirmTask(id: string): TaskStatus {
  * render the writer comments section (`commentLines()`): the newest `MAX_SHOWN_COMMENTS` records
  * at their longest and the line that counts the earlier ones (`worstComments()`), and the
  * `not read yet` lines at `MAX_SHOWN_UNREAD` and the line that counts the rest
- * (`worstUnread()`).
+ * (`worstUnread()`). One render holds every task as a writer's comment holds it (`worstHeldTask()`),
+ * beside that full comment record: a held task shows the hold where its state would be, and the two
+ * line kinds fit together in the budget.
  *
  * Every render shows the picks the board carries too (`plan.picks`): the plan's own open picks
  * whole, each line with `value`, `follows` and `reason` at their caps, escaped as the comment
@@ -426,11 +438,26 @@ export function worstStatusBytes(
     links: worstLinks(plan),
     unread: worstUnread(),
   });
+  // Every task held by a writer's comment (`TaskStatus.held`), beside the longest writer comment
+  // record the board can hold (`worstComments()`): the two line kinds fit together in the budget.
+  const holding = renderStatus({
+    repo: REPO,
+    board: worstBoard(plan, other),
+    sha: SHA,
+    branch: `factory/plan-${BIG}`,
+    approval: { by: LOGIN, at: TIME, sha: SHA, commit: SHA },
+    build: {
+      status: { ...status, tasks: plan.tasks.map((task) => worstHeldTask(task.id)) },
+      tip: SHA,
+    },
+    links: worstLinks(plan),
+    unread: worstUnread(),
+  });
   // An implement board and a bump board are approved as they are written, so they never take
   // feedback. A bug board that waits for a writer's approval can, so it takes the re-plan case's
   // longest comment.
   if (plan.source === "implement" || plan.source === "bump") {
-    return Math.max(...[published, building, confirming].map(utf8Bytes));
+    return Math.max(...[published, building, confirming, holding].map(utf8Bytes));
   }
   // Waiting for the re-plan that task feedback starts: every piece at its longest.
   const feedback: BoardFeedback[] = Array.from({ length: MAX_FEEDBACK }, () => ({
@@ -450,7 +477,7 @@ export function worstStatusBytes(
     links: worstLinks(plan),
     unread: worstUnread(),
   });
-  return Math.max(...[published, building, confirming, replanning].map(utf8Bytes));
+  return Math.max(...[published, building, confirming, holding, replanning].map(utf8Bytes));
 }
 
 /**

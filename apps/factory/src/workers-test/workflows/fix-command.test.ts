@@ -62,6 +62,8 @@ const DELIVERY = "44444444-4444-4444-8444-444444444444";
 const OUTSIDER_DELIVERY = "55555555-5555-4555-8555-555555555555";
 const CAP_DELIVERY = "66666666-6666-4666-8666-666666666666";
 const NO_TASK_DELIVERY = "77777777-7777-4777-8777-777777777777";
+const HELD_DELIVERY = "88888888-8888-4888-8888-888888888888";
+const ANSWERED_DELIVERY = "99999999-9999-4999-8999-999999999999";
 
 /** The plan agent's Durable Object: a real one, whose `env` is the Worker's. */
 function planAgent(name: string): DurableObjectStub<PlanAgent> {
@@ -532,5 +534,105 @@ describe("a writer's /fix on a build pull request", () => {
     const answered = factoryComments(OTHER_PR).join("\n");
     expect(answered).toContain(fixRefusalBody("no-task"));
     expect(answered).not.toContain(FIX_TEXT);
+  }, 90_000);
+
+  it("answers held to a /fix on a held task that links nothing", async () => {
+    const github = fakeGitHub();
+    await seedRepository();
+    seedBuildPull(PR, "t01", BUILD_HEAD);
+    // The writer's request comes before the comment that holds the task, so it answers nothing.
+    const comment = github.seedComment(PR, { body: `/fix ${FIX_TEXT}`, user: MAINTAINER.login });
+    const holding = github.seedComment(ISSUE, { body: "Hold: t01", user: MAINTAINER.login });
+    await seedApprovedBoard((sha) =>
+      statusText(sha, {
+        held: { comment: holding.id, author: MAINTAINER.login, outcome: null },
+      }),
+    );
+
+    const review = fixTrigger(HELD_DELIVERY, PR, comment.id, MAINTAINER.login);
+    const advance = advanceTrigger(reviewRunId(review), PR, comment.id);
+    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
+    const planRun = await openRun<PlanTrigger>("PLAN_WORKFLOW", planRunId(advance));
+    const builds = await openAll("BUILD_WORKFLOW");
+
+    await post(fixDelivery(HELD_DELIVERY, PR, comment, MAINTAINER));
+
+    await reviewRun.waitForStatus("complete");
+    // The scheduler read the task's hold, and answered the request in its own phrase.
+    expect(await planRun.step("advance")).toMatchObject({
+      kind: "ok",
+      actions: [{ kind: "fix-refused", pr: PR, reason: "held" }],
+    });
+    await planRun.waitForStatus("complete");
+    expect(await builds.get()).toHaveLength(0);
+    // The hold stands, and the task is still in review.
+    const status = JSON.parse(github.fileOn(planBranch(ISSUE), STATUS_FILE) ?? "{}") as BuildStatus;
+    expect(status.tasks[0]).toMatchObject({
+      state: "in-review",
+      held: { comment: holding.id, outcome: null },
+    });
+
+    const answered = factoryComments(PR).join("\n");
+    expect(answered).toContain(fixRefusalBody("held"));
+    expect(answered).not.toContain(FIX_TEXT);
+  }, 90_000);
+
+  it("lifts a hold for a /fix written after the comment that holds the task", async () => {
+    const github = fakeGitHub();
+    await seedRepository();
+    seedBuildPull(PR, "t01", BUILD_HEAD);
+    // The holding comment comes first: the writer's `/fix` answers it, so the round runs.
+    const holding = github.seedComment(ISSUE, { body: "Hold: t01", user: MAINTAINER.login });
+    const comment = github.seedComment(PR, { body: `/fix ${FIX_TEXT}`, user: MAINTAINER.login });
+    const { approvedSha } = await seedApprovedBoard((sha) =>
+      statusText(sha, {
+        held: { comment: holding.id, author: MAINTAINER.login, outcome: null },
+      }),
+    );
+
+    const review = fixTrigger(ANSWERED_DELIVERY, PR, comment.id, MAINTAINER.login);
+    const advance = advanceTrigger(reviewRunId(review), PR, comment.id);
+    const reviewRun = await openRun<ReviewTrigger>("REVIEW_WORKFLOW", reviewRunId(review));
+    const planRun = await openRun<PlanTrigger>(
+      "PLAN_WORKFLOW",
+      planRunId(advance),
+      mockAfterDispatch,
+    );
+    const buildRun = await openRun<BuildTrigger>(
+      "BUILD_WORKFLOW",
+      buildRunId(writerRound(approvedSha, comment.id)),
+    );
+
+    await post(fixDelivery(ANSWERED_DELIVERY, PR, comment, MAINTAINER));
+
+    await reviewRun.waitForStatus("complete");
+    // The hold lifts for the advance that reads the request, and the writer's round starts.
+    expect(await planRun.step("advance")).toMatchObject({
+      kind: "ok",
+      actions: [
+        {
+          kind: "fix",
+          task: "t01",
+          attempt: 1,
+          round: 1,
+          cause: "writer",
+          comment: comment.id,
+          pr: PR,
+          head: BUILD_HEAD,
+          board: approvedSha,
+        },
+      ],
+    });
+    await planRun.step("advance-dispatch");
+    await planRun.waitForStatus("complete");
+    expect(await buildRun.step("load-task")).toMatchObject({
+      kind: "ok",
+      fix: { cause: "writer", pr: PR, head: BUILD_HEAD, request: FIX_TEXT },
+    });
+    const status = JSON.parse(github.fileOn(planBranch(ISSUE), STATUS_FILE) ?? "{}") as BuildStatus;
+    expect(status.tasks[0]).toMatchObject({ state: "fixing", fix_cause: "writer", pr: PR });
+    // No refusal was posted: the request was answered by the round it asked for.
+    expect(factoryComments(PR).join("\n")).not.toContain(fixRefusalBody("held"));
+    await buildRun.terminate();
   }, 90_000);
 });

@@ -11,6 +11,7 @@ import {
   STATUS_CAPS,
   UNCHECKED_DONE_REASON,
   closingPull,
+  heldTaskIds,
   nextActions,
   type Action,
   type BaseFacts,
@@ -29,6 +30,7 @@ import {
   parseStatus,
   replanRefusal,
   type BuildStatus,
+  type HoldStatus,
 } from "./status.ts";
 
 const SHA = "c".repeat(40);
@@ -1298,6 +1300,213 @@ describe("nextActions", () => {
     const next = nextActions(b, status, { ...QUIET, resume: 5 }, SHA);
     expect(next.changed).toBe(false);
     expect(next.actions).toEqual([]);
+  });
+
+  /** A hold a writer's comment `comment` puts on a task, which nothing has lifted yet. */
+  function hold(comment: number, extra: Partial<HoldStatus> = {}): HoldStatus {
+    return { comment, author: "maintainer", outcome: null, ...extra };
+  }
+
+  it("binds a held task's dependants, directly or not, and nothing once it lifts", () => {
+    const b = board([task("t01"), task("t02", ["t01"]), task("t03", ["t02"]), task("t04")]);
+    const status = withTask(b, "t02", { held: hold(900) });
+    // A task that depends on a held task is held too, and so is one that depends on that one.
+    expect([...heldTaskIds(b, status)].sort()).toEqual(["t02", "t03"]);
+    // A lift another advance recorded binds nothing.
+    expect(heldTaskIds(b, withTask(b, "t02", { held: hold(900, { outcome: "fix" }) }))).toEqual(
+      new Set(),
+    );
+  });
+
+  it("starts no build for a held task or a task that depends on one", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    // The board as the scheduler records it before any hold: both tasks wait, and t02 waits for
+    // t01, so the first advance builds t01 alone.
+    expect(kinds(nextActions(b, withTask(b, "t01", {}), QUIET, SHA).actions)).toEqual([
+      "build t01#1",
+    ]);
+    // A hold on t01 binds t02 as well, whatever their own entries say.
+    const held = withTask(b, "t01", { held: hold(900) });
+    const next = nextActions(b, held, QUIET, SHA);
+    expect(kinds(next.actions)).toEqual([]);
+    expect(next.status.tasks.map((state) => state.state)).toEqual(["waiting", "waiting"]);
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // A hold on a task that already merged binds the tasks built on it (q4's answer).
+    const merged = withTask(b, "t01", { state: "merged", held: hold(900) });
+    expect(kinds(nextActions(b, merged, QUIET, SHA).actions)).toEqual([]);
+    // Without the hold, t02 starts on its merged dependency, as it always did.
+    expect(
+      kinds(nextActions(b, withTask(b, "t01", { state: "merged" }), QUIET, SHA).actions),
+    ).toEqual(["build t02#1"]);
+  });
+
+  it("finishes a running attempt on a held task, and starts nothing beside it", () => {
+    const b = board([task("t01")]);
+    const building = withTask(b, "t01", { state: "building", attempt: 1, held: hold(900) });
+    const next = nextActions(b, building, facts({ t01: { run: { kind: "running" } } }), SHA);
+    expect(next.actions).toEqual([]);
+    expect(next.status.tasks[0]!.state).toBe("building");
+    // A round that is running on a held task finishes the same way.
+    const fixing = withTask(b, "t01", {
+      state: "fixing",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      fix_rounds: 1,
+      fix_cause: "review",
+      held: hold(900),
+    });
+    const round = nextActions(
+      b,
+      fixing,
+      facts({ t01: { run: { kind: "running" }, pr: openPr() } }),
+      SHA,
+    );
+    expect(round.actions).toEqual([]);
+    expect(round.status.tasks[0]).toMatchObject({ state: "fixing", fix_cause: "review" });
+  });
+
+  it("sends no lost run again for a held task, and gives its round back", () => {
+    const b = board([task("t01")]);
+    // A build whose trigger was lost goes back to waiting, so the hold keeps it there.
+    const building = withTask(b, "t01", { state: "building", attempt: 1, held: hold(900) });
+    const next = nextActions(b, building, QUIET, SHA);
+    expect(kinds(next.actions)).toEqual([]);
+    expect(next.status.tasks[0]).toMatchObject({ state: "waiting", attempt: 1 });
+    expect(check(b, next.status)).toMatchObject({ ok: true });
+    // A round whose run is missing gives its round back, as one on a red base does.
+    const fixing = withTask(b, "t01", {
+      state: "fixing",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      fix_rounds: 1,
+      fix_cause: "review",
+      held: hold(900),
+    });
+    const round = nextActions(b, fixing, facts({ t01: { pr: openPr() } }), SHA);
+    expect(kinds(round.actions)).toEqual([]);
+    expect(round.status.tasks[0]).toMatchObject({
+      state: "in-review",
+      fix_cause: null,
+      fix_rounds: 1,
+      fix_rounds_given_back: 1,
+    });
+    expect(check(b, round.status)).toMatchObject({ ok: true });
+  });
+
+  it("starts no fix round for a held task in review", () => {
+    const b = board([task("t01")]);
+    const free = withTask(b, "t01", { state: "in-review", attempt: 1, pr: 7, head: HEAD });
+    const blocking = facts({ t01: { pr: openPr(), review: "blocking" } });
+    expect(kinds(nextActions(b, free, blocking, SHA).actions)).toEqual(["fix t01#1.1 review"]);
+    const held = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      held: hold(900),
+    });
+    expect(kinds(nextActions(b, held, blocking, SHA).actions)).toEqual([]);
+    // A conflict waits the same way.
+    const conflict = facts({ t01: { pr: openPr({ mergeable: false }) } });
+    expect(kinds(nextActions(b, held, conflict, SHA).actions)).toEqual([]);
+  });
+
+  it("runs a writer's /fix that answers the hold, and answers held to one that links nothing", () => {
+    const b = board([task("t01")]);
+    const status = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      held: hold(900),
+    });
+    const request = (comment: number) =>
+      facts({ t01: { pr: openPr() } }, { fixRequest: { comment, pr: 7 } });
+    // A request written after the comment that holds the task answers it: the hold lifts, and the
+    // round it asks for runs.
+    const answered = nextActions(b, status, request(901), SHA);
+    expect(kinds(answered.actions)).toEqual(["fix t01#1.1 writer"]);
+    expect(answered.status.tasks[0]!.state).toBe("fixing");
+    // One written before that comment links nothing: it is answered `held`, and nothing starts.
+    const older = nextActions(b, status, request(899), SHA);
+    expect(kinds(older.actions)).toEqual(["refused #7 held"]);
+    expect(older.status.tasks[0]!.state).toBe("in-review");
+    // A request that waited for a slot is decided the same way, on its own comment.
+    const waiting = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      held: hold(900),
+      fix_request: { comment: 899, pr: 7, head: HEAD },
+    });
+    expect(
+      kinds(
+        nextActions(b, waiting, facts({ t01: { pr: openPr() } }, { standingFixes: [899] }), SHA)
+          .actions,
+      ),
+    ).toEqual(["refused #7 held"]);
+    const newer = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      held: hold(899),
+      fix_request: { comment: 900, pr: 7, head: HEAD },
+    });
+    expect(
+      kinds(
+        nextActions(b, newer, facts({ t01: { pr: openPr() } }, { standingFixes: [900] }), SHA)
+          .actions,
+      ),
+    ).toEqual(["fix t01#1.1 writer"]);
+  });
+
+  it("checks the task's hold beside the red base's, and neither lifts the other", () => {
+    const b = board([task("t01"), task("t02", ["t01"])]);
+    // The red base alone starts nothing, and a hold alone starts nothing.
+    expect(
+      kinds(nextActions(b, withTask(b, "t01", {}), { ...QUIET, hold: true }, SHA).actions),
+    ).toEqual([]);
+    const held = withTask(b, "t01", { held: hold(900) });
+    expect(kinds(nextActions(b, held, QUIET, SHA).actions)).toEqual([]);
+    // A red base holds a held task's dependants too: together they start nothing.
+    const both = nextActions(b, held, { ...QUIET, hold: true }, SHA);
+    expect(kinds(both.actions)).toEqual([]);
+    // The red base lifting does not lift the task's hold.
+    expect(kinds(nextActions(b, held, { ...QUIET, hold: false }, SHA).actions)).toEqual([]);
+    // The hold lifting does not lift the red base.
+    expect(
+      kinds(nextActions(b, withTask(b, "t01", {}), { ...QUIET, hold: true }, SHA).actions),
+    ).toEqual([]);
+    // A writer's `/fix` that answers a hold waits for the red base's release, as any granted
+    // request does, and starts once it lifts.
+    const review = withTask(b, "t01", {
+      state: "in-review",
+      attempt: 1,
+      pr: 7,
+      head: HEAD,
+      held: hold(900),
+    });
+    const request = facts(
+      { t01: { pr: openPr() } },
+      { hold: true, fixRequest: { comment: 901, pr: 7 } },
+    );
+    const waiting = nextActions(b, review, request, SHA);
+    expect(kinds(waiting.actions)).toEqual([]);
+    expect(waiting.status.tasks[0]!.fix_request).toEqual({ comment: 901, pr: 7, head: HEAD });
+    expect(
+      kinds(
+        nextActions(
+          b,
+          waiting.status,
+          { ...request, hold: false, fixRequest: null, standingFixes: [901] },
+          SHA,
+        ).actions,
+      ),
+    ).toEqual(["fix t01#1.1 writer"]);
   });
 });
 

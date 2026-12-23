@@ -19,7 +19,7 @@ export const FIX_COMMAND = "/fix";
 /**
  * Why the factory does not run a writer's `/fix`: a fixed phrase each, so a refusal a run posts or
  * logs never carries the writer's words. The command's own problems are `unnamed` to `no-push`;
- * the scheduler's (`plan/schedule.ts`) are `cap` to `moved`.
+ * the scheduler's (`plan/schedule.ts`) are `cap` to `held`.
  */
 export type FixRefusal =
   /** The run does not name the comment it was started for. */
@@ -51,7 +51,12 @@ export type FixRefusal =
   /** The board is not building, so it starts nothing. */
   | "stopped"
   /** The pull request's head moved while the request waited for a free slot. */
-  | "moved";
+  | "moved"
+  /**
+   * A writer's comment holds the task (`TaskStatus.held`), so the factory starts nothing for it,
+   * and this request does not answer the comment that holds it (#256 Part C item 4).
+   */
+  | "held";
 
 /** Each refusal as the factory says it in a log line or a run's reason, never echoing a comment. */
 const REASONS: Readonly<Record<FixRefusal, string>> = {
@@ -70,6 +75,7 @@ const REASONS: Readonly<Record<FixRefusal, string>> = {
   others: "someone else committed to the task's branch",
   stopped: "the board is not building",
   moved: "the pull request's head moved while the request waited",
+  held: "a writer's comment holds the task, and this request does not answer it",
 };
 
 /** Why `refusal` refused a `/fix`, as one fixed phrase. */
@@ -95,6 +101,7 @@ const ANSWERS: Readonly<Record<FixRefusal, string>> = {
   stopped: "the board is not building, so it starts nothing",
   moved:
     "the pull request's head moved while the request waited for a free slot; comment again to fix the new head",
+  held: `a writer's comment holds the task, so the factory starts nothing for it until the writer deletes that comment, a ${FIX_COMMAND} written after it answers the hold, or the board is planned again`,
 };
 
 /**

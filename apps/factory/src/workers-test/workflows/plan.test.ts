@@ -4895,6 +4895,41 @@ describe("a writer's hold on an approved board", () => {
     ]);
   }, 120_000);
 
+  it("starts no build for a held task, and shows the hold and one ask", async () => {
+    // A task that would start at once, held by a writer's comment written after the approval.
+    const comment = fakeGitHub().seedComment(ISSUE, {
+      body: "Hold: t01",
+      user: "maintainer",
+      createdAt: "2026-01-02T00:00:00Z",
+    });
+    const held = { comment: comment.id, author: "maintainer", outcome: null };
+    await seedApprovedBoard(taskStatus({ state: "waiting", held }));
+
+    const run = await open(holdTrigger("comment-hold-5"));
+    const advanced = (await run.step("advance")) as { actions: { kind: string }[] };
+    // The hold stands, and nothing starts for the task.
+    expect(advanced).toMatchObject({
+      kind: "ok",
+      status: { tasks: [{ id: "t01", state: "waiting", held }] },
+    });
+    expect(advanced.actions.map((action) => action.kind)).not.toContain("build");
+    await run.waitForStatus("complete");
+    expect((await branchStatus()).tasks).toMatchObject([{ id: "t01", state: "waiting", held }]);
+
+    // The status comment shows the hold where the task's state would be, with the comment linked,
+    // and never the words the board-level hold owns.
+    const status = statusComment().body;
+    expect(status).toContain(
+      `held by \`maintainer\` until [comment](#issuecomment-${comment.id}) is applied`,
+    );
+    expect(status).not.toContain("on hold");
+    // One ask names the held task and the next step.
+    const asks = (fakeGitHub().issue(ISSUE)?.comments ?? [])
+      .map((candidate) => candidate.body)
+      .join("\n");
+    expect(asks).toContain("`t01` held by a writer's comment");
+  }, 120_000);
+
   it("holds nothing for a comment written before the approval, or one from someone who cannot push", async () => {
     await seedApprovedBoard(taskStatus({ state: "building", attempt: 1 }));
     fakeGitHub().seedComment(ISSUE, {

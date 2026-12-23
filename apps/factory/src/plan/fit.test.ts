@@ -35,6 +35,7 @@ import {
   STATUS_BUDGET,
   checkPlan,
   checkQuestions,
+  worstHeldTask,
   worstLinks,
   worstQuestionsBytes,
   worstStatusBytes,
@@ -309,6 +310,49 @@ describe("checkPlan", () => {
     });
     expect(bytes(capped)).toBeLessThanOrEqual(STATUS_BUDGET);
     expect(worstStatusBytes(atCaps.plan)).toBeLessThanOrEqual(STATUS_BUDGET);
+  });
+
+  it("counts the lines of the tasks a writer's comment holds, beside a full comment record", () => {
+    const atCaps = checkPlan(
+      plan([], {
+        tasks: Array.from({ length: MAX_TASKS }, (_, index) => ({
+          ...task(`t${String(index + 1).padStart(2, "0")}`, "brief"),
+          title: "T".repeat(100),
+          done: Array.from({ length: 8 }, () => "x".repeat(300)),
+        })),
+      }),
+      NO_POLICY,
+    );
+    expect(atCaps.ok).toBe(true);
+    if (!atCaps.ok) return;
+    const valid = atCaps.plan;
+    // The longest writer comment record a board can hold, beside every task held.
+    const comments: BoardComment[] = Array.from({ length: MAX_BOARD_COMMENTS }, (_, index) => ({
+      id: 999_999_999_000 + index,
+      by: "u".repeat(39),
+      sha256: "0".repeat(64),
+      outcome: { kind: "declined", reason: "<".repeat(MAX_COMMENT_REASON_CHARS) },
+    }));
+    const full: Board = { ...boardOf(valid), comments, comments_read_through: 999_999_999_999 };
+    const waiting = initialStatus(full, SHA, BOARD_BUDGET_MS);
+    const render = (tasks: typeof waiting.tasks) =>
+      renderStatus({
+        repo: "o/r",
+        board: full,
+        sha: SHA,
+        branch: "factory/plan-1",
+        approval: { by: "u", sha: SHA, commit: SHA, at: "2026-12-04T00:00:00Z" },
+        build: { status: { ...waiting, tasks }, tip: SHA },
+        links: { website: `https://${"w".repeat(192)}`, progress: new Map() },
+      });
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const held = render(valid.tasks.map((item) => worstHeldTask(item.id)));
+    // Every held task shows its hold, with a link to the comment that holds it: the lines count.
+    expect(held.split("\n").filter((line) => line.includes(" is applied"))).toHaveLength(MAX_TASKS);
+    expect(bytes(held)).toBeGreaterThan(bytes(render(waiting.tasks)));
+    // The bound counts them, and the two line kinds fit together in the budget.
+    expect(bytes(held)).toBeLessThanOrEqual(worstStatusBytes(valid));
+    expect(bytes(held)).toBeLessThanOrEqual(STATUS_BUDGET);
   });
 
   it("counts the longest task feedback a re-plan can show", () => {

@@ -11,6 +11,7 @@ import {
   readSchemaIssues,
   type SchemaIssue,
 } from "../schema-issues.ts";
+import { FIX_COMMAND } from "../fix-command.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { pickLine, planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
@@ -776,7 +777,12 @@ function questionLines(board: Board): string[] {
  * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
  * comment), how a task waits for its brief to be confirmed (the fixed command, so the cell never
  * reads as a close-out tick and carries no box), and its progress comment. A task the default
- * branch already covers merged with no pull request (`TaskStatus.covered_by`), and says so.
+ * branch already covers merged with no pull request (`TaskStatus.covered_by`), and says so. A task
+ * a writer's comment holds (`TaskStatus.held`, with no lift yet) shows the hold where its state
+ * would be, with a link to the comment that holds it, and nothing else of the cell but its pull
+ * request and progress link: the words `on hold` are the board's own, for a board that fails the
+ * factory's checks (`renderProblem()`), and never name a task's hold. A task that merged shows
+ * that, since it starts nothing; the tasks that depend on it show the hold it puts on them.
  */
 function stateCell(
   repo: string,
@@ -803,6 +809,12 @@ function stateCell(
       : task.stale.pr === null
         ? " · stale: the default branch changed too much to tell which of its files"
         : ` · stale: [#${task.stale.pr}](https://github.com/${repo}/pull/${task.stale.pr}) merged files in its area`;
+  const hold =
+    task.held !== undefined && task.held.outcome === null && task.state !== "merged"
+      ? `held by ${inlineCode(task.held.author)} until [comment](#issuecomment-${task.held.comment}) is applied`
+      : null;
+  // The hold takes the state cell's place, so the row never reads as a state the task is in.
+  if (hold !== null) return `${hold}${pr}${link}`;
   const state = covered ? "merged with no pull request" : task.state;
   // A task an amend added or edited waits for a writer's confirm: the cell names the command, so a
   // reader knows how to start it, and shows no box, so it never reads as a close-out tick.
@@ -2233,6 +2245,10 @@ function noticeLine(repo: string, notice: Notice): string {
       return `- Merge [#${notice.pr}](https://github.com/${repo}/pull/${notice.pr}) (${inlineCode(notice.task)}).`;
     case "stale":
       return staleLine(repo, notice);
+    case "held": {
+      const ids = notice.tasks.map((id) => inlineCode(id)).join(", ");
+      return `- ${ids} held by a writer's comment: the factory starts no build and no fix round for ${notice.tasks.length === 1 ? "it" : "them"} until the comment is deleted, or a re-plan, a \`${PLAN_COMMAND} edit\`, a writer's \`${FIX_COMMAND}\` on its pull request or a merge lifts the hold.`;
+    }
     case "stopped":
       return notice.reason === "budget"
         ? `- The board stopped: its sandbox time is spent. Adding \`${PLAN_LABELS.approved.name}\` again resumes it with one more budget.`
