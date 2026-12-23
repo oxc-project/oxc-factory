@@ -1,0 +1,171 @@
+/**
+ * The status comment's event record: the run boundaries the other agents tell the owner about (a
+ * run started, ended, or moved to a phase), folded into one latest state per run and the newest
+ * boundaries. Plain data and pure functions, so an event records in the owner's Durable Object
+ * with no GitHub client and no step result: the run queue and `enqueue()` record outside any
+ * Workflow step (t05, t06). The owner renders this state, and nothing else, into its sections
+ * (`render.ts`).
+ */
+
+/** Which boundary of a run an event names. */
+export type StatusEventKind = "started" | "ended" | "phase";
+
+/** The longest one field of an event may be, so a record cannot grow the owner's storage. */
+export const MAX_EVENT_CHARS = 200;
+
+/** The runs the state keeps, newest last: the oldest is dropped first. */
+export const MAX_STATUS_RUNS = 40;
+
+/** The boundaries the state keeps, newest last; the comment shows at most five of them. */
+export const MAX_STATUS_HISTORY = 20;
+
+/** One run boundary, as another agent tells the owner about it. */
+export interface StatusEvent {
+  /** The run it is about: the same run's later event replaces the earlier one. */
+  runId: string;
+  /** The agent that ran, for its run page: `plan`, `build`, `review`, `triage`, `rebase`. */
+  agent: string;
+  /** Which boundary this is. */
+  kind: StatusEventKind;
+  /** The phase the run moved to, for `kind: "phase"`; absent for a start and an end. */
+  phase?: string | null;
+  /** The task the run works on; absent or null for a pull request's owner, which has none. */
+  task?: string | null;
+  /** When the boundary happened, an ISO 8601 time. */
+  at: string;
+}
+
+/** One boundary, as the state keeps it for the history. */
+export interface StatusBoundary {
+  runId: string;
+  agent: string;
+  task: string | null;
+  kind: StatusEventKind;
+  /** `started`, `ended`, or the phase the run moved to. */
+  phase: string;
+  at: string;
+}
+
+/** One run, as its latest event leaves it. */
+export interface StatusRun {
+  runId: string;
+  agent: string;
+  task: string | null;
+  /** `started`, `ended`, or the phase the run moved to. */
+  phase: string;
+  ended: boolean;
+  /** When the owner first saw the run, or when it started. */
+  startedAt: string;
+  /** When its latest boundary happened. */
+  at: string;
+}
+
+/** The owner's whole state: one entry per run, and the newest boundaries. */
+export interface StatusState {
+  readonly runs: readonly StatusRun[];
+  readonly history: readonly StatusBoundary[];
+}
+
+/** The state of an owner that was told nothing yet. */
+export const EMPTY_STATUS: StatusState = { runs: [], history: [] };
+
+/** One field of an event, on one line and within `MAX_EVENT_CHARS`; null when it holds nothing. */
+function field(value: string | null | undefined): string | null {
+  const text = (value ?? "").replaceAll(/\s+/g, " ").trim();
+  if (text === "") return null;
+  return text.length > MAX_EVENT_CHARS ? text.slice(0, MAX_EVENT_CHARS) : text;
+}
+
+/**
+ * The boundary `event` names, or null when it names none: no run, no agent, or a time that does
+ * not parse. A boundary with no time would change a line to say when it happened with nothing, so
+ * it is not recorded at all.
+ */
+function boundaryOf(event: StatusEvent): StatusBoundary | null {
+  const runId = field(event.runId);
+  const agent = field(event.agent);
+  const at = field(event.at);
+  if (runId === null || agent === null || at === null) return null;
+  if (Number.isNaN(Date.parse(at))) return null;
+  const phase = event.kind === "phase" ? (field(event.phase) ?? "phase") : event.kind;
+  return { runId, agent, task: field(event.task), kind: event.kind, phase, at };
+}
+
+/**
+ * `state` with `event` recorded: the run's latest boundary replaces its earlier one, and the
+ * boundary joins the history. Both lists keep their newest entries, so a long-lived owner's
+ * storage stays bounded. An event that names no boundary changes nothing, and neither does one that
+ * repeats the run's latest boundary (a retried step sends it again) or arrives after the run ended.
+ */
+export function applyEvent(state: StatusState | null | undefined, event: StatusEvent): StatusState {
+  const current = state ?? EMPTY_STATUS;
+  const boundary = boundaryOf(event);
+  if (boundary === null) return current;
+  const index = current.runs.findIndex((run) => run.runId === boundary.runId);
+  const previous = current.runs[index] ?? null;
+  if (previous !== null) {
+    const ended = boundary.kind === "ended";
+    if (previous.ended && !ended) return current;
+    if (previous.ended === ended && previous.phase === boundary.phase) return current;
+  }
+  const run: StatusRun = {
+    runId: boundary.runId,
+    agent: boundary.agent,
+    task: boundary.task,
+    phase: boundary.phase,
+    ended: boundary.kind === "ended",
+    startedAt: previous?.startedAt ?? boundary.at,
+    at: boundary.at,
+  };
+  const runs =
+    index === -1
+      ? [...current.runs, run]
+      : current.runs.map((old, at) => (at === index ? run : old));
+  return {
+    runs: runs.slice(-MAX_STATUS_RUNS),
+    history: [...current.history, boundary].slice(-MAX_STATUS_HISTORY),
+  };
+}
+
+/**
+ * What the state shows, as a key: a writer renders again when the key it rendered is no longer the
+ * owner's, because another agent recorded a boundary while its write was out (`StatusOwner`).
+ */
+export function stateVersion(state: StatusState): string {
+  const last = state.history.at(-1);
+  return JSON.stringify([
+    state.runs.map((run) => [run.runId, run.task, run.phase, run.at]),
+    last === undefined ? null : [last.runId, last.kind, last.phase, last.at],
+  ]);
+}
+
+/**
+ * The run the Now line names: the run that has not ended and whose latest boundary is the newest.
+ * Null when every run ended, or the owner was told of none.
+ */
+export function nowRun(state: StatusState): StatusRun | null {
+  let found: StatusRun | null = null;
+  for (const run of state.runs) {
+    if (run.ended) continue;
+    if (found === null || run.at >= found.at) found = run;
+  }
+  return found;
+}
+
+/**
+ * The runs the runs section shows, newest first: each task's latest run, and every run that names
+ * no task (the owner's own plan or review run). The section shows the first
+ * `MAX_SHOWN_SECTION_LINES` of them and counts the rest (`fitSections()` in `render.ts`).
+ */
+export function latestRuns(state: StatusState): StatusRun[] {
+  const seen = new Set<string>();
+  const runs: StatusRun[] = [];
+  for (const run of state.runs.toReversed()) {
+    if (run.task !== null) {
+      if (seen.has(run.task)) continue;
+      seen.add(run.task);
+    }
+    runs.push(run);
+  }
+  return runs;
+}

@@ -1402,8 +1402,8 @@ function sectionGrowth(sections: StatusSections): number {
   );
 }
 
-/** What `renderStatus()` renders. */
-interface StatusInput {
+/** What `renderStatus()` renders: the board, the approval, and the build the scheduler tracks. */
+export interface StatusInput {
   repo: string;
   board: Board;
   sha: string;
