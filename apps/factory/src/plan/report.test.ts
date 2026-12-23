@@ -72,6 +72,8 @@ import {
 
 const REPO = "oxc-project/oxc-factory";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
+/** The run id the status links name, as the owner's state holds it. */
+const RUN = "build-42-t01-a1";
 const ZWSP = "​";
 
 function board(overrides: Partial<Board> = {}): Board {
@@ -1103,7 +1105,7 @@ describe("renderStatus with a build status", () => {
     expect(render(status)).not.toContain("waits for a free slot");
   });
 
-  it("links the board page and a task's progress comment", () => {
+  it("links the board page and a task's run page, never a comment the factory stopped writing", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, { state: "building", attempt: 1 });
     const body = renderStatus({
@@ -1113,11 +1115,11 @@ describe("renderStatus with a build status", () => {
       branch: "factory/plan-42",
       approval,
       build: { status, tip: TIP },
-      links: { website: "https://site.example", progress: new Map([["t01", 77]]) },
+      links: { website: "https://site.example", runs: new Map([["t01", RUN]]) },
     });
-    expect(body).toContain(
-      `| building · [progress](https://github.com/${REPO}/issues/42#issuecomment-77) |`,
-    );
+    // The cell links the run's page: the builds comment and the per-task progress comment are gone.
+    expect(body).toContain(`| building · [run](https://site.example/agents/build/runs/${RUN}) |`);
+    expect(body).not.toContain("[progress]");
     expect(body).toContain(
       "| [t02](https://site.example/plans/42#t02) | Then this | t01 | S | person | person | person-builds |",
     );
@@ -1136,10 +1138,11 @@ describe("renderStatus with a build status", () => {
       branch: "factory/plan-42",
       approval,
       build: { status, tip: TIP },
-      links: { website: null, progress: new Map([["t01", 77]]), drafts: new Map([["t01", 78]]) },
+      links: { website: null, runs: new Map([["t01", RUN]]), drafts: new Map([["t01", 78]]) },
     });
+    // With no website there is no run page to link, and the draft's diff link stands alone.
     expect(body).toContain(
-      `| drafted · [diff](https://github.com/${REPO}/issues/42#issuecomment-78) · [progress](https://github.com/${REPO}/issues/42#issuecomment-77) |`,
+      `| drafted · [diff](https://github.com/${REPO}/issues/42#issuecomment-78) |`,
     );
     expect(body).toContain("- [ ] **t01 done.** My pull request for t01 is merged");
     // A draft link shows only beside a drafted task.
@@ -1152,7 +1155,7 @@ describe("renderStatus with a build status", () => {
         branch: "factory/plan-42",
         approval,
         build: { status, tip: TIP },
-        links: { website: null, progress: new Map(), drafts: new Map([["t01", 78]]) },
+        links: { website: null, runs: new Map(), drafts: new Map([["t01", 78]]) },
       }),
     ).not.toContain("[diff]");
   });

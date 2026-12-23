@@ -1,16 +1,17 @@
 /**
- * The builds comment on a direction issue: one comment per issue, with a section per task and a
- * line per run (each attempt and fix round), which every run of every task edits as it goes.
- * Pure, so it is unit-tested; each task's build agent keeps its runs
- * (`BuildAgent.updateProgress()`), and the build Workflow renders every task's and writes the
- * comment in a best-effort step.
+ * A build run's record of where it is: its stages, its turns, and how it ended, which its build
+ * agent keeps per task (`BuildAgent.updateProgress()`). The build reports each stage, turn and end
+ * to the issue's status owner, which shows them in its Building rows and Rebuilds lines
+ * (`status/render.ts`); the run's own line starts at `preparing`, so a resent or superseded
+ * dispatch adds none.
  *
- * The comment holds only the factory's fixed phrases, times, numbers, the task's title as the
- * approved board has it (through `neutralize()`), paths the factory checked (through
- * `inlineCode()`), and the implementer's stated reason for not building a task, cut to one line in
- * an inline code span, so nothing in it renders: never an error's text or a command's output.
+ * Pure, so it is unit-tested. The record holds only the factory's fixed phrases, times and
+ * numbers; the reason a run failed is a fixed phrase each (`FailureWhy`), but for the
+ * implementer's own stated reason, which is cut to one line and shown through `inlineCode()`, so
+ * nothing in it renders: never an error's text or a command's output.
  */
-import { inlineCode, neutralize } from "../markdown.ts";
+import { inlineCode } from "../markdown.ts";
+import type { StatusEvent } from "../status/events.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
 import type { DoneProblem } from "./base-diff.ts";
 import type { BumpRule } from "./bump.ts";
@@ -209,14 +210,45 @@ export interface RunProgress {
   baseSha?: string | null;
   startedAt: number;
   stage: ProgressStage | null;
+  /**
+   * When the run entered its `stage`, which a turn event keeps: the line's `since` time and the
+   * stuck-run limit do not restart on each turn. Absent in a run recorded before turns were kept.
+   */
   stageAt: number;
   updatedAt: number;
   end: ProgressEnd | null;
   endedAt: number | null;
+  /**
+   * The turn of the stage the run is in, 1 for its first (`implement-continue-N`), and the turns
+   * the phase may run in all (`MAX_CONTINUATIONS` + 1): its line shows both with the phase's
+   * limit, so a long phase never reads as stuck. Absent in a run recorded before turns were kept.
+   */
+  turn?: number | null;
+  turns?: number;
+  /** When the stage's limit runs out, epoch milliseconds. Absent where no turn is named. */
+  limitAt?: number | null;
 }
 
-/** What a step reports: the stage it starts, or how the run ended. */
-export type ProgressUpdate = { stage: ProgressStage } | { end: ProgressEnd };
+/**
+ * What a step reports: the stage it starts (a later turn of it names `turn`), or how the run
+ * ended. A turn of the stage the run is already in keeps `stageAt`, so the line's `since` time
+ * and the stuck-run limit do not restart, and a stage never starts a line for a run that has none:
+ * a resent or superseded dispatch adds none.
+ */
+export type ProgressUpdate =
+  | {
+      stage: ProgressStage;
+      /** The turn of that stage, when the phase runs in turns (`implementing`, `verifying`). */
+      turn?: TurnProgress;
+    }
+  | { end: ProgressEnd };
+
+/** The turn of a phase a run reached, and when the phase's limit runs out (epoch milliseconds). */
+export interface TurnProgress {
+  turn: number;
+  turns: number;
+  limitAt: number;
+}
 
 /**
  * The task's record in the build agent: the approved board revision its runs build, its title,
@@ -246,8 +278,6 @@ export const MAX_SHOWN_PATHS = 10;
 export const MAX_PATH_CHARS = 200;
 /** The runs the agent keeps. */
 export const MAX_KEPT_RUNS = 50;
-/** The builds comment's budget: GitHub's comment cap, less a margin for its escapes. */
-export const MAX_PROGRESS_CHARS = 60_000;
 /** The longest website URL the factory links (`websiteUrl()`), so the status comment's bound holds. */
 export const MAX_WEBSITE_URL_CHARS = 200;
 
@@ -261,89 +291,27 @@ export function pathList(paths: readonly string[]): PathList {
   };
 }
 
+/** The start of the builds comment's marker, whatever issue it names. */
+export const BUILDS_MARKER_PREFIX = "<!-- oxc-factory:builds issue=";
+
+/** The start of a per-task progress comment's marker, whatever issue and task it names. */
+export const PROGRESS_MARKER_PREFIX = "<!-- oxc-factory:build-progress issue=";
+
 /**
- * A per-task progress comment's marker, as the factory wrote one before the builds comment
- * (`buildsMarker()`); `progressComments()` still links one for a task the builds comment does not
- * show yet.
+ * The marker of the issue's one builds comment, as the factory wrote one until the build reported
+ * to the issue's status owner instead. No write makes one now; the owner minimizes the ones left
+ * (`MINIMIZE_TESTS` in `status/minimize.ts`).
+ */
+export function buildsMarker(issue: number): string {
+  return `${BUILDS_MARKER_PREFIX}${issue} -->`;
+}
+
+/**
+ * A per-task progress comment's marker, as the factory wrote one before the builds comment. No
+ * write makes one now; the owner minimizes the ones left, like the builds comment's.
  */
 export function progressMarker(issue: number, task: string): string {
-  return `<!-- oxc-factory:build-progress issue=${issue} task=${task} -->`;
-}
-
-/** The marker of the issue's one builds comment, by which a write finds it again. */
-export function buildsMarker(issue: number): string {
-  return `<!-- oxc-factory:builds issue=${issue} -->`;
-}
-
-/** The marker of a task's section in the builds comment, by which `progressComments()` links it. */
-export function buildsTaskMarker(task: string): string {
-  return `<!-- oxc-factory:builds-task task=${task} -->`;
-}
-
-/** The tasks whose sections `body`, the builds comment of `issue`, shows; empty for any other. */
-export function buildsTasks(body: string, issue: number): string[] {
-  if (!body.startsWith(buildsMarker(issue))) return [];
-  return [...body.matchAll(/^<!-- oxc-factory:builds-task task=(t\d{2,3}) -->$/gm)].map(
-    (match) => match[1]!,
-  );
-}
-
-/**
- * The App's builds comment among `comments` on `issue`: the oldest, so when two runs created one
- * at once, every writer settles on the same one (`upsertBuildsComment()` deletes the other).
- * Only comments of `logins`, the first login's when it has one: the writer, which edits, passes
- * the current App's alone, and the status links pass every own login (`OwnLogins`).
- */
-export function buildsComment(
-  comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  logins: readonly string[],
-  issue: number,
-): { id: number; body: string } | null {
-  for (const login of logins) {
-    let found: { id: number; body: string } | null = null;
-    for (const comment of comments) {
-      if (comment.user?.login !== login) continue;
-      const body = comment.body ?? "";
-      if (!body.startsWith(buildsMarker(issue))) continue;
-      if (found === null || comment.id < found.id) found = { id: comment.id, body };
-    }
-    if (found !== null) return found;
-  }
-  return null;
-}
-
-/** The task's id in a progress comment's marker, or null when `body` holds none for `issue`. */
-export function progressTask(body: string, issue: number): string | null {
-  const match = new RegExp(
-    `<!-- oxc-factory:build-progress issue=${issue} task=(t\\d{2,3}) -->`,
-  ).exec(body);
-  return match?.[1] ?? null;
-}
-
-/**
- * Where each task's build progress shows among `comments` on `issue`, by task id: the App's
- * builds comment for each task its sections show (`buildsComment()`), else, for a task built
- * before it, the newest per-task progress comment. Every own login counts (`own`), the current
- * App's first: after a switch of Apps, a task the current App's builds comment shows links there,
- * and one only a former App's shows links to that.
- */
-export function progressComments(
-  comments: readonly { id: number; user?: { login: string } | null; body?: string | null }[],
-  own: readonly string[],
-  issue: number,
-): Map<string, number> {
-  const found = new Map<string, number>();
-  for (const comment of comments) {
-    if (!own.some((login) => login === comment.user?.login)) continue;
-    const task = progressTask(comment.body ?? "", issue);
-    if (task !== null && comment.id > (found.get(task) ?? -1)) found.set(task, comment.id);
-  }
-  // The last login first, so the current App's builds comment wins a task both show.
-  for (const login of [...own].reverse()) {
-    const builds = buildsComment(comments, [login], issue);
-    if (builds) for (const task of buildsTasks(builds.body, issue)) found.set(task, builds.id);
-  }
-  return found;
+  return `${PROGRESS_MARKER_PREFIX}${issue} task=${task} -->`;
 }
 
 /**
@@ -403,7 +371,9 @@ export function applyProgress(
     if (behind) return current;
   }
   if (index < 0) {
-    if ("end" in update) return null;
+    // Only a stage starts a line: an end or a turn for a run that never reached one changes
+    // nothing, so a resent or superseded dispatch adds no line.
+    if (!("stage" in update)) return null;
     runs.push({
       runId,
       attempt: trigger.attempt,
@@ -422,16 +392,95 @@ export function applyProgress(
   const run = runs[index]!;
   // The base is read once, after prepare: a later update keeps what the run recorded.
   const based = baseSha === undefined ? run : { ...run, baseSha };
-  runs[index] =
-    "stage" in update
-      ? { ...based, stage: update.stage, stageAt: now, updatedAt: now }
-      : { ...based, end: update.end, endedAt: now, updatedAt: now };
+  if ("stage" in update) {
+    const turn = update.turn;
+    runs[index] = {
+      ...based,
+      stage: update.stage,
+      // A turn of the stage the run is in keeps its start: the line's `since` time and its limit
+      // do not restart on each turn.
+      stageAt: update.stage === run.stage ? run.stageAt : now,
+      updatedAt: now,
+      ...(turn === undefined
+        ? { turn: null, turns: undefined, limitAt: null }
+        : { turn: turn.turn, turns: turn.turns, limitAt: turn.limitAt }),
+    };
+  } else {
+    runs[index] = { ...based, end: update.end, endedAt: now, updatedAt: now };
+  }
   return {
     approvedSha: approvedSha ?? current?.approvedSha ?? null,
     title: title ?? current?.title ?? "",
     commentId: current?.commentId ?? null,
     runs: runs.slice(-MAX_KEPT_RUNS),
   };
+}
+
+/**
+ * The status events `update` makes true, for the run's owner to show: the stage the run started,
+ * the turn it reached, or the end it came to. A fix round's events name the round and why it ran
+ * (a review's findings, a conflict, or a writer's `/fix` with the comment and its author), so the
+ * Rebuilds line says why; a first build's name neither. The run id names the run, so the owner's
+ * state keeps one line per run.
+ */
+export function progressEvents(input: {
+  trigger: LegacyBuildTrigger;
+  runId: string;
+  /** The update just recorded. */
+  update: ProgressUpdate;
+  /** When the boundary happened, ISO 8601. */
+  at: string;
+  /**
+   * The author of the `/fix` comment a writer's round answers, as the run read it live
+   * (`#loadFix()` in `build/workflow.ts`). Null or absent when the run read none.
+   */
+  fixBy?: string | null;
+}): StatusEvent[] {
+  const { trigger, runId, update, at, fixBy } = input;
+  const round = trigger.kind === "fix" ? trigger.round : null;
+  const fix =
+    trigger.kind === "fix" &&
+    trigger.cause === "writer" &&
+    trigger.comment !== undefined &&
+    typeof fixBy === "string" &&
+    fixBy !== ""
+      ? { pr: trigger.pr, comment: trigger.comment, by: fixBy }
+      : null;
+  const why = trigger.kind === "fix" ? fixCausePhrase(trigger.cause) : null;
+  const common = {
+    runId,
+    agent: "build",
+    task: trigger.task,
+    issue: trigger.issue,
+    round,
+    ...(fix === null ? {} : { fix }),
+    ...(why === null ? {} : { why }),
+    at,
+  };
+  if ("stage" in update) {
+    return [{ ...common, kind: "phase", phase: update.stage, ...turnFields(update.turn) }];
+  }
+  return [{ ...common, kind: "ended" }];
+}
+
+/** The turn fields a phase event carries, or none when the phase names no turn. */
+function turnFields(
+  turn: TurnProgress | undefined,
+): Pick<StatusEvent, "turn" | "turns" | "limitAt"> {
+  if (turn === undefined) return {};
+  return { turn: turn.turn, turns: turn.turns, limitAt: new Date(turn.limitAt).toISOString() };
+}
+
+/** Why a fix round ran, in the factory's own words: its Rebuilds line shows it. */
+function fixCausePhrase(cause: "review" | "conflict" | "writer"): string {
+  switch (cause) {
+    case "review":
+      return "the review's findings";
+    case "conflict":
+      return "a conflict";
+    case "writer":
+      return "a writer's `/fix`";
+  }
 }
 
 /**
@@ -456,48 +505,6 @@ export function runBase(input: {
  */
 export function runBaseOf(progress: TaskProgress | null, runId: string): string | null {
   return progress?.runs.find((run) => run.runId === runId)?.baseSha ?? null;
-}
-
-/** A UTC time, `2026-12-08 10:02 UTC`. */
-function utc(ms: number): string {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-}
-
-/** A UTC clock time, `10:02 UTC`. */
-function clock(ms: number): string {
-  return `${new Date(ms).toISOString().slice(11, 16)} UTC`;
-}
-
-/** A duration, `45 s`, `12 min` or `1 h 05 min`. */
-export function duration(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
-}
-
-const STAGE_PHRASES: Record<ProgressStage, string> = {
-  preparing: "preparing the sandbox",
-  implementing: "implementing the task",
-  verifying: "verifying the change (area, policy, `vp run ready`)",
-  "fixing-gate": "fixing what `vp run ready` reported",
-  "verifying-again": "verifying the change again",
-  "self-reviewing": "reviewing its own change",
-  "opening-pr": "opening the pull request",
-  drafting: "posting the drafted diff",
-};
-
-function stagePhrase(run: RunProgress): string {
-  if (run.stage === "implementing" && run.cause === "review") return "fixing the review's findings";
-  if (run.stage === "implementing" && run.cause === "writer") {
-    return "fixing what a writer asked for";
-  }
-  if (run.stage === "implementing" && run.cause === "conflict") {
-    return "building the task again on the default branch's head";
-  }
-  if (run.stage === "opening-pr" && run.round !== null) return "pushing to the pull request";
-  return run.stage === null ? "starting" : STAGE_PHRASES[run.stage];
 }
 
 function paths(list: PathList): string {
@@ -665,126 +672,4 @@ export function failurePhrase(why: FailureWhy): string {
     case "unknown":
       return "the run failed";
   }
-}
-
-function runLabel(run: RunProgress): string {
-  if (run.round === null) return `Attempt ${run.attempt}`;
-  const cause =
-    run.cause === "conflict"
-      ? "merge conflict"
-      : run.cause === "writer"
-        ? "a writer's request"
-        : "review findings";
-  return `Attempt ${run.attempt}, fix round ${run.round} (${cause})`;
-}
-
-function endPhrase(repo: string, issue: number, run: RunProgress, end: ProgressEnd): string {
-  const took = `after ${duration((run.endedAt ?? run.updatedAt) - run.startedAt)}`;
-  switch (end.kind) {
-    case "pr-opened": {
-      const link = `[#${end.pr}](https://github.com/${repo}/pull/${end.pr})`;
-      return run.round === null
-        ? `**Opened** ${link} ${took}; the review agent reviews it next.`
-        : `**Pushed** to ${link} ${took}; the review agent reviews it next.`;
-    }
-    case "drafted": {
-      const link = `https://github.com/${repo}/issues/${issue}#issuecomment-${end.comment}`;
-      return `**Drafted** ${took}: [the diff](${link}) waits for a person to apply it; the factory commits nothing under \`.github/\`.`;
-    }
-    case "superseded":
-      return `**Superseded** ${took}: the board no longer names this run.`;
-    case "already-on-main": {
-      const commits = end.commits
-        .map((sha) => inlineCode(sha.slice(0, 7), { comment: true }))
-        .join(", ");
-      const named = commits === "" ? "" : ` (commits ${commits})`;
-      const how =
-        end.by === "exact"
-          ? "the run's own change is already on the default branch"
-          : "the implementer showed the task's done conditions already hold on the default branch";
-      return `**Already on main** ${took}: ${how}${named}. The factory opened no pull request; the task is done.`;
-    }
-    case "failed": {
-      // The scheduler retries an attempt only while it has retries left, and follows a review's
-      // or a conflict's round with another only while it has rounds left and its pull request
-      // still needs one, which the run does not know; a writer's round, or a failure a retry
-      // cannot change, goes to a person.
-      const next =
-        run.round !== null
-          ? end.retry && run.cause !== "writer"
-            ? "The scheduler starts another fix round if the task has one left and still needs it; otherwise the task goes to a person."
-            : "The task goes to a person."
-          : end.retry
-            ? "The scheduler starts another attempt if the task has one left."
-            : "Another attempt would fail the same way; a person decides.";
-      return `**Failed** ${took}: ${failurePhrase(end.why)}. ${next}`;
-    }
-  }
-}
-
-/** The runs each task's section shows at most, newest last; older ones are counted. */
-export const MAX_SHOWN_RUNS_PER_TASK = 5;
-
-/** One task's progress, as the builds comment shows it. */
-export interface TaskBuilds {
-  task: string;
-  progress: TaskProgress;
-}
-
-/**
- * The issue's builds comment at `now`: a section per task that has run, in board order, each with
- * its newest runs. `website` (from `websiteUrl()`) adds a link to each run's page there. Fewer
- * runs show per task until it fits `MAX_PROGRESS_CHARS`: with `MAX_TASKS` tasks of one run each,
- * a run's line at its longest (`MAX_SHOWN_PATHS` paths of `MAX_PATH_CHARS`, a reason of
- * `MAX_REASON_CHARS`) still fits.
- */
-export function renderBuilds(input: {
-  repo: string;
-  issue: number;
-  tasks: readonly TaskBuilds[];
-  now: number;
-  website: string | null;
-}): string {
-  for (let shown = MAX_SHOWN_RUNS_PER_TASK; ; shown--) {
-    const body = renderBuildsShowing(input, shown);
-    if (body.length <= MAX_PROGRESS_CHARS || shown <= 1) return body;
-  }
-}
-
-/** `renderBuilds()` with the newest `shown` runs of each task. */
-function renderBuildsShowing(input: Parameters<typeof renderBuilds>[0], shown: number): string {
-  const { repo, issue, now, website } = input;
-  const lines = [buildsMarker(issue), "### Builds", ""];
-  for (const { task, progress } of input.tasks) {
-    if (progress.runs.length === 0) continue;
-    const title = neutralize(progress.title.replaceAll(/\s+/g, " "), { comment: true });
-    lines.push(buildsTaskMarker(task), `**${inlineCode(task)}** ${title}`, "");
-    const runs = progress.runs.slice(-shown);
-    const hidden = progress.runs.length - runs.length;
-    if (hidden > 0) lines.push(`- ${hidden} earlier runs`);
-    for (const run of runs) {
-      const page = website ? ` ([log](${website}/agents/build/runs/${run.runId}))` : "";
-      const state =
-        run.end !== null
-          ? endPhrase(repo, issue, run, run.end)
-          : `${stagePhrase(run)} since ${clock(run.stageAt)}; ${duration(run.updatedAt - run.startedAt)} in at ${clock(run.updatedAt)}.`;
-      lines.push(`- **${runLabel(run)}**, started ${utc(run.startedAt)}${page}: ${state}`);
-    }
-    lines.push("");
-  }
-  lines.push(`<sub>Updated ${utc(now)}</sub>`);
-  return lines.join("\n");
-}
-
-/**
- * What a builds comment rendered from `tasks` shows, as a key: a writer renders again when the
- * key it rendered is no longer the agents' (another task's run wrote in between).
- */
-export function buildsVersion(tasks: readonly TaskBuilds[]): string {
-  return JSON.stringify(
-    tasks.map(({ task, progress }) => {
-      const last = progress.runs.at(-1);
-      return [task, progress.runs.length, last?.updatedAt ?? 0, last?.endedAt ?? 0];
-    }),
-  );
 }

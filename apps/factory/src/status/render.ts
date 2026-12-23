@@ -17,6 +17,7 @@ import {
   nowRun,
   planningRuns,
   type StatusBoundary,
+  type StatusFix,
   type StatusRun,
   type StatusState,
 } from "./events.ts";
@@ -108,9 +109,27 @@ function cutBytes(text: string, max: number): string {
   return `${cut}${ellipsis}`;
 }
 
-/** An ISO time as a line shows it: `2026-12-04 09:03 UTC`, as the Builds comment writes it. */
+/** An ISO time as a line shows it: `2026-12-04 09:03 UTC`. */
 function clock(at: string): string {
   return `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/**
+ * Where a run is, as its line says it: the phase and when it started, with the turn it reached and
+ * the phase's limit when the run names them — `implementing since 09:23 UTC (turn 2 of 3); limit
+ * 11:23 UTC`. The board's and the pull request's Now line both say it this way, so a long phase
+ * never reads as stuck on either. The phase's start (`phaseAt`) stays put across a turn event, so
+ * the `since` time and the stuck-run limit never restart on each turn.
+ */
+export function phaseText(run: StatusRun): string {
+  const since = clock(run.phaseAt ?? run.at);
+  const turn =
+    run.turn === null || run.turn === undefined
+      ? ""
+      : ` (turn ${run.turn} of ${run.turns ?? run.turn})`;
+  const limit =
+    run.limitAt === null || run.limitAt === undefined ? "" : `; limit ${clock(run.limitAt)}`;
+  return `${run.phase} since ${since}${turn}${limit}`;
 }
 
 /**
@@ -122,10 +141,14 @@ export function nowFromState(state: StatusState): StatusNow {
   const run = nowRun(state);
   if (run === null) return { text: "Nothing is running." };
   const what = run.task === null ? `The ${run.agent} run` : `The ${run.agent} run for ${run.task}`;
-  return {
-    text: run.phase === "started" ? `${what} is going.` : `${what} is in ${run.phase}.`,
-    run: { agent: run.agent, runId: run.runId },
-  };
+  const where = { agent: run.agent, runId: run.runId };
+  if (run.phase === "started") return { text: `${what} is going.`, run: where };
+  // A build run says where it is and how long its phase may take (`phaseText()`), so a long phase
+  // never reads as stuck.
+  if (run.agent === "build" && run.task !== null) {
+    return { text: `${what}: ${phaseText(run)}.`, run: where };
+  }
+  return { text: `${what} is in ${run.phase}.`, run: where };
 }
 
 /**
@@ -151,9 +174,12 @@ export function pullNow(state: StatusState): StatusNow {
       }
       return { text: "In review.", run: where };
     }
-    const round = fixRoundOf(run.phase);
+    const round = run.round ?? fixRoundOf(run.phase);
     if (run.agent === "build" && round !== null) {
-      return { text: `Fix round ${round} running.`, run: where };
+      // The phase names the round until the round's first stage: then the round is the news, and
+      // the stage says where it is in the same words the board's Now line uses.
+      const stage = fixRoundOf(run.phase) === null ? `: ${phaseText(run)}` : "";
+      return { text: `Fix round ${round} running${stage}.`, run: where };
     }
   }
   return nowFromState(state);
@@ -210,7 +236,7 @@ function runLine(run: StatusRun, input: StatusSectionInput): string {
     ? `ended ${clock(run.at)}`
     : run.phase === "started"
       ? `started ${clock(run.startedAt)}`
-      : `in ${inlineCode(run.phase)} since ${clock(run.at)}`;
+      : neutralize(phaseText(run));
   return `- ${task}${who} ${state}.`;
 }
 
@@ -347,10 +373,23 @@ function rebuildLines(input: StatusSectionInput): string[] {
     .toReversed()
     .map((run) => {
       const link = runLink(input, "build", run.runId, `Fix round ${run.round}`);
-      return run.why === null
-        ? `- ${link}.`
-        : `- ${link}: ${neutralize(run.why, { comment: true })}.`;
+      return `- ${link}${rebuildWhy(input.owner.repo, run)}.`;
     });
+}
+
+/**
+ * Why a fix round ran, after the line's link: the factory's own words for a review's findings, a
+ * conflict or a retry (`StatusEvent.why`), and, for a writer's round, the `/fix` comment the
+ * round answers, linking it and its author through `inlineCode()` (`StatusEvent.fix`). Both go
+ * through `neutralize()` where they are data.
+ */
+function rebuildWhy(repo: string, run: StatusRun): string {
+  const fix = run.fix ?? null;
+  if (fix !== null) {
+    const url = `https://github.com/${repo}/pull/${fix.pr}#issuecomment-${fix.comment}`;
+    return `: a writer's \`/fix\` by [${inlineCode(fix.by)}](${url})`;
+  }
+  return run.why === null ? "" : `: ${neutralize(run.why, { comment: true })}`;
 }
 
 /**
@@ -406,6 +445,9 @@ function statusSections(input: StatusSectionInput): StatusSection[] {
       noun: "runs",
       lines: latestRuns(input.state).map((run) => runLine(run, input)),
     },
+    // The fix rounds of the issue's tasks, as the builds comment showed them: one line per round,
+    // with why it ran.
+    { heading: "#### Rebuilds", noun: "rebuilds", lines: rebuildLines(input) },
     {
       heading: "#### History",
       noun: "boundaries",

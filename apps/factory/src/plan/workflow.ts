@@ -12,7 +12,7 @@ import {
 } from "../build/base-diff.ts";
 import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
-import { progressComments, websiteUrl } from "../build/progress.ts";
+import { websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
 import { branchState, branchTip, factoryPullRequest } from "../changes.ts";
 import { readRepositoryConfig } from "../environment.ts";
@@ -251,7 +251,7 @@ import {
 } from "./schedule.ts";
 import { askKind, commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
 import { githubStatusComments, StatusOwner } from "../status/owner.ts";
-import { nowRun, type StatusEvent } from "../status/events.ts";
+import { nowRun, runIdsByTask, type StatusEvent } from "../status/events.ts";
 import type { StatusNow } from "../status/render.ts";
 import {
   RUNNING_STATES,
@@ -1304,24 +1304,34 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * The status comment's links: the website's board page, and, given the issue's comments, each
-   * task's build progress comment and each draft task's draft comment.
+   * The status comment's links: the website's board page, each task's current run page (from the
+   * owner's state, which the build's events fill), and, given the issue's comments, each draft
+   * task's draft comment. The task's cell links the run page now, never the builds comment or a
+   * per-task progress comment.
    */
-  #statusLinks(
+  async #statusLinks(
     comments: readonly IssueComment[] = [],
     own: readonly string[] = [],
     issue = 0,
-  ): StatusLinks {
+  ): Promise<StatusLinks> {
     return {
       website: websiteUrl(this.env.WEBSITE_URL),
-      progress: progressComments(comments, own, issue),
+      runs: await this.#runLinks(),
       drafts: draftComments(comments, own, issue),
     };
   }
 
   /**
+   * Each task's run id, from the owner's state: the newest run the owner was told of for the task,
+   * which is the one its cell links. Empty before any run recorded an event.
+   */
+  async #runLinks(): Promise<Map<string, string>> {
+    return runIdsByTask(await this.agent.statusState());
+  }
+
+  /**
    * The status comment's links and its `not read yet` lines, from one read of the issue's
-   * comments: the website's board page, each task's progress comment and each draft task's draft
+   * comments: the website's board page, each task's current run page and each draft task's draft
    * comment, and the writer comments above the board's mark that no run has read
    * (`unreadWriterComments()`).
    */
@@ -1337,7 +1347,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       per_page: 100,
     });
     return {
-      links: this.#statusLinks(comments, ownLogins, issue),
+      links: await this.#statusLinks(comments, ownLogins, issue),
       unread: await unreadWriterComments(github, this.#repo, comments, board),
     };
   }
@@ -1464,8 +1474,8 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
   }
 
   /**
-   * The Now line while tasks build and no plan run is going: build runs do not record their
-   * boundaries yet (t04), so the owner's own state would say that nothing is running.
+   * The Now line while tasks build and the owner was told of no run: a build run records its line
+   * from its first stage, so a board whose task was just dispatched has nothing in the state yet.
    */
   async #buildsNow(status: StatusInput | null): Promise<StatusNow | null> {
     const running = (status?.build?.status.tasks ?? []).filter((task) =>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   UNKNOWN_RUN_MS,
+  handoverOf,
   legacyOutcome,
   retryAfterError,
   runOutcome,
@@ -10,6 +11,27 @@ import {
 
 const missing = { status: "missing" } as const;
 
+describe("the review hand-over", () => {
+  it("records what the request-review step did with the run's outcome", () => {
+    const result = { status: "pr-opened" as const, pr: 7, url: "u", ms: 5 };
+    expect(runOutcome({ ...result, reviewRequest: "started" }, missing)).toEqual({
+      kind: "succeeded",
+      ms: 5,
+      reviewRequest: "started",
+    });
+    // A run that recorded none keeps none: a result from before it was kept.
+    expect(runOutcome(result, missing)).toEqual({ kind: "succeeded", ms: 5 });
+  });
+
+  it("counts an answer it cannot read as handed over, never as a failure", () => {
+    // `weekly-loop.test.ts` mocks the step as `"mocked"`.
+    expect(handoverOf("mocked")).toBe("handed");
+    expect(handoverOf(undefined)).toBe("handed");
+    expect(handoverOf({ disposition: "queued" })).toBe("queued");
+    expect(handoverOf({ disposition: "dropped" })).toBe("dropped");
+    expect(handoverOf({ disposition: "something-new" })).toBe("handed");
+  });
+});
 describe("runOutcome", () => {
   it("takes a recorded result over the live status", () => {
     expect(

@@ -35,6 +35,7 @@ import {
 import type { ReplanCheck } from "./advance.ts";
 import { carryOutputSchema } from "./carry.ts";
 import { parseTurnFailure, type TurnFailure } from "../turn-error.ts";
+import { runPath, websiteLink } from "../status/links.ts";
 import type { Notice } from "./schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "./status.ts";
 import {
@@ -823,13 +824,15 @@ function questionLines(board: Board): string[] {
  * A task's state cell: the state, its pull request, why it needs a person, its drafted diff, a
  * writer's `/fix` waiting for a free slot (`TaskStatus.fix_request`, a fixed phrase linking the
  * comment), how a task waits for its brief to be confirmed (the fixed command, so the cell never
- * reads as a close-out tick and carries no box), and its progress comment. A task the default
- * branch already covers merged with no pull request (`TaskStatus.covered_by`), and says so.
+ * reads as a close-out tick and carries no box), and its run's page. The builds comment and the
+ * per-task progress comment are gone, so the cell never links one: the run page says where the
+ * task's build is (`Building rows` in `status/render.ts`). A task the default branch already
+ * covers merged with no pull request (`TaskStatus.covered_by`), and says so.
  */
 function stateCell(
   repo: string,
   task: TaskStatus,
-  progress: string | null,
+  run: string | null,
   draft: string | null,
 ): string {
   const covered = task.state === "merged" && task.covered_by !== undefined;
@@ -837,7 +840,7 @@ function stateCell(
   const attempt = task.attempt > 1 ? ` (attempt ${task.attempt})` : "";
   const reason = task.reason === null ? "" : `: ${cutShown(cell(task.reason), SHOWN_REASON_CHARS)}`;
   const diff = task.state === "drafted" && draft !== null ? ` · [diff](${draft})` : "";
-  const link = progress === null ? "" : ` · [progress](${progress})`;
+  const link = run === null ? "" : ` · [run](${run})`;
   const request = task.fix_request;
   const waiting =
     request === undefined
@@ -863,12 +866,18 @@ function stateCell(
 
 /**
  * Links the status comment adds: the website's board page (`websiteUrl()` of `WEBSITE_URL`,
- * else null), each task's build progress comment by its id, as the App's comments on the issue
- * show them (`progressComments()`), and each draft task's draft comment (`draftComments()`).
+ * else null), each task's current run id, whose run page its cell links (`plan/workflow.ts` reads
+ * them from the status owner's state), and each draft task's draft comment (`draftComments()`).
  */
 export interface StatusLinks {
   website: string | null;
-  progress: ReadonlyMap<string, number>;
+  /** Each task's run id, whose page on the website its cell links. Absent where no run shows. */
+  runs?: ReadonlyMap<string, string>;
+  /**
+   * The builds comment or per-task progress comment a task's cell used to link, by comment id. The
+   * cell links the run page now and never shows it; it stays for a caller that still passes one.
+   */
+  progress?: ReadonlyMap<string, number>;
   /** Absent where no draft can show (a board not yet approved). */
   drafts?: ReadonlyMap<string, number>;
 }
@@ -1501,17 +1510,18 @@ function statusBody(input: StatusInput, sections: StatusSections): string {
   for (const [index, task] of board.tasks.entries()) {
     const deps = task.depends_on.length > 0 ? task.depends_on.map(cell).join(", ") : "-";
     const status = build?.status.tasks[index];
-    const comment = links?.progress.get(task.id);
-    const progress =
-      comment === undefined
-        ? null
-        : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${comment}`;
+    // The task's run page, where the run shows what it is doing: never a comment the factory no
+    // longer writes.
+    const runId = links?.runs?.get(task.id);
+    const page =
+      runId === undefined ? null : websiteLink(links?.website ?? null, runPath("build", runId));
+    const run = page;
     const drafted = links?.drafts?.get(task.id);
     const draft =
       drafted === undefined
         ? null
         : `https://github.com/${repo}/issues/${board.issue}#issuecomment-${drafted}`;
-    const state = status ? ` ${stateCell(repo, status, progress, draft)} |` : "";
+    const state = status ? ` ${stateCell(repo, status, run, draft)} |` : "";
     const id = cell(task.id);
     const anchor = briefs.page ? `#${encodeURIComponent(task.id)}` : "";
     lines.push(
