@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 1
+      "tasks": 2
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 9
     }
   },
@@ -46,15 +46,15 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "2e0d800e097dd0cd96ad099c79d93a84afa56a6d",
+      "head": "bd0de94f89fafddcd7f796349c9a3ad5674753de",
       "id": "t02",
       "pr": 409,
-      "reason": "someone else committed to its branch",
+      "reason": null,
       "review_counted": "bd0de94f89fafddcd7f796349c9a3ad5674753de",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -65,10 +65,10 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -79,7 +79,7 @@
       "id": "t04",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
