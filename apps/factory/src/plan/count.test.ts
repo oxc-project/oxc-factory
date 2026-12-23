@@ -6,7 +6,7 @@ import {
   resolveChangePaths,
   treePaths,
 } from "./count.ts";
-import AGENTS from "../../../../AGENTS.md?raw";
+import PLAN_PAGE from "../../../../docs/agents/plan.md?raw";
 import WORKFLOW from "./workflow.ts?raw";
 
 /** A tree listing as the trees API gives it: files, directories, a submodule, no path. */
@@ -194,8 +194,8 @@ describe("the plan run's counting steps", () => {
     expect(WORKFLOW).toContain("step.do(names.validate");
   });
 
-  it("is listed among the plan run's steps in AGENTS.md", () => {
-    expect(AGENTS).toContain("count-files");
-    expect(AGENTS).toContain("count-fixed-files");
+  it("is described on the plan agent's page", () => {
+    expect(PLAN_PAGE).toContain("count-files");
+    expect(PLAN_PAGE).toContain("count-fixed-files");
   });
 });

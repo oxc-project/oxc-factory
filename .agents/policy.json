@@ -17,7 +17,7 @@
     ],
     "planned-task": [
       "README.md",
-      "AGENTS.md",
+      "**/AGENTS.md",
       "docs/**/*.md",
       "apps/factory/src/**/*.test.ts",
       "apps/website/src/**"

@@ -236,7 +236,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
     const tick = event.payload.tick;
     // The repositories the factory serves with the plan agent on, listed from the App's
     // installation in a step, as is its log: code outside steps runs again on every replay, so a
-    // log there would repeat (AGENTS.md, Workflows). A failed read fails the step, which retries.
+    // log there would repeat (apps/factory/AGENTS.md, Workflows). A failed read fails the step, which retries.
     const repos = await step.do("sweep-repositories", GITHUB_RETRY, async () => {
       const listed = await listServedRepositories(this.env, "plan", runId);
       if (listed.length === 0) log("sweep-no-repository", { runId, tick }, "warn");
@@ -932,7 +932,7 @@ export class SweepWorkflow extends WorkflowEntrypoint<Env, SweepParams> {
 
   /**
    * Logs a best-effort step's failure in a step of its own, so the log is kept once: code outside
-   * `step.do` runs again on every replay, and would log it again (AGENTS.md, Workflows). A log
+   * `step.do` runs again on every replay, and would log it again (apps/factory/AGENTS.md, Workflows). A log
    * that cannot be kept fails nothing, so the sweep goes on either way.
    */
   async #failed(

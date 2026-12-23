@@ -1,3 +1,7 @@
+/**
+ * The run queue that every agent with a sandbox is built on: one active run, at most one pending,
+ * kept and retried when its start fails.
+ */
 import type { WorkflowStatus } from "agents/workflows";
 import { filingAgent } from "./agents.ts";
 import { appCredentials, createScopedToken, hasWriteAccess, Octokit, parseRepo } from "./github.ts";

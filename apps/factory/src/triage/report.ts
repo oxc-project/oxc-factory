@@ -1,3 +1,7 @@
+/**
+ * Triage's report: its output schema, what a confirmed bug hands to the plan agent, the bug fast
+ * path's decision, and how the comment reads on GitHub.
+ */
 import { z } from "zod";
 import { agentMarkdown, fence, fencedBlocks, inlineCode } from "../markdown.ts";
 import type { IssueComment } from "./context.ts";

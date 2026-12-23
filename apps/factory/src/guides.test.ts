@@ -307,3 +307,27 @@ describe("GUIDE_RULES", () => {
     expect(CAPTAIN_GUIDE_RULES).toContain("read_file");
   });
 });
+
+/** This repository's own guides, with their text, by their path from this folder. */
+const OWN = import.meta.glob<string>("../../../**/AGENTS.md", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+describe("this repository's guides", () => {
+  it("finds the root's guide and the nested ones", () => {
+    expect(Object.keys(OWN)).toEqual(
+      expect.arrayContaining(["../../../AGENTS.md", "../AGENTS.md", "./plan/AGENTS.md"]),
+    );
+  });
+
+  it("are each small enough for the factory to give to its agents", () => {
+    const encoder = new TextEncoder();
+    const tooBig = Object.entries(OWN)
+      .map(([path, text]) => ({ path, bytes: encoder.encode(text).length }))
+      .filter(({ bytes }) => bytes > MAX_GUIDE_BYTES);
+    // Move how something works to `docs/agents/`, and keep the rule.
+    expect(tooBig).toEqual([]);
+  });
+});

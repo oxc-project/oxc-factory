@@ -1,3 +1,7 @@
+/**
+ * Every agent's outermost model middleware: a call that must call a tool but ends with text alone
+ * is asked again, up to `MAX_TOOL_CALL_NUDGES` times.
+ */
 import type { LanguageModelMiddleware } from "ai";
 
 type WrapStream = NonNullable<LanguageModelMiddleware["wrapStream"]>;

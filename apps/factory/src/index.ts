@@ -1,3 +1,11 @@
+/**
+ * The Worker entry: the two crons and `POST /run`, which start Workflows and make no GitHub call
+ * themselves; `POST /triage`; `GET /sandbox`, the runner relay's upgrade, answered before any
+ * route and outside Cloudflare Access; and `POST /webhook`. The webhook starts nothing for a
+ * repository the factory does not serve, and answers 503 when it cannot read the repository's
+ * config. Otherwise a delivery goes to one primary route (the captain's mention comes first), and
+ * a merge into the default branch then wakes the repository's open approved boards.
+ */
 import {
   type AgentName,
   agentEnabled,

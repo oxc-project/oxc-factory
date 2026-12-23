@@ -1,3 +1,7 @@
+/**
+ * The review's report: its output schema, the verdict that counts, what decides a merge
+ * (`mergeDecision()` and the refusals behind it), and how the review reads on GitHub.
+ */
 import { z } from "zod";
 import { agentMarkdown, blobLink, inlineCode, neutralize, repoPath } from "../markdown.ts";
 import { areaViolations } from "../build/area.ts";

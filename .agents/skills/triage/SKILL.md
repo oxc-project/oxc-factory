@@ -5,13 +5,13 @@ description: Triage an issue in oxc-factory. Use when you reproduce a reported b
 
 # Triaging issues in oxc-factory
 
-oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. Read `AGENTS.md` first. It has the code map and the rules. The agents live in `apps/factory`. The website lives in `apps/website`.
+oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. The factory gives you the `AGENTS.md` files that cover what you open, which hold the rules: the root's with your first command, and a folder's own when a command names that folder. If none came, read them yourself. The agents live in `apps/factory`. The website lives in `apps/website`.
 
 ## Kinds
 
-- **bug**: the code does something different from what the code itself, `README.md`, `docs/agents/`, or `AGENTS.md` says it does.
+- **bug**: the code does something different from what the code itself, `README.md`, `docs/agents/`, or an `AGENTS.md` says it does.
 - **feature**: a request for new behavior, a new agent, or support for another repository.
-- **docs**: `README.md`, `docs/agents/`, `AGENTS.md`, a skill, or a code comment is wrong or missing.
+- **docs**: `README.md`, `docs/agents/`, an `AGENTS.md`, a skill, or a code comment is wrong or missing.
 - **question**: how to set up, deploy, or use the factory.
 - **duplicate**: an open issue already reports it. Set `duplicateOf`.
 - **invalid**: spam, or something that no change here could fix.
@@ -44,7 +44,7 @@ Recommend `accept`, `decline` or `discuss` in `feature.recommendation`. Give you
 - **accept** a request that:
   - fits what the factory is for: agents that do the routine maintenance of an open source project, with no human in the loop, on Cloudflare (see `README.md`);
   - works for any repository. What an agent does on one repository belongs in that repository's skill, not in the factory;
-  - keeps the rules in `AGENTS.md`: agents hold no credentials, the Workflow does every write, issue and pull request text stays untrusted, and only `mergeDecision()` merges;
+  - keeps the rules in the `AGENTS.md` files: agents hold no credentials, the Workflow does every write, issue and pull request text stays untrusted, and only `mergeDecision()` merges;
   - is clear enough to build as it is described.
 - **decline** a request that:
   - makes those rules weaker. For example, it gives an agent credentials or direct GitHub writes, merges agent changes under `.github/`, `.agents/` or `.vite-hooks/`, or merges pull requests from outside contributors;
