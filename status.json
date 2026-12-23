@@ -6,8 +6,8 @@
     "findings": {
       "blocking": 0,
       "question": 1,
-      "reviews": 3,
-      "suggestion": 0,
+      "reviews": 4,
+      "suggestion": 1,
       "unknown": 0
     },
     "merged_fix_rounds": {
@@ -15,7 +15,7 @@
       "tasks": 3
     },
     "needs_person": {
-      "tasks": 0,
+      "tasks": 1,
       "total": 4
     }
   },
@@ -79,8 +79,9 @@
       "head": "56962a62d26fb97c5ce7d79746054bef5b862ed2",
       "id": "t04",
       "pr": 421,
-      "reason": null,
-      "state": "in-review"
+      "reason": "someone else committed to its branch",
+      "review_counted": "56962a62d26fb97c5ce7d79746054bef5b862ed2",
+      "state": "needs-person"
     }
   ],
   "version": 1
