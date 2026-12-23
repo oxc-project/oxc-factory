@@ -251,7 +251,7 @@ import {
 } from "./schedule.ts";
 import { askKind, commentIdOf, minimizeSupersededAsks, openAsks, type AskKind } from "./asks.ts";
 import { githubStatusComments, StatusOwner } from "../status/owner.ts";
-import type { StatusEvent } from "../status/events.ts";
+import { nowRun, type StatusEvent } from "../status/events.ts";
 import type { StatusNow } from "../status/render.ts";
 import {
   RUNNING_STATES,
@@ -879,6 +879,9 @@ function boardReplan(text: string): boolean | null {
   }
 }
 
+/** What a refused plan, answer or tasks run's Planning line says. */
+const REFUSED_RESULT = "refused; the run's comment says why";
+
 /**
  * The `what_changed` a board's text holds, or undefined: the reasons an on-hold ask lists, read
  * from the board the advance could not build.
@@ -1395,7 +1398,7 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         status,
         notice: input.notice ?? null,
         website: websiteUrl(this.env.WEBSITE_URL),
-        now: input.now ?? null,
+        now: input.now ?? (await this.#buildsNow(status)),
       });
       log("status-written", {
         issue,
@@ -1405,6 +1408,18 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       });
       return written.url;
     });
+  }
+
+  /**
+   * The Now line while tasks build and no plan run is going: build runs do not record their
+   * boundaries yet (t04), so the owner's own state would say that nothing is running.
+   */
+  async #buildsNow(status: StatusInput | null): Promise<StatusNow | null> {
+    const running = (status?.build?.status.tasks ?? []).filter((task) =>
+      RUNNING_STATES.includes(task.state),
+    );
+    if (running.length === 0 || nowRun(await this.agent.statusState()) !== null) return null;
+    return { text: `The factory builds ${running.map((task) => task.id).join(", ")}.` };
   }
 
   /**
@@ -1464,6 +1479,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
                       : trigger.kind === "amend"
                         ? await this.#amend(trigger, runId, tracked)
                         : await this.#plan(trigger as LabelTrigger, runId, tracked);
+      // A refused run, and a plan that failed its checks, end here, before the reconcile's status
+      // write, so neither shows as running.
+      const ended = result.status;
+      if (
+        (trigger.kind === "plan" || trigger.kind === "answer" || trigger.kind === "tasks") &&
+        (ended === "refused" || ended === "plan-invalid")
+      ) {
+        await this.#recordStatus(tracked, "status-refused", (at) => ({
+          runId,
+          agent: "plan",
+          kind: "ended",
+          result: ended === "refused" ? REFUSED_RESULT : "the plan failed the factory's checks",
+          at,
+        }));
+      }
     } catch (error) {
       const failedStep = rejectedStep(rejections, error);
       const late = timedOut(error, failedStep);
@@ -2321,6 +2351,14 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       if (tip === null) log("carry-refused-no-board", { runId, issue: input.issue }, "warn");
       return tip;
     });
+    // Before the write below, so the run's Planning line says it was refused.
+    await this.#recordStatus(step, "status-end-refused", (at) => ({
+      runId,
+      agent: "plan",
+      kind: "ended",
+      result: REFUSED_RESULT,
+      at,
+    }));
     if (sha !== null) {
       await this.#writeStatus(step, "status", input.issue, {
         status: {
@@ -3961,7 +3999,22 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
           })
         : null;
 
+    // The Now line says what the ask above says, while it is the newest thing that needs a writer.
+    const notesNow: StatusNow | null =
+      loaded.notes.length > 0
+        ? { text: "Needs a writer: some answers or task feedback were not recorded." }
+        : null;
+
     if (loaded.kind === "unchanged") {
+      await this.#recordStatus(step, "status-end", (at) => ({
+        runId,
+        agent: "plan",
+        kind: "ended",
+        result: loaded.held
+          ? "recorded no answer: the plan is approved, where only a task's quote-reply or a Hold line counts, and holds the task"
+          : "recorded nothing new",
+        at,
+      }));
       if (loaded.rerender) {
         // Undoes ticks the board does not record.
         await this.#writeStatus(step, "status", trigger.issue, {
@@ -3973,17 +4026,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
             approval: loaded.approval,
             build: loaded.build,
           },
+          now: notesNow,
         });
       }
-      await this.#recordStatus(step, "status-end", (at) => ({
-        runId,
-        agent: "plan",
-        kind: "ended",
-        result: loaded.held
-          ? "recorded nothing: the plan is approved, so these answers hold tasks"
-          : "recorded nothing new",
-        at,
-      }));
       await step.do("record-end", async () => {
         log("run-end", { runId, status: "answers-ignored", notes: loaded.notes });
       });
@@ -4042,17 +4087,21 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
     await this.#recordStatus(step, "status-end", (at) => ({
       runId,
       agent: "plan",
-      kind: "ended",
-      revision: recorded,
-      result: questions
-        ? "recorded the answers on the questions revision"
-        : patch
-          ? "recorded the answers on the board"
-          : "recorded the answers; the factory plans again",
+      // A re-plan goes on in this run, which its publish, refusal or failure ends.
+      ...(questions || patch
+        ? {
+            kind: "ended" as const,
+            revision: recorded,
+            result: questions
+              ? "recorded the answers on the questions revision"
+              : "recorded the answers on the board",
+          }
+        : { kind: "phase" as const, phase: "planning again" }),
       at,
     }));
     await this.#writeStatus(step, "status-answers", trigger.issue, {
       status: { repo, board: loaded.board, sha: recorded, branch, approval: null },
+      now: notesNow,
     });
     if (questions) {
       // Every design question has a writer's answer: the tasks run plans them, in a run of its
@@ -5862,7 +5911,12 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         const marker = runMarker(`${runId}-on-hold`);
         const body = renderAsk(
           marker,
-          onHoldAsk({ reason: advanced.reason, reasons: advanced.reasons }),
+          onHoldAsk({
+            reason: advanced.reason,
+            details: advanced.details,
+            // A problem cached before the deploy that added the reasons has none.
+            reasons: advanced.reasons ?? [],
+          }),
         );
         const comments = await github.paginate(github.rest.issues.listComments, {
           ...this.#repo,

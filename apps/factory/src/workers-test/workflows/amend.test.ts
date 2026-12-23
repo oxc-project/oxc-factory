@@ -1367,7 +1367,7 @@ describe("the amend run", () => {
     const notice =
       fakeGitHub()
         .issue(ISSUE)
-        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+        ?.comments.find((item) => item.body.includes("this amend run failed at step"))?.body ?? "";
     expect(notice).toContain(`\`amend-drain-${comment.id}-amend-ask-2\``);
     // Nothing changed the board.
     expect(fakeGitHub().fileOn(planBranch(ISSUE), BOARD_FILE)).toBe(before);
@@ -1412,7 +1412,7 @@ describe("the amend run", () => {
     const notice =
       fakeGitHub()
         .issue(ISSUE)
-        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+        ?.comments.find((item) => item.body.includes("this amend run failed at step"))?.body ?? "";
     expect(notice).toContain(`\`amend-drain-${comment.id}-amend-ask-2\``);
   }, 120_000);
 
@@ -1533,7 +1533,7 @@ describe("the amend run", () => {
     const notice =
       fakeGitHub()
         .issue(ISSUE)
-        ?.comments.find((item) => item.body.includes("This amend run failed at step"))?.body ?? "";
+        ?.comments.find((item) => item.body.includes("this amend run failed at step"))?.body ?? "";
     expect(notice).toContain(`\`amend-drain-${comment.id}-fix-amend-2\``);
     // Nothing was filed, and the board stands as it was.
     expect(createdIssues()).toEqual([]);

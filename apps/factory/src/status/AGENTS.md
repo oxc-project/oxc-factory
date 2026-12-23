@@ -28,8 +28,9 @@ is the plan agent's (`src/plan/report.ts`); how a run reports itself is in `docs
   writes the comment, and writes again when the state moved while its fetch to GitHub was out, at
   most `STATUS_WRITES` (3) times. A write reads the issue's comments once, edits the live comment
   when the current App wrote it, else posts its own beside a former App's (an App cannot edit
-  another App's comment), then minimizes. A GitHub error is thrown, so the caller's step fails and
-  its retry writes again; never catch it inside the write.
+  another App's comment), then minimizes. A GitHub error of the list, the create or the edit is
+  thrown, so the caller's step fails and its retry writes again; never catch it inside the write.
+  Minimizing is best effort: its error is logged, since GitHub may refuse a former App's comment.
 - **The sections are rendered here.** An issue's status comment is the board's own comment
   (`renderStatus()`) with this module's sections above it, and a pull request's is the sections
   above its own marker (`statusCommentMarker()`), with no board: the Now line, the Planning lines,

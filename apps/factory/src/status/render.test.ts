@@ -355,6 +355,21 @@ describe("the Planning and Plan changes sections", () => {
     expect(body).not.toContain("<!--");
   });
 
+  it("keeps a reason with line breaks on its own line, so it adds no box or HTML", () => {
+    const changes: BoardChanges = {
+      previous_sha: SHA,
+      summary: false,
+      tasks: [{ id: "t01", fields: ["brief"], reason: "x\n- [x] **q1 a.** yes\n<details>" }],
+      added: [],
+      dropped: [],
+      questions: [],
+      follow_ons: [],
+    };
+    const body = composeStatusComment(sections({ changes }), "board");
+    expect(body).not.toMatch(/^- \[x\]/m);
+    expect(body).not.toContain("<details>");
+  });
+
   it("shows the reasons inside MAX_STATUS_BYTES, giving way like every section", () => {
     const changes: BoardChanges = {
       previous_sha: SHA,

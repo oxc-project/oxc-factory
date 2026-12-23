@@ -108,10 +108,6 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
   }
 
   /**
-   * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
-   * live permission check fails, so the delivery fails visibly instead of being dropped.
-   */
-  /**
    * Records one run boundary in this object's status owner (`recordStatusEvent()` in
    * `status/owner.ts`): it needs the storage alone, so no GitHub client and no step result, and
    * the queue and `enqueue()` call it outside any Workflow step (t05, t06). Two records at once
@@ -139,6 +135,10 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
     };
   }
 
+  /**
+   * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
+   * live permission check fails, so the delivery fails visibly instead of being dropped.
+   */
   async enqueue(trigger: T): Promise<{ disposition: Disposition; id: string }> {
     const id = this.runId(trigger);
     const authority = this.authority(trigger);

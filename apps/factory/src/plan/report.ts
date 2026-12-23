@@ -240,7 +240,7 @@ function prose(text: string): string {
 }
 
 /** Agent text after a list marker or a label on the same line, its `<` escaped. */
-function inline(text: string): string {
+export function inline(text: string): string {
   return noHtml(neutralize(text.replaceAll(/\s+/g, " ").trim(), { comment: true }));
 }
 
@@ -1950,10 +1950,10 @@ export function failureNotice(input: {
   if (input.amend) {
     return {
       marker: runMarker(runId),
-      body: [
+      body: renderAsk(
         runMarker(runId),
-        `${failedAt("This amend run", cause)}. See the run log (\`${runId}\`). The status comment shows the board as it stands. A \`${PLAN_COMMAND}\` comment the factory has not answered is handled by the issue's next plan run.`,
-      ].join("\n"),
+        `Needs a writer: ${failedAt("this amend run", cause)}. See the run log (\`${runId}\`). The status comment shows the board as it stands. A \`${PLAN_COMMAND}\` comment the factory has not answered is handled by the issue's next plan run.`,
+      ),
     };
   }
   if (!statusRendered && board === "not-shown") {
@@ -1983,8 +1983,8 @@ function failureAsk(runId: string, cause: FailureCause | null, kept: string): st
 /**
  * A short ask that needs a writer: the run marker, GitHub's alert, and the factory's own words,
  * quoted so the alert renders. It posts as a new comment, so it notifies, and `askKind()` in
- * `plan/asks.ts` reads its first words. The same text is the Now line of the status comment the
- * run writes.
+ * `plan/asks.ts` reads its first words. A run that writes the status comment after its
+ * ask says the same in the Now line.
  */
 export function renderAsk(marker: string, text: string): string {
   return [marker, IMPORTANT, ...text.split("\n").map((line) => `> ${line}`)].join("\n");
@@ -1992,15 +1992,20 @@ export function renderAsk(marker: string, text: string): string {
 
 /**
  * The short ask a board on hold posts, in place of the on-hold comment the factory stopped
- * writing: what it cannot build, and, when the board's last re-plan recorded reasons, one line for
+ * writing: what it cannot build, one line for each check that failed, and, when the board's last re-plan recorded reasons, one line for
  * each of them (`what_changed`), which the status comment cannot show while `writeStatus()` writes
  * no status beside a failing board. The planner's reasons are data, escaped.
  */
-export function onHoldAsk(input: { reason: string; reasons: readonly string[] }): string {
+export function onHoldAsk(input: {
+  reason: string;
+  /** The checks that failed (`checkPlan()`'s errors): they may quote the board, so they are escaped. */
+  details: readonly string[];
+  reasons: readonly string[];
+}): string {
   const lines = [
     `Needs a writer: the factory cannot build this plan: ${inline(input.reason)}. Nothing starts for it until it passes the checks again; running attempts finish, and open pull requests stay open. To change the plan, add \`${PLAN_LABELS.stop.name}\` and then \`${PLAN_LABELS.run.name}\`.`,
   ];
-  for (const reason of input.reasons) lines.push(`- ${inline(reason)}`);
+  for (const line of [...input.details, ...input.reasons]) lines.push(`- ${inline(line)}`);
   return lines.join("\n");
 }
 

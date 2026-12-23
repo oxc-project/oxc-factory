@@ -14,9 +14,19 @@ export const MAX_MINIMIZED = 20;
 
 /**
  * Which asks a run supersedes: a board's (approve it), a build's notices, or a board on hold,
- * which posts again only when its text differs from the last one's.
+ * which posts again only when its text differs from the last one's. A run's own ask (`run-note`: it
+ * failed, or did not record an answer, or could not start the tasks run) is superseded by none: the
+ * build's notices do not repeat it, so no run minimizes it.
  */
-export type AskKind = "plan-ready" | "notices" | "on-hold";
+export type AskKind = "plan-ready" | "notices" | "on-hold" | "run-note";
+
+/** The first words of a run's own asks (`failureNotice()`, `answerNotesAsk()`, `tasksNotStartedAsk()`). */
+const RUN_NOTES = [
+  "Needs a writer: this plan run failed",
+  "Needs a writer: this amend run failed",
+  "Needs a writer: some answers or task feedback were not recorded",
+  "Needs a writer: every design question has an answer, but",
+] as const;
 
 /** The kind of the ask `body` is, or null when it is none; read from the factory's own words. */
 export function askKind(body: string): AskKind | null {
@@ -37,6 +47,7 @@ export function askKind(body: string): AskKind | null {
   // A board on hold (`onHoldAsk()` in `report.ts`), which the advance posts only when its text
   // differs from the last one's.
   if (rest.startsWith("Needs a writer: the factory cannot build this plan")) return "on-hold";
+  if (RUN_NOTES.some((words) => rest.startsWith(words))) return "run-note";
   if (rest.startsWith("Needs a writer") || rest.startsWith("The plan's build needs attention")) {
     return "notices";
   }

@@ -261,7 +261,7 @@ describe("PERSON_TEXTS", () => {
     );
     expect(ask).toContain("Needs a writer: some answers or task feedback were not recorded");
     expect(ask).toContain("no answer below the quote");
-    expect(askKind(ask)).toBe("notices");
+    expect(askKind(ask)).toBe("run-note");
   });
 
   it("says feedback alone re-plans only the tasks it names, and a broader change is refused", () => {

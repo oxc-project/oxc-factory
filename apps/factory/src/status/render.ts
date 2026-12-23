@@ -8,7 +8,7 @@
  */
 import { inlineCode, neutralize } from "../markdown.ts";
 import type { BoardChanges } from "../plan/board.ts";
-import { MAX_STATUS_BYTES, renderStatus, type StatusInput } from "../plan/report.ts";
+import { inline, MAX_STATUS_BYTES, renderStatus, type StatusInput } from "../plan/report.ts";
 import {
   latestRuns,
   nowRun,
@@ -210,7 +210,7 @@ function planningLine(run: StatusRun, input: StatusSectionInput): string {
 
 /** A re-plan's reason, on a Plan changes line: the planner's words, escaped, on the one line. */
 function changeReason(reason: string | undefined): string {
-  return reason === undefined ? "" : `: ${neutralize(reason, { comment: true })}`;
+  return reason === undefined ? "" : `: ${inline(reason)}`;
 }
 
 /**
@@ -227,13 +227,11 @@ function changeSectionLines(changes: BoardChanges): string[] {
     );
   }
   for (const task of changes.added) {
-    lines.push(
-      `- ${inlineCode(task.id)} added: ${neutralize(task.title, { comment: true })}${changeReason(task.reason)}`,
-    );
+    lines.push(`- ${inlineCode(task.id)} added: ${inline(task.title)}${changeReason(task.reason)}`);
   }
   for (const task of changes.dropped) {
     lines.push(
-      `- ${inlineCode(task.id)} dropped: ${neutralize(task.title, { comment: true })}${changeReason(task.reason)}`,
+      `- ${inlineCode(task.id)} dropped: ${inline(task.title)}${changeReason(task.reason)}`,
     );
   }
   for (const question of changes.questions) {

@@ -9,6 +9,7 @@
  */
 import { findOwn, type OwnLogins } from "../app-logins.ts";
 import type { IssueComment, Octokit, RepoRef } from "../github.ts";
+import { describeError, log } from "../log.ts";
 import { statusMarker, type StatusInput } from "../plan/report.ts";
 import { liveStatus } from "../plan/webhook.ts";
 import {
@@ -210,7 +211,8 @@ export class StatusOwner {
   /**
    * One write: the issue's comments once, the live comment edited when the current App wrote it,
    * else a new one posted beside a former App's (an App cannot edit another App's comment), then
-   * the dead comments minimized (`minimize.ts`). Every GitHub error is thrown.
+   * the dead comments minimized (`minimize.ts`). A GitHub error is
+   * thrown, but for minimizing's, which is logged.
    */
   async #write(body: string): Promise<StatusCommentWritten & { minimized: number }> {
     const comments = await this.comments.list();
@@ -235,7 +237,14 @@ export class StatusOwner {
       keep: written.id,
       open: this.open,
     };
-    const minimized = await this.comments.minimize(minimizableComments(request));
+    // Best effort: hiding an old comment is a courtesy, and GitHub may refuse a former App's, so a
+    // failure never fails the write, whose caller goes on to labels and asks.
+    const minimized = await this.comments
+      .minimize(minimizableComments(request))
+      .catch((error: unknown) => {
+        log("status-minimize-failed", { ...describeError(error) }, "warn");
+        return 0;
+      });
     return { ...written, minimized };
   }
 }

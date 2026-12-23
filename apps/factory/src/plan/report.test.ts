@@ -1316,12 +1316,14 @@ describe("the on-hold ask and renderNotices", () => {
       runMarker("advance-42-x-on-hold"),
       onHoldAsk({
         reason: "the approved board does not pass the factory's checks now",
+        details: ["t03: its `depends_on` names t09, which the board has not"],
         reasons: ["the status module moved", "a task names no file"],
       }),
     );
     expect(body.startsWith(runMarker("advance-42-x-on-hold"))).toBe(true);
     expect(body).toContain("> [!IMPORTANT]");
     expect(body).toContain("> Needs a writer: the factory cannot build this plan:");
+    expect(body).toContain("> - t03: its `depends_on` names t09");
     expect(body).toContain("> - the status module moved");
     expect(body).toContain("> - a task names no file");
     // An ask, so the owner never minimizes it and the advance reads its kind. The on-hold
@@ -1331,7 +1333,10 @@ describe("the on-hold ask and renderNotices", () => {
   });
 
   it("escapes a planner's reason, so it cannot add a line of its own", () => {
-    const body = renderAsk(runMarker("r"), onHoldAsk({ reason: "x", reasons: ["a\nb <c>"] }));
+    const body = renderAsk(
+      runMarker("r"),
+      onHoldAsk({ reason: "x", details: [], reasons: ["a\nb <c>"] }),
+    );
     expect(body).not.toContain("<c>");
     expect(body).not.toContain("a\nb");
     expect(body.split("\n").filter((line) => line.startsWith("> - "))).toHaveLength(1);
@@ -1900,7 +1905,7 @@ describe("failureSummary", () => {
     });
     // The run's own comment is a short ask now, which needs a writer.
     expect(own.body).toContain("Needs a writer: this plan run failed at step `prepare`");
-    expect(askKind(own.body)).toBe("notices");
+    expect(askKind(own.body)).toBe("run-note");
   });
 });
 
@@ -2522,9 +2527,11 @@ describe("failureNotice of an amend run", () => {
     });
     expect(notice.marker).toBe(runMarker("amend-42-d1"));
     expect(notice.body).toContain(
-      "This amend run failed at step `amend-drain`: writing to GitHub failed",
+      "this amend run failed at step `amend-drain`: writing to GitHub failed",
     );
     expect(notice.body).toContain("next plan run");
+    // An ask no later advance minimizes: it is the only word on the failed command.
+    expect(askKind(notice.body)).toBe("run-note");
     expect(notice.body).not.toContain("plan: run");
   });
 });

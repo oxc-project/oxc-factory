@@ -245,6 +245,21 @@ describe("StatusOwner", () => {
     expect(fake.minimized).toEqual([["node-5"]]);
   });
 
+  it("keeps the write when GitHub refuses to minimize", async () => {
+    const { fake, status: owner } = makeOwner({
+      comments: [comment(5, `${PROBLEM}\nBuilding is on hold: x.`)],
+      tests: [isProblemComment],
+      api: {
+        minimize: async () => {
+          throw new Error("Resource not accessible by integration");
+        },
+      },
+    });
+    const result = await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(result.minimized).toBe(0);
+    expect(fake.created).toHaveLength(1);
+  });
+
   it("leaves a closed issue's dead comments alone", async () => {
     const { fake, status: owner } = makeOwner({
       comments: [comment(5, `${PROBLEM}\nBuilding is on hold: x.`)],
