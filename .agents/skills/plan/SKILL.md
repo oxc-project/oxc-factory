@@ -5,7 +5,7 @@ description: Plan a direction issue in oxc-factory. Use when you turn a larger g
 
 # Planning directions in oxc-factory
 
-oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. Read `AGENTS.md` first. It has the code map and the rules that every change must keep. The agents live in `apps/factory`. The website lives in `apps/website`. Design notes live in `docs/design/`. If the direction names one, read it.
+oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. The factory gives you the `AGENTS.md` files that cover what you open: the root's with your first command, and a folder's own when a command names that folder. They hold the rules that every change must keep. If none came, read them yourself. Name each folder a task will change in a command (`ls <folder>`), so you plan by its rules. The agents live in `apps/factory`. The website lives in `apps/website`. Design notes live in `docs/design/`. If the direction names one, read it.
 
 ## What a good plan is
 
@@ -52,22 +52,23 @@ Use the narrowest directories that hold the change, with a trailing `/`, or sing
 - shared factory modules, one file each: `apps/factory/src/steps.ts`, `apps/factory/src/markdown.ts`, ...;
 - wiring: `apps/factory/src/index.ts`, `apps/factory/src/agents.ts`, `apps/factory/cloudflare.config.ts`;
 - the website: `apps/website/src/`;
-- docs: `README.md`, `AGENTS.md`, `docs/design/`;
+- docs: `README.md`, `docs/agents/`, `docs/design/`;
+- the rules of a folder: its `AGENTS.md`, such as `apps/factory/src/plan/AGENTS.md`. The root `AGENTS.md` and `apps/factory/AGENTS.md` hold the rules for more than one folder;
 - dependencies: a task that adds, removes or upgrades a dependency lists `pnpm-lock.yaml`, and each `package.json` it changes. It also lists `pnpm-workspace.yaml` when the version goes in its `catalog:`. The build may change only catalog entries in `pnpm-workspace.yaml`. It may never change pnpm's settings, such as `minimumReleaseAge*`, `allowBuilds` or `overrides`. If a task needs such a change, ask a question instead.
 - a skill: `.agents/skills/<agent>/`. The factory builds it, and a person merges it.
 - a workflow or another file under `.github/`: the factory drafts the change as a diff on the issue, and a person applies it. Keep the files of such a task only under `.github/`. A person builds a task that mixes them with other paths.
 - the policy and the environment, `.agents/policy.json` and `.agents/environment.json`: a person builds the task.
 
-Only one task edits `AGENTS.md` and `docs/agents/*.md`, and it depends on every other task that changes behavior or the code map: the board's last task, or a docs task of its own. It builds after the others merged, so its clone holds their code; its brief names the code map entries and agent pages to bring up to date. Leave these files out of every other task's area. Two open pull requests that both edit `AGENTS.md`'s code map conflict, and each conflict costs a fix round.
+A task that changes a folder's rules edits that folder's `AGENTS.md` itself, so its area holds that file. Only one task edits the root `AGENTS.md`, `apps/factory/AGENTS.md` and `docs/agents/*.md`, and it depends on every other task that changes behavior: the board's last task, or a docs task of its own. It builds after the others merged, so its clone holds their code; its brief names the sections and agent pages to bring up to date. Leave these files out of every other task's area. Two open pull requests that edit the same file conflict, and each conflict costs a fix round.
 
 Most features touch the wiring files and `README.md`. Every dependency change touches `pnpm-lock.yaml`. Put these files in one task, or make the tasks that touch them depend on each other. If not, the plan is refused because the areas overlap. Avoid patterns that start with a wildcard: they overlap every other area.
 
 ## Done conditions
 
-Make each one possible to check. Every code task includes "`vp run ready` passes". Name the unit tests that a task adds next to its pure logic (`*.test.ts`, from `vite-plus/test`). When behavior or the code map changes, name the README or AGENTS.md sections that the task updates, in the task whose area holds them.
+Make each one possible to check. Every code task includes "`vp run ready` passes". Name the unit tests that a task adds next to its pure logic (`*.test.ts`, from `vite-plus/test`). When behavior or a rule changes, name the README or `AGENTS.md` sections that the task updates, in the task whose area holds them.
 
 ## Rules to plan around
 
-- Keep the rules in `AGENTS.md`. Agents hold no credentials. The Workflow does every write. Untrusted text stays data. Only the factory's code decides what merges. If a direction needs one of these rules made weaker, ask a question. Do not plan a task that makes it weaker.
+- Keep the rules in the `AGENTS.md` files. Agents hold no credentials. The Workflow does every write. Untrusted text stays data. Only the factory's code decides what merges. If a direction needs one of these rules made weaker, ask a question. Do not plan a task that makes it weaker.
 - What an agent does on one repository belongs in that repository's skill, not in the factory code.
 - You cannot test in a sandbox anything that needs the deployed Workers (Workflows, Durable Objects, Containers, the GitHub App). Give such tasks a done condition that a maintainer checks after the deploy.

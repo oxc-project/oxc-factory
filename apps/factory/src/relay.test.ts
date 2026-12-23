@@ -5,7 +5,7 @@
  * happening below is sent through every route `src/index.ts` would try; whenever one acts, at
  * least one copy of it the relay receives (its `on:` event and action) must pass the relay job's
  * `if`, evaluated as GitHub does (`actions-expression.ts`). Also checks the relay's own rules
- * from AGENTS.md: no `uses:` line, and no `${{ }}` in its commands.
+ * from apps/factory/AGENTS.md: no `uses:` line, and no `${{ }}` in its commands.
  */
 import { parse } from "yaml";
 import { describe, expect, it } from "vite-plus/test";
@@ -403,8 +403,8 @@ const HAPPENINGS = [
 ];
 
 /**
- * Events a route acts on that the relay drops on purpose, each for a reason AGENTS.md records.
- * Each must match something, so a stale one fails the test.
+ * Events a route acts on that the relay drops on purpose, each for a reason
+ * apps/factory/AGENTS.md records. Each must match something, so a stale one fails the test.
  */
 const EXCEPTIONS: {
   why: string;

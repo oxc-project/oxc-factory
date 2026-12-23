@@ -221,7 +221,7 @@ The repository:
 - `apps/website`: the website, a TanStack Start app deployed to the Void Cloud project `oxc-factory`. Its pages work for any agent in the list in `apps/website/src/agents.ts`, so a new agent needs only an entry there.
 - `.agents/skills/`: the skills the agents follow on this repository.
 - [`docs/agents/`](docs/agents/): how each agent works, the repository environment, policy and models files, and the [eval](docs/agents/eval.md).
-- [`AGENTS.md`](AGENTS.md): the code map, and the rules for changing the code.
+- [`AGENTS.md`](AGENTS.md): the rules for changing the code, and the list of the folders that have an `AGENTS.md` of their own.
 
 Commands:
 

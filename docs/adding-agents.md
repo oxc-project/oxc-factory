@@ -2,7 +2,7 @@
 
 This guide has two parts. Part A is for anyone who wants an agent to behave differently on a repository: you add or change a skill. Part B is for people who work on the factory and want a new agent: it lists every file to touch.
 
-Read [AGENTS.md](../AGENTS.md) first. Its Rules sections are the source of truth; this page points to them and does not replace them.
+Read [AGENTS.md](../AGENTS.md) and the factory's [AGENTS.md](../apps/factory/AGENTS.md) first. Their rules are the source of truth; this page points to them and does not replace them.
 
 ## A. Adding a skill
 
@@ -162,7 +162,7 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 
 ### 5. The relay, if events start it
 
-1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in AGENTS.md first: no checkout, no event text in commands, no `uses:` line.
+1. `.github/workflows/relay.yml`: make sure the events the agent acts on pass its `on:` and `if`. Read the Relay rules in [`apps/factory/AGENTS.md`](../apps/factory/AGENTS.md#relay) first: no checkout, no event text in commands, no `uses:` line.
 2. `src/relay.test.ts`: import the new `webhook.ts`, add it to `ROUTE_MODULES`, and add its route to `routes()`. It collects exported `*_LABEL`, `*_LABELS` and `*_COMMAND` values by itself, but only from modules it imports.
 
 ### 6. The Workers-runtime test config
@@ -180,13 +180,13 @@ These lists are by hand. A new agent missing from them still deploys, but some t
 
 1. `docs/agents/<agent>.md`: how it works, step by step, and what a repository commits to use it.
 2. `docs/agents/README.md`: a line linking it.
-3. `AGENTS.md`: the agent's entry in the code map, with its steps, and a Rules section if it has rules of its own.
+3. `src/<agent>/AGENTS.md`, if the agent has rules of its own, with a line for the folder in the root `AGENTS.md`.
 4. `README.md`: what it does, in brief, and its bindings in Configuration.
 5. `.agents/skills/<agent>/SKILL.md`, if the factory should run it on this repository (a person merges it; see Part A).
 
 ### Security rules to keep
 
-Each of these is in AGENTS.md's Rules; a new agent must follow all of them.
+Each of these is in the root [AGENTS.md](../AGENTS.md) or the factory's [AGENTS.md](../apps/factory/AGENTS.md); a new agent must follow all of them.
 
 - **No credentials outside steps.** Never pass a token to the sandbox or the agent's tools, and never return one from a step: step results are stored.
 - **The Workflow does every write.** The agent returns data through its report tool. Steps comment, label, push and merge.

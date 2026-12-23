@@ -46,7 +46,7 @@ export function shouldSaveSnapshot(source: SandboxSource): boolean {
  * to a file a setup or a lifecycle script wrote under `$VP_HOME/bin`. git reads no global or
  * system config, so nothing left in `$HOME` or `/etc` (an `http.proxy`, a `core.hooksPath`)
  * applies. A setup runs as root and can still change the system files themselves; that is the
- * accepted trust model (AGENTS.md, README's "Repository environments").
+ * accepted trust model (apps/factory/AGENTS.md, README's "Repository environments").
  */
 export const TOKEN_GIT_ENV: Record<string, string> = {
   PATH: "/usr/bin:/bin",
