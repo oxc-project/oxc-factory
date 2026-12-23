@@ -479,7 +479,8 @@ const configFields = {
       fast_path_max_open: z.number().int().min(1).max(20).nullable().default(null),
       /**
        * With it false, a feature request whose author can push gets its labels, but no comment and
-       * no assignee. A command run still comments.
+       * no assignee. A command run still comments, and so does one that ends `triage: needs info`,
+       * with its questions.
        */
       comment_on_writer_features: z.boolean().default(true),
       /** With it false, triage assigns nobody, and the comment says a maintainer decides. */

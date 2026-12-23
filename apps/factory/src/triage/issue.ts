@@ -22,7 +22,8 @@ import {
   staleStateLabels,
   type TriageState,
 } from "./labels.ts";
-import type { Trigger } from "./webhook.ts";
+import { isReportComment } from "./report.ts";
+import { DEFAULT_RERUN, type RerunRules, type Trigger, type TriggerKind } from "./webhook.ts";
 
 /** What `loadIssue` found. */
 export interface LoadedIssue {
@@ -33,6 +34,19 @@ export interface LoadedIssue {
    * while the plan agent took and removed `plan: run`; otherwise when the run loaded the issue.
    */
   since: string;
+  /**
+   * The kind of run this is, as `loadIssue()` settled it: a `reply` on an issue no longer
+   * `triage: needs info` goes on as a `comment` run where the repository re-runs on any comment
+   * (`triage.rerun.any_comment`), since a comment's run leaves the state label alone while it
+   * works, so the author's reply would otherwise be skipped. Any other trigger keeps its own kind.
+   */
+  kind: TriggerKind;
+  /**
+   * Whether the factory's earlier report is among the issue's comments, all of them: a comment's
+   * run weighs the newer ones against it, and the prompt says there is none when there is none
+   * (the comments it shows are only the newest `MAX_COMMENTS`).
+   */
+  hasReport: boolean;
 }
 
 /** How many other open issues the agent sees, for spotting duplicates. */
@@ -48,6 +62,7 @@ export async function loadIssue(
   ref: RepoRef,
   trigger: Trigger,
   loadedAt: string,
+  rerun: RerunRules = DEFAULT_RERUN,
 ): Promise<{ skip: string } | LoadedIssue> {
   const { data: issue } = await github.rest.issues.get({ ...ref, issue_number: trigger.issue });
   if (issue.pull_request) return { skip: "it is a pull request" };
@@ -64,9 +79,14 @@ export async function loadIssue(
       return { skip: `${commenter || "the commenter"} cannot push to the repository` };
     }
   }
-  if (trigger.kind === "reply" && !hasLabel(labels, STATE_LABELS.needsInfo.name)) {
+  // The author's reply is a comment's run where the repository re-runs on any comment: a
+  // comment's run sets no `triage: in progress`, so a reply to an issue no longer
+  // `triage: needs info` is weighed like any other comment, rather than skipped.
+  const replied = trigger.kind === "reply" && hasLabel(labels, STATE_LABELS.needsInfo.name);
+  if (trigger.kind === "reply" && !replied && !rerun.any_comment) {
     return { skip: `the issue is no longer labeled ${STATE_LABELS.needsInfo.name}` };
   }
+  const kind: TriggerKind = trigger.kind === "reply" && !replied ? "comment" : trigger.kind;
   const comments = await github.paginate(github.rest.issues.listComments, {
     ...ref,
     issue_number: issue.number,
@@ -91,8 +111,15 @@ export async function loadIssue(
   });
 
   const recent = comments.slice(-MAX_COMMENTS);
+  // Read from every comment, not only the newest the prompt shows: a report older than that slice
+  // is still an earlier report, which the prompt words apart from none at all.
+  const hasReport = comments.some((comment) =>
+    isReportComment({ bot: isBot(comment.user ?? undefined), body: comment.body ?? "" }),
+  );
   return {
     since,
+    kind,
+    hasReport,
     issue: {
       number: issue.number,
       url: issue.html_url,

@@ -62,7 +62,7 @@ export const investigationSchema = z.object({
     paths: z
       .array(z.string())
       .describe(
-        "Files the feature would add or change, relative to the repository root, most central first. The factory assigns the issue to their code owners. Empty if not a feature request",
+        "Files the feature would add or change, relative to the repository root, most central first. The factory assigns the issue to their code owners, unless the repository's config turns assignment off. Empty if not a feature request",
       ),
     suggestion: z
       .enum(["implement", "plan", "none"])
@@ -363,14 +363,21 @@ export function commentMarker(runId: string): string {
 const REPORT_PREFIX = commentMarker("").replace(/ -->$/, "");
 
 /**
- * When the factory posted its newest triage report among `comments` (a bot's comment that starts
- * with a run's marker), or null when none of them is one: the earlier investigation a comment's
- * run weighs the newer comments against.
+ * Whether `comment` is one of the factory's triage reports: a bot's comment that starts with a
+ * run's marker. A comment's run weighs the newer comments against the newest of them, and says
+ * there is no earlier report when the issue has none.
+ */
+export function isReportComment(comment: Pick<IssueComment, "bot" | "body">): boolean {
+  return comment.bot && comment.body.startsWith(REPORT_PREFIX);
+}
+
+/**
+ * When the factory posted its newest triage report among `comments`, or null when none of them
+ * is one (or when the newest lies before the comments shown): the earlier investigation a
+ * comment's run weighs the newer comments against.
  */
 export function lastReportAt(comments: readonly IssueComment[]): string | null {
-  const report = comments.findLast(
-    (comment) => comment.bot && comment.body.startsWith(REPORT_PREFIX),
-  );
+  const report = comments.findLast((comment) => isReportComment(comment));
   return report?.createdAt ?? null;
 }
 
