@@ -23,8 +23,9 @@ import { STATUS_FILE } from "../../plan/status.ts";
 import { planRunId, statusMarker } from "../../plan/webhook.ts";
 import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import type { TriageAgent } from "../../triage/agent.ts";
+import { MAX_COMMENTS } from "../../triage/context.ts";
 import { STATE_LABELS } from "../../triage/labels.ts";
-import type { Investigation } from "../../triage/report.ts";
+import { commentMarker, type Investigation } from "../../triage/report.ts";
 import { MAX_FAILED_RUNS, triageRunId, type Trigger } from "../../triage/webhook.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub } from "../fakes/github.ts";
@@ -2266,9 +2267,13 @@ describe("the triage Workflow", () => {
 
   it("sets the new state label when a comment adds facts to an issue left with labels only", async () => {
     // A quiet run left the issue with its labels and no report comment: a comment that adds facts
-    // triages it again, and the prompt says there is no earlier report to weigh them against.
-    await configure({ triage: { rerun: { any_comment: true } } });
+    // triages it again, and the prompt says there is no earlier report to weigh them against. The
+    // comment's run is quiet too.
+    await configure({
+      triage: { rerun: { any_comment: true }, comment_on_writer_features: false },
+    });
     const github = fakeGitHub();
+    github.seedPermission("alice", "write");
     const issueNumber = 91;
     github.seedIssue({
       number: issueNumber,
@@ -2310,7 +2315,7 @@ describe("the triage Workflow", () => {
       const labels = issue.labels.map((label) => label.name);
       expect(labels).toContain(STATE_LABELS.discuss.name);
       expect(labels).not.toContain(STATE_LABELS.accept.name);
-      expect(issue.comments).toHaveLength(2);
+      expect(issue.comments).toHaveLength(1);
     } finally {
       await run.dispose();
     }
@@ -2329,7 +2334,14 @@ describe("the triage Workflow", () => {
       body: "Run `node scripts/logs.js --dry-run` and it crashes.",
       user: "alice",
       labels: [STATE_LABELS.done.name],
-      comments: [{ body: "Any news on this?", user: "alice" }],
+      // The factory's report lies before the comments the prompt shows.
+      comments: [
+        { body: `${commentMarker("triage-92-old")}\nThe report.`, user: "oxc-captain[bot]" },
+        ...Array.from({ length: MAX_COMMENTS }, () => ({
+          body: "Any news on this?",
+          user: "alice",
+        })),
+      ],
     });
     fakeModel().answers([
       {
@@ -2361,12 +2373,113 @@ describe("the triage Workflow", () => {
       });
       const prompt = JSON.stringify(fakeModel().requests[0]);
       expect(prompt).toContain("This run was started by a comment from `alice`");
-      expect(prompt).toContain("since the factory has no earlier report");
+      expect(prompt).toContain("since the factory's earlier report is older than they are");
       // The kept state is still there, and the run wrote nothing to GitHub.
       const issue = github.issue(issueNumber)!;
       expect(issue.labels.map((label) => label.name)).toEqual([STATE_LABELS.done.name]);
       expect(issue.events).toEqual([]);
-      expect(issue.comments).toHaveLength(1);
+      expect(issue.comments).toHaveLength(1 + MAX_COMMENTS);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("skips an author's reply past triage: needs info where no comment re-runs triage", async () => {
+    await configure({ triage: { rerun: { any_comment: false } } });
+    const issueNumber = 98;
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      user: "alice",
+      labels: [STATE_LABELS.done.name],
+      comments: [{ body: "Any news on this?", user: "alice" }],
+    });
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "reply",
+      deliveryId: "delivery-31",
+      commenter: "alice",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: `the issue is no longer labeled ${STATE_LABELS.needsInfo.name}`,
+      });
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("puts the kept state back when a replay's load-issue set triage: in progress", async () => {
+    // A comment's run whose load-issue ran before `kind` and `hasReport` existed: it had set
+    // `triage: in progress`, and its prompt spoke of an earlier report.
+    await configure({ triage: { rerun: { any_comment: true } } });
+    const issueNumber = 99;
+    fakeGitHub().seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      user: "alice",
+      labels: [STATE_LABELS.inProgress.name],
+      comments: [{ body: "Thanks!", user: "bob" }],
+    });
+    fakeModel().answers([
+      {
+        when: INVESTIGATE,
+        toolCalls: [
+          { name: "think_final_answer", args: { ...INVESTIGATION, newInformation: false } },
+        ],
+      },
+    ]);
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "comment",
+      deliveryId: "delivery-32",
+      commenter: "bob",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+      modify: async (m) => {
+        await m.mockStepResult(
+          { name: "load-issue" },
+          {
+            since: "2026-01-01T00:00:00Z",
+            kept: "notReproduced",
+            issue: {
+              number: issueNumber,
+              url: `https://github.com/${REPO}/issues/${issueNumber}`,
+              title: TITLE,
+              author: "alice",
+              association: "NONE",
+              createdAt: "2026-01-01T00:00:00Z",
+              labels: [STATE_LABELS.notReproduced.name],
+              body: "It crashes.",
+              comments: [],
+              omittedComments: 0,
+              repoLabels: [],
+              openIssues: [],
+            },
+          },
+        );
+      },
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "skipped" });
+      expect(JSON.stringify(fakeModel().requests[0])).toContain(
+        "since the factory's earlier report is older than they are",
+      );
+      const issue = fakeGitHub().issue(issueNumber)!;
+      expect(issue.labels.map((label) => label.name)).toEqual([STATE_LABELS.notReproduced.name]);
     } finally {
       await run.dispose();
     }
@@ -2460,7 +2573,10 @@ describe("the triage Workflow", () => {
   it("comments on a writer's feature when a replay's read-config has neither key", async () => {
     // A run whose read-config ran before the two keys existed replays a result without them:
     // both count as on, as they did then, so the run comments and reads the code owners.
-    await configure({ triage: { comment_on_writer_features: false, assign_owners: false } });
+    await configure(
+      { triage: { comment_on_writer_features: false, assign_owners: false } },
+      { CODEOWNERS: "apps/factory/scripts/ @maintainer\n" },
+    );
     const github = fakeGitHub();
     github.seedPermission("alice", "write");
     const issueNumber = 97;
@@ -2495,7 +2611,10 @@ describe("the triage Workflow", () => {
     try {
       await run.waitForStatus("complete");
       expect(await run.output()).toMatchObject({ status: "triaged", kind: "feature" });
-      // The keys replay as on: the run is not quiet, so it comments.
+      // The keys replay as on: the run is not quiet, so it comments and assigns the code owner.
+      expect(github.issue(issueNumber)!.assignees.map((user) => user.login)).toEqual([
+        "maintainer",
+      ]);
       expect(github.issue(issueNumber)!.comments).toHaveLength(1);
     } finally {
       await run.dispose();

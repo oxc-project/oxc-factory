@@ -420,9 +420,9 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
               ? {
                   commenter: trigger.commenter ?? "",
                   reportedAt: lastReportAt(issue.comments),
-                  // A run whose load-issue ran before this was read replays without it: no
-                  // earlier report, which the prompt words apart from one it cannot show.
-                  hasReport: loaded.hasReport ?? false,
+                  // A run whose load-issue ran before this was read replays without it: an
+                  // earlier report, as the prompt said then.
+                  hasReport: loaded.hasReport ?? true,
                 }
               : null,
         }),
@@ -445,10 +445,15 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
     // A comment the model judged to change nothing leaves the earlier triage as it was: no
     // comment, no labels, no hand-off. A comment's run set no `triage: in progress` when it
     // loaded the issue, so the state label it keeps is still there, and the step writes nothing
-    // to GitHub at all. It still records the run's end and logs the skip.
+    // to GitHub at all. It still records the run's end and logs the skip. A run whose load-issue
+    // ran before `kind` existed did set `triage: in progress`: it puts the kept state back.
     if (kept !== null && !investigation.newInformation) {
       const reason = "the comment changes nothing in the earlier triage";
       await step.do("keep-triage", GITHUB_RETRY, async () => {
+        if (!shadow && loaded.kind === undefined) {
+          const { github } = await connectApp(this.#creds, this.#repo);
+          await setState(github, this.#repo, issue.number, kept);
+        }
         await this.agent.recordRunEnd(runId, false);
         log("run-end", { runId, status: "skipped", reason, kept: STATE_LABELS[kept].name });
       });
@@ -554,7 +559,7 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       });
     // A shadow run writes nothing to GitHub: its report goes to the run's log, which the website
     // shows, and the run's answer says no comment was posted.
-    // A quiet run writes nothing either, and logs its report the same way. Its one exception is
+    // A quiet run posts no comment either, and logs its report the same way. Its one exception is
     // `triage: needs info`: the questions are new to the author, who is the reporter, so the
     // comment with them posts, and the run assigns nobody all the same.
     const comment = shadow
