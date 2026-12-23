@@ -36,6 +36,7 @@ import { NO_POLICY } from "../../policy.ts";
 import type { ReviewAgent } from "../../review/agent.ts";
 import { answerMarker } from "../../review/answer.ts";
 import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
+import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type SeedThread } from "../fakes/github.ts";
 import { fakeModel, systemText } from "../fakes/model.ts";
@@ -74,6 +75,13 @@ const LOST_THEN_PLACEHOLDER_HEAD = "f0".repeat(20);
 const PLACEHOLDER_THEN_LOST_HEAD = "0f".repeat(20);
 /** The head of the re-review whose first report's assessment says nothing. */
 const PLACEHOLDER_REREVIEW_HEAD = "f1".repeat(20);
+/** Heads of the tests that ask for a report the schema refused, or for one a turn never sent. */
+const REFUSED_HEAD = "12".repeat(20);
+const REFUSED_THRICE_HEAD = "13".repeat(20);
+const NO_REPORT_HEAD = "14".repeat(20);
+const NO_REPORT_THRICE_HEAD = "15".repeat(20);
+const LOST_REFUSED_HEAD = "16".repeat(20);
+const ASKED_PLACEHOLDER_HEAD = "17".repeat(20);
 /** The head whose own guides a review never gets. */
 const GUIDES_HEAD = "e".repeat(40);
 const FILING_FAILED_HEAD = "b".repeat(40);
@@ -1253,6 +1261,301 @@ describe("a re-review of a fix round's head", () => {
       expect(JSON.stringify(warnings)).toContain("filing-failed");
     } finally {
       warn.mockRestore();
+    }
+  }, 120_000);
+  /**
+   * A report the factory posts: a verdict it can act on, and an assessment that says something
+   * (`credibleAssessment()`).
+   */
+  const goodReport = {
+    toolCalls: [
+      {
+        name: "think_final_answer",
+        args: {
+          verdict: "comment",
+          summary:
+            "The note says why it exists, and the rest of the change needs nothing at all, so this is fine as it is now and ready to merge.",
+          findings: [],
+          checks: [],
+        },
+      },
+    ],
+  };
+
+  /**
+   * A report `reviewSchema` refuses: `verdict` is no value it allows, and the assessment carries
+   * `marker`, which no ask and no warning may ever show.
+   */
+  function refusedReport(marker: string) {
+    return {
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "later",
+            summary: `${marker} The note says why it exists, and the rest of the change needs nothing.`,
+            findings: [],
+            checks: [],
+          },
+        },
+      ],
+    };
+  }
+
+  /** A report whose whole assessment is the word the report of #358 held. */
+  const placeholderReport = {
+    toolCalls: [
+      {
+        name: "think_final_answer",
+        args: { verdict: "approve", summary: "placeholder", findings: [], checks: [] },
+      },
+    ],
+  };
+
+  /** The text of a turn that ends without a report, and the two nudges it is asked for one. */
+  const noReportTurn = { text: "I read the change and it looks fine." };
+
+  /** The line an ask for a refused report starts with, which its scripted answer waits for. */
+  const ASK_AGAIN = "Send the whole report again";
+  /** The line an ask for a turn that sent no report starts with. */
+  const ASK_NO_REPORT = "You ended the turn without sending your report.";
+  /** The text only the refused report carries: no ask and no warning may show it. */
+  const MARKER = "quiet-harbour-4821";
+
+  it("asks for a report the schema refused again, and posts the one it gets", async () => {
+    const warnings: unknown[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry);
+    });
+    try {
+      const head = await seedRepository(REFUSED_HEAD, [], REFUSED_HEAD);
+      await seedApprovedBoard(REFUSED_HEAD);
+      fakeSandbox().scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: REFUSED_HEAD },
+      });
+      // The turn the schema refuses, then the ask's own turn, in the same conversation.
+      fakeModel().answer(
+        { ...refusedReport(MARKER), when: ASK },
+        { ...goodReport, when: ASK_AGAIN },
+      );
+
+      const run = await start(trigger(REFUSED_HEAD), mockOutside);
+      await run.waitForStatus("complete");
+
+      // The review turn itself posted the review, in the sandbox it started in.
+      expect(await run.step("review-sandbox")).toBe(false);
+      expect(postedReviews()).toHaveLength(1);
+      expect(postedReviews()[0]).toContain("The note says why it exists");
+      expect(postedReviews()[0]).not.toContain(MARKER);
+
+      // The ask names the field the schema refused, in the schema's own words, and no value the
+      // report carried, in its last user text or anywhere else in the request.
+      const ask = fakeModel().requests[1]?.lastUserText ?? "";
+      expect(ask).toContain("Your report did not match the schema");
+      expect(ask).toContain("verdict: one of approve, request-changes, comment");
+      expect(ask).not.toContain(MARKER);
+      // The ask is a turn of the same conversation: its request still holds the review's prompt.
+      expect(JSON.stringify(fakeModel().requests[1]?.body.messages)).toContain(ASK);
+      // And no value the refused report carried is anywhere in it.
+      expect(JSON.stringify(fakeModel().requests[1]?.body)).not.toContain(MARKER);
+      // The warning names the same field, logged in the refused turn's own step.
+      const entry = warnings.find(
+        (logged) => (logged as { event?: string }).event === "report-invalid",
+      );
+      expect(entry).toMatchObject({ event: "report-invalid", step: "review" });
+      expect(String((entry as { fields?: string }).fields)).toContain("verdict: one of");
+      expect(JSON.stringify(entry)).not.toContain(MARKER);
+      expect(String(await run.step("review-invalid"))).toContain("verdict: one of");
+    } finally {
+      warn.mockRestore();
+    }
+  }, 120_000);
+
+  it("fails the run as before when the schema refuses every report", async () => {
+    const errors: unknown[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((entry?: unknown) => {
+      errors.push(entry);
+    });
+    try {
+      const head = await seedRepository(REFUSED_THRICE_HEAD, [], REFUSED_THRICE_HEAD);
+      await seedApprovedBoard(REFUSED_THRICE_HEAD);
+      fakeSandbox().scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: REFUSED_THRICE_HEAD },
+      });
+      // The review turn, then the phase's two asks: all three are refused.
+      fakeModel().answer({ ...refusedReport(MARKER), times: 3 });
+
+      const run = await start(trigger(REFUSED_THRICE_HEAD), mockOutside);
+      expect(await run.step("review-ask-2-invalid")).toContain("verdict: one of");
+      await run.waitForStatus("errored");
+
+      // Three turns in one conversation, and no retry in a fresh sandbox: the run fails on the
+      // last refusal, as it did before the asks.
+      expect(fakeModel().requests).toHaveLength(3);
+      expect(postedReviews()).toEqual([]);
+      const end = errors.find(
+        (logged) =>
+          (logged as { event?: string; status?: string }).event === "run-end" &&
+          (logged as { status?: string }).status === "error",
+      );
+      expect(String((end as { message?: string }).message)).toContain("invalid structured output");
+    } finally {
+      error.mockRestore();
+    }
+  }, 120_000);
+
+  it("asks again when the turn sent no report, and posts the one it gets", async () => {
+    const head = await seedRepository(NO_REPORT_HEAD, [], NO_REPORT_HEAD);
+    await seedApprovedBoard(NO_REPORT_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: NO_REPORT_HEAD },
+    });
+    // The turn's text alone, the two nudges it gets for the tool call it owed, then the ask's own
+    // turn, which reports.
+    fakeModel().answer(
+      { ...noReportTurn, when: ASK, times: 1 },
+      { ...noReportTurn, when: TOOL_CALL_NUDGE, times: 2 },
+      { ...goodReport, when: ASK_NO_REPORT },
+    );
+
+    const run = await start(trigger(NO_REPORT_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    // The agent recorded no report for the turn, so the ask is made.
+    expect(await run.step("review-ended")).toBe(true);
+    const ask = fakeModel().requests[3]?.lastUserText ?? "";
+    expect(ask).toContain(ASK_NO_REPORT);
+    expect(ask).toContain("Finish what is left of the work");
+    // The ask is a turn of the same conversation, which holds the text the turn answered with.
+    expect(JSON.stringify(fakeModel().requests[3]?.body.messages)).toContain(noReportTurn.text);
+    expect(postedReviews()).toHaveLength(1);
+    expect(postedReviews()[0]).toContain("The note says why it exists");
+  }, 120_000);
+
+  it("fails the run as before when every turn sends no report", async () => {
+    const errors: unknown[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((entry?: unknown) => {
+      errors.push(entry);
+    });
+    try {
+      const head = await seedRepository(NO_REPORT_THRICE_HEAD, [], NO_REPORT_THRICE_HEAD);
+      await seedApprovedBoard(NO_REPORT_THRICE_HEAD);
+      fakeSandbox().scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: NO_REPORT_THRICE_HEAD },
+      });
+      // Three turns, each ending in text alone: the review turn and the phase's two asks.
+      fakeModel().answer(
+        { ...noReportTurn, when: ASK, times: 1 },
+        { ...noReportTurn, when: ASK_NO_REPORT, times: 2 },
+        { ...noReportTurn, when: TOOL_CALL_NUDGE, times: 6 },
+      );
+
+      const run = await start(trigger(NO_REPORT_THRICE_HEAD), mockOutside);
+      expect(await run.step("review-ask-2-ended")).toBe(true);
+      await run.waitForStatus("errored");
+
+      // Three model calls a turn, the turn's own and its two nudges.
+      expect(fakeModel().requests).toHaveLength(9);
+      expect(postedReviews()).toEqual([]);
+      const end = errors.find(
+        (logged) =>
+          (logged as { event?: string; status?: string }).event === "run-end" &&
+          (logged as { status?: string }).status === "error",
+      );
+      expect(String((end as { message?: string }).message)).toContain(
+        "without calling the think_final_answer tool",
+      );
+    } finally {
+      error.mockRestore();
+    }
+  }, 120_000);
+
+  it("sends a lost sandbox to the retry, and makes no ask at all", async () => {
+    const head = await seedRepository(LOST_REFUSED_HEAD, [], LOST_REFUSED_HEAD);
+    await seedApprovedBoard(LOST_REFUSED_HEAD);
+    fakeSandbox()
+      .scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: LOST_REFUSED_HEAD },
+      })
+      .also([{ command: "vp run ready", answer: { stops: true }, times: 1 }]);
+    // The turn whose sandbox stopped, whose report the schema refuses anyway, then the retry.
+    fakeModel().answer(
+      {
+        toolCalls: [{ name: "run_command", args: { command: "vp run ready" } }],
+        when: ASK,
+        times: 1,
+      },
+      { ...refusedReport(MARKER), when: ASK, times: 1 },
+      { ...goodReport, when: ASK, times: 1 },
+    );
+
+    const run = await start(trigger(LOST_REFUSED_HEAD), mockOutside);
+    // The hook read the loss in a step of its own, and stopped the ask the refusal would start.
+    expect(await run.step("review-sandbox-ask-1")).toBe(true);
+    expect(await run.step("review-sandbox")).toBe(true);
+    expect(await run.step("review-retry-1-sandbox")).toBe(false);
+    await run.waitForStatus("complete");
+
+    // No ask: the retry runs in a fresh sandbox instead, and its report is the review.
+    expect(
+      fakeModel()
+        .requests.map((request) => request.lastUserText)
+        .join("\n"),
+    ).not.toContain(ASK_AGAIN);
+    expect(postedReviews()).toHaveLength(1);
+    expect(postedReviews()[0]).toContain("The note says why it exists");
+    expect(postedReviews()[0]).not.toContain(MARKER);
+  }, 120_000);
+
+  it("judges a report an ask brought back, and sends an empty one to the retry", async () => {
+    const errors: unknown[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((entry?: unknown) => {
+      errors.push(entry);
+    });
+    try {
+      const head = await seedRepository(ASKED_PLACEHOLDER_HEAD, [], ASKED_PLACEHOLDER_HEAD);
+      await seedApprovedBoard(ASKED_PLACEHOLDER_HEAD);
+      fakeSandbox().scriptPrepare({
+        headSha: head,
+        revisions: { [`refs/remotes/origin/pull/${PR}`]: ASKED_PLACEHOLDER_HEAD },
+      });
+      // The refused report, the placeholder the ask brings back, and the retry's placeholder.
+      fakeModel().answer(
+        { ...refusedReport(MARKER), when: ASK },
+        { ...placeholderReport, when: ASK_AGAIN },
+        { ...placeholderReport, when: ASK },
+      );
+
+      const run = await start(trigger(ASKED_PLACEHOLDER_HEAD), mockOutside);
+      expect(await run.step("review-retry-1-sandbox")).toBe(false);
+      await run.waitForStatus("complete");
+
+      // The report the ask brought back is judged as any other: its assessment says nothing, so
+      // the run retries in a fresh sandbox, and the retry's empty report posts the note.
+      const unusable = errors.find(
+        (logged) => (logged as { event?: string }).event === "turn-assessment-unusable",
+      );
+      expect(unusable).toMatchObject({
+        event: "turn-assessment-unusable",
+        step: "review",
+        verdict: "approve",
+        chars: "placeholder".length,
+      });
+      expect(postedReviews()).toEqual([]);
+      const notes = (fakeGitHub().issue(PR)?.comments ?? []).map((comment) => comment.body);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain("its report had no usable assessment");
+      expect(await run.output()).toMatchObject({
+        status: "incomplete",
+        reason: "the review's report had no usable assessment",
+      });
+    } finally {
+      error.mockRestore();
     }
   }, 120_000);
 });
