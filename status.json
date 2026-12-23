@@ -93,6 +93,13 @@
       "id": "t05",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/filing/AGENTS.md",
+          "apps/factory/src/sweep/workflow.ts"
+        ],
+        "pr": 422
+      },
       "state": "waiting"
     },
     {
@@ -107,6 +114,12 @@
       "id": "t06",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/sandbox-agent.ts"
+        ],
+        "pr": 422
+      },
       "state": "waiting"
     },
     {
@@ -121,6 +134,13 @@
       "id": "t07",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "apps/factory/src/filing/AGENTS.md",
+          "apps/factory/src/sweep/workflow.ts"
+        ],
+        "pr": 422
+      },
       "state": "waiting"
     },
     {
