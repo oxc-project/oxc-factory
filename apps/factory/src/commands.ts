@@ -471,7 +471,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "the route compares the comment's author with the issue's author, and `loadIssue()` reads the label again live",
     blocks: [
       "a comment by anyone but the issue's author",
-      "the label gone by the time the run reads the issue",
+      "the label gone by the time the run reads the issue, unless the repository re-runs triage on any comment (`triage.rerun.any_comment`)",
       `an issue labeled \`${TRIAGE_SKIP_LABEL}\`, or one with a plan or implement label, which the plan agent handles`,
       "a closed issue, a pull request, or a bot's comment",
     ],
@@ -507,7 +507,7 @@ export const FACTORY_SET_LABELS: readonly FactoryLabel[] = [
   },
   ...Object.values(STATE_LABELS).map((label) => ({
     name: label.name,
-    when: `${label.description}; an issue carries at most one triage state, which the factory sets at the start and end of every run`,
+    when: `${label.description}; an issue carries at most one triage state, which the factory sets at the start and end of a run (a run a plain comment started sets none at its start)`,
   })),
   {
     name: SELF_FILED_LABEL,
