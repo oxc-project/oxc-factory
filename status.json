@@ -177,6 +177,17 @@
       "pr": null,
       "reason": null,
       "run_key": "e497dcefc55287ea56607ad88f96e57fd3dd6d90",
+      "stale": {
+        "paths": [
+          ".agents/skills/plan/SKILL.md",
+          "apps/factory/skills/plan/SKILL.md",
+          "apps/factory/src/build/AGENTS.md",
+          "apps/factory/src/plan/AGENTS.md",
+          "apps/factory/src/review/AGENTS.md",
+          "docs/agents/plan.md"
+        ],
+        "pr": null
+      },
       "state": "waiting"
     }
   ],
