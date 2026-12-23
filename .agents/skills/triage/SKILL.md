@@ -5,7 +5,7 @@ description: Triage an issue in oxc-factory. Use when you reproduce a reported b
 
 # Triaging issues in oxc-factory
 
-oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. The factory gives you the `AGENTS.md` files that cover what you open, which hold the rules: the root's with your first command, and a folder's own when a command names that folder. The agents live in `apps/factory`. The website lives in `apps/website`.
+oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*`. The factory gives you the `AGENTS.md` files that cover what you open, which hold the rules: the root's with your first command, and a folder's own when a command names that folder. If none came, read them yourself. The agents live in `apps/factory`. The website lives in `apps/website`.
 
 ## Kinds
 

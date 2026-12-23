@@ -5,7 +5,8 @@ The rules for every change to the factory Worker. The root [`AGENTS.md`](../../A
 Some files keep rules that another folder's guide holds. Read that guide before you change them:
 
 - `src/protected.ts`, `src/policy.ts`, `src/manifests.ts`, `src/changes.ts`: [bump-deps](src/build/AGENTS.md#bump-deps) and [build](src/build/AGENTS.md#build);
-- `src/sweep/`: [self-filing](src/filing/AGENTS.md).
+- `src/sweep/`: [self-filing](src/filing/AGENTS.md);
+- `.agents/policy.json`, and `deploy.yml` and `eval.yml` under `.github/workflows/`: [review](src/review/AGENTS.md).
 
 ## Workflows
 

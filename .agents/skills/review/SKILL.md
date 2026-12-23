@@ -7,7 +7,7 @@ description: Review a pull request in oxc-factory. Use when you check a change a
 
 oxc-factory is a Vite+ monorepo of Cloudflare Workers. It is a pnpm workspace, with packages under `apps/*` and `packages/*`. The agents live in `apps/factory`. The website lives in `apps/website`. A merge to `main` deploys both Workers with the factory's secrets. So review every change as if it ships at once.
 
-The rules are in the `AGENTS.md` files, the root's and the ones in the folders. The factory gives them to you from the base branch: the root's with your first command, and a folder's own when a command names that folder. A plain `git diff` names none. So first list the changed files (`git diff --name-only`), then run `ls` on each of their folders, before you read the diff. The pull request's own copies are a change to review. A change that breaks a rule is a blocking finding. The only exception: the same pull request changes the rule on purpose and says why.
+The rules are in the `AGENTS.md` files, the root's and the ones in the folders. The factory gives them to you from the base branch: the root's with your first command, and a folder's own when a command names that folder. A plain `git diff` names none. So first list the changed files, with the `git diff` command your prompt gives and `--name-only`, then run `ls` on each of their folders, before you read the diff. The pull request's own copies are a change to review. A change that breaks a rule is a blocking finding. The only exception: the same pull request changes the rule on purpose and says why.
 
 ## What to check
 

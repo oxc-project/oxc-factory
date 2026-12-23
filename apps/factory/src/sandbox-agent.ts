@@ -1,3 +1,7 @@
+/**
+ * The base of every agent that works in a sandbox: the Durable Object that owns the sandbox and
+ * the model's conversation, the tools the model gets, its skills and guides, and the snapshots.
+ */
 import {
   Think,
   type ChatErrorClassification,

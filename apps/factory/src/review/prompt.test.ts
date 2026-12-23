@@ -260,12 +260,11 @@ describe("escapeWrapperTags", () => {
 
 describe("the tags the review prompt wraps", () => {
   it("wraps data in the tags the compaction registry names, and no others", () => {
-    // AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's `escapeWrapperTags()`
-    // names. A re-review adds no tag of its own — the previous review's findings go in the
-    // registered `<review>` — so a summary of a long re-review still names every wrapper the
-    // message carried.
-    // A bump-deps pull request adds a section of its own, and no tag of its own: its report is
-    // the registered <body> inside <pull_request>.
+    // apps/factory/AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's
+    // `escapeWrapperTags()` names. A re-review adds no tag of its own — the previous review's
+    // findings go in the registered `<review>` — so a summary of a long re-review still names every
+    // wrapper the message carried. A bump-deps pull request adds a section of its own, and no tag
+    // of its own: its report is the registered <body> inside <pull_request>.
     for (const prompt of [
       reviewPrompt({ ...input, previous: previous() }),
       reviewPrompt({

@@ -682,9 +682,10 @@ describe("amendPrompt", () => {
   });
 
   it("wraps its data in the tags the compaction registry names, and no others", () => {
-    // AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's `escapeWrapperTags()`
-    // names, so a summary of a long turn never repeats what the turn read. The instruction rides
-    // the registered `<comment>`, as a direction comment does, never a tag of its own.
+    // apps/factory/AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's
+    // `escapeWrapperTags()` names, so a summary of a long turn never repeats what the turn read.
+    // The instruction rides the registered `<comment>`, as a direction comment does, never a tag of
+    // its own.
     const prompt = amendPrompt(input);
     const tags = [...prompt.matchAll(/<\/?([a-z][a-z_-]*)(?:\s[^>]*)?>/g)].map(
       (match) => match[1] ?? "",

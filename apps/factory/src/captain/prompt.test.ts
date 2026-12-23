@@ -108,8 +108,8 @@ function outsideData(prompt: string): string {
 
 describe("the tags the captain wraps", () => {
   it("wraps data in the tags the compaction registry names, and no others", () => {
-    // AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's `escapeWrapperTags()`
-    // names, so a summary of a long turn never repeats what the turn read.
+    // apps/factory/AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's
+    // `escapeWrapperTags()` names, so a summary of a long turn never repeats what the turn read.
     const prompt = answerPrompt(input());
     expect(tagsOf(prompt).sort()).toEqual([
       "body",

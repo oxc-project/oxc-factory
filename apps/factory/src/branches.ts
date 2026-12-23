@@ -4,8 +4,8 @@
  */
 
 /**
- * bump-deps' branch. The run hands its pull request to review, which reviews and merges it like a
- * planned task's, under the factory's rules.
+ * The branch of the old bump-deps pull requests. Review still reads it, and reviews and merges one
+ * like a planned task's, under the factory's rules.
  */
 export const BUMP_DEPS_BRANCH = "factory/bump-deps";
 

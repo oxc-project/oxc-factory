@@ -715,10 +715,11 @@ describe("the answers beside a task's brief", () => {
 
 describe("the tags the build prompt wraps", () => {
   it("wraps data in the tags the compaction registry names, and no others", () => {
-    // AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's `escapeWrapperTags()`
-    // names. A fix round adds no tag of its own — its report goes in the registered `<body>`, and
-    // the earlier round in the registered `<review>`, as a re-review's previous findings do — so a
-    // summary of a long fix round still names every wrapper the message carried.
+    // apps/factory/AGENTS.md's compaction bullet: `WRAPPED_TAGS` is every tag a prompt's
+    // `escapeWrapperTags()` names. A fix round adds no tag of its own — its report goes in the
+    // registered `<body>`, and the earlier round in the registered `<review>`, as a re-review's
+    // previous findings do — so a summary of a long fix round still names every wrapper the message
+    // carried.
     const prompt = buildPrompt({
       ...input,
       fix: {

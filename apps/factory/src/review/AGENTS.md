@@ -1,6 +1,6 @@
 # The review agent (`src/review/`)
 
-What this folder's code must enforce. How the agent runs, step by step: [docs/agents/review.md](../../../../docs/agents/review.md). Paths that start with `src/` are under `apps/factory/`. `bump.ts` here checks the weekly upgrade's pull request: read [bump-deps](../build/AGENTS.md#bump-deps) before you change it.
+What this folder's code must enforce. How the agent runs, step by step: [docs/agents/review.md](../../../../docs/agents/review.md). Paths that start with `src/` are under `apps/factory/`. `bump.ts` here checks the weekly upgrade's pull request: read [bump-deps](../build/AGENTS.md#bump-deps) before you change it. `pr.ts` also refuses old pull requests by rules in [triage](../triage/AGENTS.md).
 
 - **What merges.** A merge to `main` deploys with secrets, so the factory, not the agent, decides: `mergeDecision()` in `src/review/report.ts`. It merges only when all hold:
   - an approval with no blocking finding;

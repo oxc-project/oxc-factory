@@ -24,7 +24,7 @@ To add a skill or an agent, see [docs/adding-agents.md](docs/adding-agents.md).
 
 Each folder below has an `AGENTS.md` with the rules for its code. Read the guide of every folder you change, and the ones above it. How each agent works, step by step, is in `docs/agents/`.
 
-- [`apps/factory`](apps/factory/AGENTS.md): the factory Worker: rules for every agent, the relay, the sandbox; read it before a change under `.github/` too
+- [`apps/factory`](apps/factory/AGENTS.md): the factory Worker: rules for every agent, the relay, the sandbox; read it before a change under `.github/` or to `.agents/policy.json` too
 - [`apps/factory/src/triage`](apps/factory/src/triage/AGENTS.md): the triage agent
 - [`apps/factory/src/plan`](apps/factory/src/plan/AGENTS.md): the plan agent: boards, answers, the scheduler
 - [`apps/factory/src/build`](apps/factory/src/build/AGENTS.md): the build agent, and the weekly dependency upgrade (bump-deps)
