@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  EMPTY_STATUS,
+  MAX_EVENT_CHARS,
+  MAX_STATUS_HISTORY,
+  MAX_STATUS_RUNS,
+  applyEvent,
+  latestRuns,
+  nowRun,
+  stateVersion,
+  type StatusEvent,
+} from "./events.ts";
+
+/** One run boundary, as an agent tells the owner about it. */
+function event(overrides: Partial<StatusEvent> = {}): StatusEvent {
+  return {
+    runId: "build-256-t01-a1",
+    agent: "build",
+    kind: "started",
+    task: "t01",
+    at: "2026-12-04T09:03:00Z",
+    ...overrides,
+  };
+}
+
+describe("applyEvent", () => {
+  it("folds a run's boundaries into its latest one", () => {
+    let state = applyEvent(EMPTY_STATUS, event());
+    state = applyEvent(
+      state,
+      event({ kind: "phase", phase: "review", at: "2026-12-04T09:10:00Z" }),
+    );
+    state = applyEvent(state, event({ kind: "ended", at: "2026-12-04T09:20:00Z" }));
+    expect(state.runs).toHaveLength(1);
+    expect(state.runs[0]).toEqual({
+      runId: "build-256-t01-a1",
+      agent: "build",
+      task: "t01",
+      phase: "ended",
+      ended: true,
+      startedAt: "2026-12-04T09:03:00Z",
+      at: "2026-12-04T09:20:00Z",
+    });
+    // Every boundary is in the history, newest last.
+    expect(state.history.map((boundary) => boundary.phase)).toEqual(["started", "review", "ended"]);
+  });
+
+  it("records two runs apart", () => {
+    const state = applyEvent(
+      applyEvent(EMPTY_STATUS, event()),
+      event({ runId: "review-256-a1", agent: "review", task: null, at: "2026-12-04T09:05:00Z" }),
+    );
+    expect(state.runs.map((run) => run.runId)).toEqual(["build-256-t01-a1", "review-256-a1"]);
+    expect(state.runs[1]?.task).toBeNull();
+  });
+
+  it("records nothing for an event with no run, no agent, or no time", () => {
+    expect(applyEvent(EMPTY_STATUS, event({ runId: " " }))).toBe(EMPTY_STATUS);
+    expect(applyEvent(EMPTY_STATUS, event({ agent: "" }))).toBe(EMPTY_STATUS);
+    expect(applyEvent(EMPTY_STATUS, event({ at: "yesterday" }))).toBe(EMPTY_STATUS);
+  });
+
+  it("keeps a long field on one line, cut to its cap", () => {
+    const state = applyEvent(EMPTY_STATUS, event({ runId: `a\nb${"c".repeat(400)}` }));
+    const run = state.runs[0]!;
+    expect(run.runId.startsWith("a b")).toBe(true);
+    expect(run.runId).toHaveLength(MAX_EVENT_CHARS);
+  });
+
+  it("keeps the newest runs and boundaries only", () => {
+    let state = EMPTY_STATUS;
+    for (let index = 0; index < MAX_STATUS_RUNS + 5; index++) {
+      state = applyEvent(
+        state,
+        event({ runId: `run-${index}`, at: `2026-12-04T09:${String(index).padStart(2, "0")}:00Z` }),
+      );
+    }
+    expect(state.runs).toHaveLength(MAX_STATUS_RUNS);
+    expect(state.runs.at(-1)?.runId).toBe(`run-${MAX_STATUS_RUNS + 4}`);
+    expect(state.history).toHaveLength(MAX_STATUS_HISTORY);
+  });
+
+  it("names a phase the event does not", () => {
+    const state = applyEvent(EMPTY_STATUS, event({ kind: "phase" }));
+    expect(state.runs[0]?.phase).toBe("phase");
+  });
+});
+
+describe("stateVersion", () => {
+  it("changes when a boundary lands", () => {
+    const first = applyEvent(EMPTY_STATUS, event());
+    expect(stateVersion(applyEvent(first, event({ kind: "ended" })))).not.toBe(stateVersion(first));
+    expect(stateVersion(applyEvent(first, event()))).toBe(stateVersion(first));
+  });
+});
+
+describe("nowRun", () => {
+  it("names the newest run that has not ended", () => {
+    const state = applyEvent(
+      applyEvent(EMPTY_STATUS, event({ kind: "ended", at: "2026-12-04T09:01:00Z" })),
+      event({ runId: "review-1", agent: "review", task: null, at: "2026-12-04T09:02:00Z" }),
+    );
+    expect(nowRun(state)?.runId).toBe("review-1");
+    expect(nowRun(EMPTY_STATUS)).toBeNull();
+    expect(nowRun(applyEvent(EMPTY_STATUS, event({ kind: "ended" })))).toBeNull();
+  });
+});
+
+describe("latestRuns", () => {
+  it("shows one run per task, newest first, and every run with no task", () => {
+    let state = applyEvent(EMPTY_STATUS, event({ at: "2026-12-04T09:01:00Z" }));
+    state = applyEvent(state, event({ runId: "build-256-t01-a2", at: "2026-12-04T09:02:00Z" }));
+    state = applyEvent(
+      state,
+      event({ runId: "plan-256-1", agent: "plan", task: null, at: "2026-12-04T09:03:00Z" }),
+    );
+    state = applyEvent(
+      state,
+      event({ runId: "build-256-t02-a1", task: "t02", at: "2026-12-04T09:04:00Z" }),
+    );
+    expect(latestRuns(state).map((run) => run.runId)).toEqual([
+      "build-256-t02-a1",
+      "plan-256-1",
+      "build-256-t01-a2",
+    ]);
+  });
+});

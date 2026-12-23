@@ -1,0 +1,256 @@
+import { describe, expect, it } from "vite-plus/test";
+import { ownLogins } from "../app-logins.ts";
+import type { Board } from "../plan/board.ts";
+import { statusMarker, type StatusInput } from "../plan/report.ts";
+import type { StatusEvent } from "./events.ts";
+import {
+  statusCommentMarker,
+  StatusOwner,
+  type StatusComments,
+  type StatusStore,
+} from "./owner.ts";
+import type { StatusComment } from "./minimize.ts";
+
+const REPO = "oxc-project/oxc-factory";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const WEBSITE = "https://factory.example";
+const BOT = "oxc-factory[bot]";
+const FORMER = "oxc-factory-old[bot]";
+const OWN = ownLogins(BOT, [FORMER]);
+const OWNER = { kind: "issue", repo: REPO, number: 42 } as const;
+const DEAD = "<!-- oxc-factory:builds issue=42 -->";
+const ASK = "<!-- oxc-factory:plan run=plan-42-x -->\nPlan ready: approve the board.";
+
+/** The board the comment shows: one task, nothing answered. */
+function status(): StatusInput {
+  const board: Board = {
+    version: 1,
+    repo: REPO,
+    issue: 42,
+    direction: { title: "Do it", sha256: "a".repeat(64), updated_at: "2026-12-04T00:00:00Z" },
+    base_sha: "b".repeat(40),
+    plan_run: "plan-42-x",
+    planned_at: "2026-12-04T00:00:00Z",
+    summary: "Build the status module.",
+    questions: [],
+    answers: [],
+    out_of_scope: [],
+    replan: false,
+    answers_read_through: 0,
+    tasks: [
+      {
+        id: "t01",
+        title: "First",
+        depends_on: [],
+        files: ["apps/factory/src/status/"],
+        brief: "Do it.",
+        done: ["it works"],
+        size: "S",
+        build: "factory",
+        merge: "person",
+      },
+    ],
+  };
+  return { repo: REPO, board, sha: SHA, branch: "factory/plan-42", approval: null };
+}
+
+/** One run boundary, as another agent tells the owner about it. */
+function event(overrides: Partial<StatusEvent> = {}): StatusEvent {
+  return {
+    runId: "build-42-t03-a1",
+    agent: "build",
+    kind: "started",
+    task: "t03",
+    at: "2026-12-04T09:03:00Z",
+    ...overrides,
+  };
+}
+
+/** A comment as the write reads it. */
+function comment(id: number, body: string, login = BOT): StatusComment {
+  return { id, node_id: `node-${id}`, body, user: { login } };
+}
+
+/** An in-memory store, with the object's own serialization. */
+function store(): StatusStore {
+  const values = new Map<string, unknown>();
+  return {
+    get: async <T>(key: string) => values.get(key) as T | undefined,
+    put: async <T>(key: string, value: T) => {
+      values.set(key, value);
+    },
+    blockConcurrencyWhile: <T>(fn: () => Promise<T>) => fn(),
+  };
+}
+
+/** A fake GitHub: the comments a write reads and the calls it makes, in order. */
+function fakeComments(
+  initial: readonly StatusComment[] = [],
+  overrides: Partial<StatusComments> = {},
+) {
+  const comments = [...initial];
+  const fake = {
+    comments,
+    lists: 0,
+    created: [] as string[],
+    updated: [] as { id: number; body: string }[],
+    minimized: [] as string[][],
+    /** Run before each list answers: what another agent records while the write is out. */
+    hooks: [] as (() => Promise<unknown>)[],
+  };
+  const api: StatusComments = {
+    list: async () => {
+      fake.lists++;
+      const hook = fake.hooks.shift();
+      if (hook !== undefined) await hook();
+      return [...comments];
+    },
+    create: async (body) => {
+      fake.created.push(body);
+      const id = 100 + fake.created.length;
+      comments.push({ id, node_id: `node-${id}`, body, user: { login: BOT } });
+      return { id, url: `https://github.com/${REPO}/issues/42#issuecomment-${id}` };
+    },
+    update: async (id, body) => {
+      fake.updated.push({ id, body });
+      const found = comments.find((item) => item.id === id);
+      if (found !== undefined) found.body = body;
+      return { id, url: `https://github.com/${REPO}/issues/42#issuecomment-${id}` };
+    },
+    minimize: async (nodeIds) => {
+      fake.minimized.push([...nodeIds]);
+      return nodeIds.length;
+    },
+    ...overrides,
+  };
+  return { fake, api };
+}
+
+/** An owner over a fake store and a fake GitHub. */
+function makeOwner(
+  options: {
+    comments?: StatusComment[];
+    api?: Partial<StatusComments>;
+    open?: boolean;
+    markers?: readonly string[];
+  } = {},
+) {
+  const { fake, api } = fakeComments(options.comments ?? [], options.api);
+  const status = new StatusOwner(
+    store(),
+    OWNER,
+    api,
+    OWN,
+    BOT,
+    options.open ?? true,
+    options.markers ?? [],
+  );
+  return { fake, status };
+}
+
+describe("StatusOwner", () => {
+  it("records an event with no GitHub client and no step result", async () => {
+    const { fake, status: owner } = makeOwner();
+    await owner.recordEvent(event());
+    await owner.recordEvent(event({ runId: "review-42-a1", agent: "review", task: null }));
+    const state = await owner.state();
+    expect(state.runs.map((run) => run.runId)).toEqual(["build-42-t03-a1", "review-42-a1"]);
+    expect(fake.lists).toBe(0);
+  });
+
+  it("writes the comment with both events that landed during the write", async () => {
+    const { fake, status: owner } = makeOwner();
+    fake.hooks = [
+      () => owner.recordEvent(event()),
+      () =>
+        owner.recordEvent(
+          event({ runId: "build-42-t04-a1", task: "t04", at: "2026-12-04T09:04:00Z" }),
+        ),
+    ];
+    const result = await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(result.writes).toBe(3);
+    const body = [...fake.created, ...fake.updated.map((item) => item.body)].at(-1)!;
+    expect(body).toContain(`${WEBSITE}/agents/build/runs/build-42-t03-a1`);
+    expect(body).toContain(`${WEBSITE}/agents/build/runs/build-42-t04-a1`);
+  });
+
+  it("writes no more than three times while the state keeps moving", async () => {
+    const { fake, status: owner } = makeOwner();
+    fake.hooks = [
+      () => owner.recordEvent(event()),
+      () => owner.recordEvent(event({ runId: "build-42-t04-a1", task: "t04" })),
+      () => owner.recordEvent(event({ runId: "build-42-t05-a1", task: "t05" })),
+      () => owner.recordEvent(event({ runId: "build-42-t06-a1", task: "t06" })),
+    ];
+    const result = await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(result.writes).toBe(3);
+    expect(fake.created.length + fake.updated.length).toBe(3);
+  });
+
+  it("fails the caller's step when GitHub fails", async () => {
+    const { status: owner } = makeOwner({
+      api: {
+        create: async () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    await expect(owner.writeStatusComment({ status: status(), website: WEBSITE })).rejects.toThrow(
+      "boom",
+    );
+  });
+
+  it("edits the comment the current App wrote", async () => {
+    const { fake, status: owner } = makeOwner({
+      comments: [comment(5, `${statusMarker(42)}\nold`)],
+    });
+    await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(fake.created).toHaveLength(0);
+    expect(fake.updated[0]?.id).toBe(5);
+  });
+
+  it("posts its own comment beside a former App's", async () => {
+    const { fake, status: owner } = makeOwner({
+      comments: [comment(5, `${statusMarker(42)}\nold`, FORMER)],
+    });
+    await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(fake.updated).toHaveLength(0);
+    expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]).toContain(statusMarker(42));
+  });
+
+  it("minimizes the dead comment and never an ask", async () => {
+    const { fake, status: owner } = makeOwner({
+      comments: [comment(5, `${DEAD}\n### Builds`), comment(6, ASK)],
+      markers: [DEAD],
+    });
+    await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(fake.minimized).toEqual([["node-5"]]);
+  });
+
+  it("leaves a closed issue's dead comments alone", async () => {
+    const { fake, status: owner } = makeOwner({
+      comments: [comment(5, `${DEAD}\n### Builds`)],
+      markers: [DEAD],
+      open: false,
+    });
+    await owner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(fake.minimized).toEqual([[]]);
+  });
+
+  it("keys a pull request's comment by its own marker", () => {
+    expect(statusCommentMarker({ kind: "issue", repo: REPO, number: 42 })).toBe(statusMarker(42));
+    expect(statusCommentMarker({ kind: "pull-request", repo: REPO, number: 7 })).toBe(
+      "<!-- oxc-factory:pr-status pr=7 -->",
+    );
+  });
+
+  it("finds a pull request's own comment by that marker", async () => {
+    const pull = { kind: "pull-request", repo: REPO, number: 7 } as const;
+    const { fake, api } = fakeComments([comment(9, "<!-- oxc-factory:pr-status pr=7 -->\nold")]);
+    const pullOwner = new StatusOwner(store(), pull, api, OWN, BOT, true);
+    await pullOwner.writeStatusComment({ status: status(), website: WEBSITE });
+    expect(fake.updated[0]?.id).toBe(9);
+    expect(fake.created).toHaveLength(0);
+  });
+});

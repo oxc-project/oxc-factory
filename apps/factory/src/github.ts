@@ -510,6 +510,22 @@ export type IssueComment = Awaited<
 >["data"][number];
 
 /**
+ * The comment of `author` among `comments` that holds `marker`, or null: the one a write edits.
+ * It reads comments the caller has already listed, so a write that also minimizes, or that has to
+ * know whose comment the live one is, lists the issue once (`upsertMarkedComment()` below, and
+ * `StatusOwner` in `status/owner.ts`).
+ */
+export function findMarkedComment<
+  C extends { user?: { login: string } | null; body?: string | null },
+>(comments: readonly C[], author: string, marker: string): C | null {
+  return (
+    comments.find(
+      (comment) => comment.user?.login === author && (comment.body ?? "").includes(marker),
+    ) ?? null
+  );
+}
+
+/**
  * Updates the comment of `author` on `issue` that contains `marker`, or creates it. Looking
  * first makes a retried step update its comment instead of posting a second one. `render` may
  * be a function of the issue's comments, read once for both.
@@ -528,9 +544,7 @@ export async function upsertMarkedComment(
     per_page: 100,
   });
   const body = typeof render === "string" ? render : render(comments);
-  const existing = comments.find(
-    (comment) => comment.user?.login === author && comment.body?.includes(marker),
-  );
+  const existing = findMarkedComment(comments, author, marker);
   if (existing) {
     const { data } = await github.rest.issues.updateComment({
       ...ref,
