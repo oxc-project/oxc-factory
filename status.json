@@ -12,7 +12,7 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 2
+      "tasks": 3
     },
     "needs_person": {
       "tasks": 0,
@@ -59,12 +59,12 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "b8f6e02d46195d1cbd90450902212ae64329a19d",
+      "head": "105f5784ecc2e33fef84c322ea6440741ed6491c",
       "id": "t03",
       "pr": 428,
       "reason": null,
       "run_key": "c05880a90d7a0a1749b96eae0dcd858f0b62b69c",
-      "state": "in-review"
+      "state": "merged"
     },
     {
       "attempt": 0,
@@ -97,7 +97,7 @@
       "state": "waiting"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -109,7 +109,7 @@
       "pr": null,
       "reason": null,
       "run_key": "01cb2b0799980c11be086eb523b4aad8e8640356",
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
