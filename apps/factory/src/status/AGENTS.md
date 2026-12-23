@@ -74,32 +74,36 @@ is the plan agent's (`src/plan/report.ts`); how a run reports itself is in `docs
     their next event (Q2 a).
 - **A pull request's comment.** One per pull request the App opened itself — a build's, a triage
   fix's (`factoryPullRequest()` in `changes.ts`, a former App's included). A person's gets none
-  (Q9 a), and neither does a closed or merged one beyond the write of the run that merged it.
+  (Q9 a), and neither does a closed or merged one, beyond the last writes of a review that was going
+  when it closed or that merged it. Two writers may post the first comment at once: the oldest
+  stays, and the newer one's writer deletes it (`StatusOwner`'s `#settle()`).
   - It has no board: the owner's write input holds no status, and the sections render above the
     owner's own marker (`statusCommentMarker()`), by which the next write finds it. Its sections
     are Built from, Reviews, Rebuilds, and Rebase and merge (`statusSections()` in `render.ts`); it
     has no Planning, Plan changes, Runs or History.
   - **Built from** names the issue and task of the newest build run that recorded them
     (`StatusEvent.issue`, t04), the task's brief as `/plans/<owner>/<repository>/<n>#tNN`, and that
-    run's page. A fix round's run is never it, though it names the same task: the boundaries tell a
-    round's run from the build that opened the pull request (`fixRoundRunIds()`).
+    run's page. A fix round's run is never it, though it names the same task: the run keeps the round
+    a boundary named (`StatusRun.round`), which outlives the bounded history.
   - **Reviews** gives one line per review run that posted a verdict: its page, its verdict, and the
     pull request review it posted (`StatusEvent.review`), which stays a review because its findings
     are inline.
   - **Rebuilds** gives one line per fix round, with its run page and why it ran (`StatusEvent.why`),
-    read from the boundaries (`fixRoundPhase()`, `fixRoundOf()`) so a round that ended keeps its
-    line.
+    both kept on the run (`fixRoundPhase()`, `fixRoundOf()`) so a round that ended keeps its line.
   - **Rebase and merge** gives one line per rebase run, with its result, and one per merge step a
-    review run made, with what GitHub reported (`StatusEvent.merge`).
+    review run made, with what GitHub reported (`StatusEvent.merge`); a review that made no merge
+    step has none.
   - The **Now** line uses the factory's fixed phrases: `Review queued`, `In review`,
     `Fix round N running`, `Waiting for checks to merge` and `Merged` (`pullNow()`), and the state's
-    own words for anything else.
+    own words for anything else. `Merged` comes first: nothing writes the comment after a merge.
   - **Review queued.** `enqueue()` records it (`REVIEW_QUEUED`, through the base class's
     `recordStatusEvent()`), with no GitHub read and no client, for a trigger that waits for a slot
     and starts a review — never a writer's `/fix`. The run's first step replaces it with its start,
     so a waiting review reads as waiting. When a newer trigger replaces the waiting one, or `#start()`
-    answers `duplicate`, the queue records that trigger's line as ended, so it never outlives its run.
-    The queue never writes a comment.
+    answers `duplicate`, the queue records that trigger's line as ended, and a run that ends before it
+    recorded a start (a draft, `review: skip`) ends it itself (`#endWait()`), so it never outlives its
+    run. A redelivery of the waiting trigger ends nothing, and a wait never replaces what a run
+    recorded (`applyEvent()`). The queue never writes a comment.
   - **The advance writes it too.** A plan advance writes each open factory pull request's comment in
     its `advance-status` step, for the pull requests the board's status names — never the trigger's —
     and skips one whose review agent holds no event. A failed write is logged and never fails the

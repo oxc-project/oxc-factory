@@ -682,6 +682,22 @@ describe("the review queue's status line", () => {
     });
   });
 
+  it("keeps the waiting line when the waiting trigger is delivered again", async () => {
+    const PR = 64;
+    const stub = await reviewAgent(PR);
+    for (const deliveryId of ["d1", "d2"]) {
+      started.push({ workflow: "REVIEW_WORKFLOW", id: reviewRunId(push(PR, deliveryId)) });
+    }
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${PR}`);
+    expect((await stub.enqueue(push(PR, "d1"))).disposition).toBe("started");
+    await pull.reached();
+    expect((await stub.enqueue(push(PR, "d2"))).disposition).toBe("queued");
+    expect((await stub.enqueue(push(PR, "d2"))).disposition).toBe("duplicate");
+    expect(
+      (await stub.statusState()).runs.find((run) => run.runId === reviewRunId(push(PR, "d2"))),
+    ).toMatchObject({ phase: "Review queued", ended: false });
+  });
+
   it("ends a trigger's waiting line when its run already finished", async () => {
     const PR = 63;
     const stub = await reviewAgent(PR);

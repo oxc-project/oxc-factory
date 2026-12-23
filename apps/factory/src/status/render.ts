@@ -135,6 +135,12 @@ export function nowFromState(state: StatusState): StatusNow {
  * else. The run it names is the one its line links.
  */
 export function pullNow(state: StatusState): StatusNow {
+  // First: a merge is final, and nothing writes the comment after it, so a review that still waits
+  // behind the run that merged must not be what the comment says for good.
+  const merged = state.runs.findLast((one) => one.agent === "review" && one.merge === "merged");
+  if (merged !== undefined) {
+    return { text: "Merged.", run: { agent: merged.agent, runId: merged.runId } };
+  }
   const run = nowRun(state);
   if (run !== null) {
     const where = { agent: run.agent, runId: run.runId };
@@ -149,10 +155,6 @@ export function pullNow(state: StatusState): StatusNow {
     if (run.agent === "build" && round !== null) {
       return { text: `Fix round ${round} running.`, run: where };
     }
-  }
-  const merged = state.runs.findLast((one) => one.agent === "review" && one.merge === "merged");
-  if (merged !== undefined) {
-    return { text: "Merged.", run: { agent: merged.agent, runId: merged.runId } };
   }
   return nowFromState(state);
 }
@@ -289,28 +291,15 @@ function pageLink(url: string | null): string | null {
 }
 
 /**
- * The runs the boundaries show as fix rounds: a round's latest boundary names `ended` once it
- * ended, so the history is what tells its run from the build that opened the pull request.
- */
-function fixRoundRunIds(state: StatusState): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const boundary of state.history) {
-    if (fixRoundOf(boundary.phase) !== null) ids.add(boundary.runId);
-  }
-  return ids;
-}
-
-/**
  * The newest build run that named the issue and task it built: the pull request's Built from run,
  * never a fix round of the same task. Null until a build run records them (t04), since no other run
  * knows the board a pull request belongs to.
  */
 function builtFromRun(state: StatusState): StatusRun | null {
-  const rounds = fixRoundRunIds(state);
   return (
     state.runs.findLast(
       (run) =>
-        run.agent === "build" && run.issue !== null && run.task !== null && !rounds.has(run.runId),
+        run.agent === "build" && run.issue !== null && run.task !== null && run.round === null,
     ) ?? null
   );
 }
@@ -349,24 +338,19 @@ function reviewLines(input: StatusSectionInput): string[] {
 
 /**
  * The Rebuilds section's lines, newest first: one per fix round, naming the round's build run and
- * why the round ran, as the issue's Rebuilds line does. A round is read from the boundaries, not
- * from the run's latest one: a round that ended is still a round the pull request was rebuilt by.
+ * why the round ran, as the issue's Rebuilds line does. The run keeps its round and its why
+ * (`StatusRun.round`), so a round that ended is still a round the pull request was rebuilt by.
  */
 function rebuildLines(input: StatusSectionInput): string[] {
-  const seen = new Set<string>();
-  const lines: string[] = [];
-  for (const boundary of input.state.history.toReversed()) {
-    const round = fixRoundOf(boundary.phase);
-    if (round === null || seen.has(boundary.runId)) continue;
-    seen.add(boundary.runId);
-    const link = runLink(input, "build", boundary.runId, `Fix round ${round}`);
-    lines.push(
-      boundary.why === null
+  return input.state.runs
+    .filter((run) => run.agent === "build" && run.round !== null)
+    .toReversed()
+    .map((run) => {
+      const link = runLink(input, "build", run.runId, `Fix round ${run.round}`);
+      return run.why === null
         ? `- ${link}.`
-        : `- ${link}: ${neutralize(boundary.why, { comment: true })}.`,
-    );
-  }
-  return lines;
+        : `- ${link}: ${neutralize(run.why, { comment: true })}.`;
+    });
 }
 
 /**

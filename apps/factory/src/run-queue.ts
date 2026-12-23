@@ -355,11 +355,9 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
       authority === "event" || (needsLiveCheck(authority) && canPush !== false) ? order : undefined;
     switch (decision.action) {
       case "duplicate":
-        // The trigger may be the run going, which never waited: only a wait that is over ends.
-        return {
-          disposition: "duplicate",
-          events: this.#waits([id === active ? null : this.#endedWait(trigger, at())]),
-        };
+        // The trigger is the run going or the one waiting (a redelivery, a retried hand-over): its
+        // line is still true, so nothing ends.
+        return { disposition: "duplicate", events: [] };
       case "check":
         return null;
       case "queue": {
@@ -506,14 +504,17 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * completion report is a retried workflow step.
    */
   async #startPending(finished?: string): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
+    const ended = await this.ctx.blockConcurrencyWhile(async (): Promise<StatusEvent | null> => {
       let pending: T | undefined;
       try {
         pending = await this.ctx.storage.get<T>(PENDING_KEY);
-        if (!pending) return;
+        if (!pending) return null;
         const active = await this.#activeRun(finished);
         if (!active) {
-          await this.#startPendingNow(pending);
+          // Its run had already finished, so its wait is over with no run to say so.
+          if ((await this.#startPendingNow(pending)) === "duplicate") {
+            return this.#endedWait(pending, new Date().toISOString());
+          }
         } else if (active.errored) {
           // It reported an error, which a run does once, and it may still be going: only a
           // timer notices when it ends.
@@ -535,7 +536,9 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
           });
         }
       }
+      return null;
     });
+    if (ended !== null) await this.#recordStatusEvents([ended]);
   }
 
   /**

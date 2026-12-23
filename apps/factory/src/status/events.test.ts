@@ -4,6 +4,7 @@ import {
   MAX_EVENT_CHARS,
   MAX_STATUS_HISTORY,
   MAX_STATUS_RUNS,
+  REVIEW_QUEUED,
   applyEvent,
   fixRoundOf,
   fixRoundPhase,
@@ -48,6 +49,7 @@ describe("applyEvent", () => {
       review: null,
       why: null,
       merge: null,
+      round: null,
       startedAt: "2026-12-04T09:03:00Z",
       at: "2026-12-04T09:20:00Z",
     });
@@ -251,6 +253,25 @@ describe("a pull request's lines", () => {
     expect(stateVersion(second)).not.toBe(stateVersion(first));
     expect(stateVersion(applyEvent(first, event({ kind: "ended", verdict: "approved" })))).toBe(
       stateVersion(first),
+    );
+  });
+
+  it("keeps a finished review's line when the queue ends its wait again", () => {
+    const review = { runId: "review-7-a1", agent: "review", task: null } as const;
+    const done = applyEvent(
+      EMPTY_STATUS,
+      event({ ...review, kind: "ended", verdict: "approve", merge: "merged" }),
+    );
+    // A redelivered webhook: `#start()` answers `duplicate`, and the queue records a bare end.
+    const again = applyEvent(done, event({ ...review, kind: "ended", at: "2026-12-04T11:00:00Z" }));
+    expect(again).toBe(done);
+  });
+
+  it("never lets a wait replace what the run recorded", () => {
+    const review = { runId: "review-7-a1", agent: "review", task: null } as const;
+    const started = applyEvent(EMPTY_STATUS, event({ ...review, kind: "started" }));
+    expect(applyEvent(started, event({ ...review, kind: "phase", phase: REVIEW_QUEUED }))).toBe(
+      started,
     );
   });
 

@@ -13,6 +13,7 @@ import {
   type RepoRef,
 } from "../github.ts";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
+import { factoryPullRequest } from "../changes.ts";
 import { planAgent, rebaseQueueAgent } from "../agents.ts";
 import { parseBuildBranch } from "../branches.ts";
 import { websiteUrl } from "../build/progress.ts";
@@ -166,15 +167,26 @@ export type MergeOutcome =
 type Squashed = MergeOutcome | { status: "queued"; nodeId: string };
 
 /**
- * What the merge step did, in one short line for the pull request's Rebase and merge section: the
- * factory's own words, never GitHub's or the model's.
+ * How long a write of the pull request's status comment may take: a request that hangs must never
+ * hold up, or fail, the review and its merge.
  */
-function mergeText(merge: MergeOutcome | { status: "not-eligible"; reason: string }): string {
+const STATUS_WRITE = {
+  retries: { limit: 1, delay: "5 seconds" },
+  timeout: "1 minute",
+} as const;
+
+/**
+ * What the merge step did, in one short line for the pull request's Rebase and merge section: the
+ * factory's own words, never GitHub's or the model's. Null for a review that made no merge step.
+ */
+function mergeText(
+  merge: MergeOutcome | { status: "not-eligible"; reason: string },
+): string | null {
   switch (merge.status) {
     case "merged":
       return "merged";
     case "not-eligible":
-      return "not merged: the factory does not merge it";
+      return null;
     case "not-merged":
       return "not merged";
     case "stopped":
@@ -341,6 +353,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         result: "the review did not finish",
         at,
       })).catch(() => {});
+      await this.#endWait(step, trigger, runId).catch(() => {});
       // Reached once, when a step has run out of retries and the run is failing. The queue's entry
       // ends, so its next one starts now rather than on the queue's alarm. Best effort: the alarm
       // settles the entry anyway.
@@ -367,6 +380,7 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         kind: "ended",
         at,
       }));
+      await this.#endWait(step, trigger, runId);
       // The queue's entry ends however its review run did, so the next entry starts. A `/fix`
       // request is never the queue's: `order.queued` is a `rebase` trigger's.
       if (order.queued && reviewed.done.status !== "fix") {
@@ -392,11 +406,21 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
         agent: "review",
         kind: "phase",
         phase: WAITING_FOR_CHECKS,
+        verdict: posted.verdict,
+        review: posted.url,
         at,
       }));
       try {
         merge = await this.#merge(pr, runId, step, order);
       } catch (error) {
+        // The run is failing: the comment must not say for good that it waits for the checks.
+        await this.#status(step, "status-merge-failed", (at) => ({
+          runId,
+          agent: "review",
+          kind: "ended",
+          merge: "not merged: the run failed",
+          at,
+        })).catch(() => {});
         // The queue's entry ends, so its next one starts now rather than on the queue's alarm,
         // and the merge label comes off with it. Best effort, as the review catch above: the
         // alarm settles the entry anyway.
@@ -418,16 +442,9 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
     } else {
       merge = { status: "not-eligible", reason: posted.decision.reason };
     }
-    // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
-    if (merge.status === "merged") {
-      await this.#handBack(step, "hand-back-merge", pr, runId);
-      await this.#wakeBoards(step, pr, runId);
-    }
-    // What GitHub reported of the merge, never what the merge call returned: the queue's head
-    // moves on to its next entry on it.
-    if (order.queued) await this.#handBackQueue(step, pr.number, pr.headSha, runId, merge, order);
     // The run's end, with the verdict it posted, the review's page and what the merge did: the
     // pull request's comment reads "Merged" here, and a merged pull request is written once more.
+    // Before the hand-backs, whose failure must not leave the line open.
     await this.#status(step, "status-end", (at) => ({
       runId,
       agent: "review",
@@ -437,6 +454,14 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
       merge: mergeText(merge),
       at,
     }));
+    // A merge by the App sends no webhook the relay forwards (`routeBuildClosed()` never sees it).
+    if (merge.status === "merged") {
+      await this.#handBack(step, "hand-back-merge", pr, runId);
+      await this.#wakeBoards(step, pr, runId);
+    }
+    // What GitHub reported of the merge, never what the merge call returned: the queue's head
+    // moves on to its next entry on it.
+    if (order.queued) await this.#handBackQueue(step, pr.number, pr.headSha, runId, merge, order);
     await step.do("finish", async () => {
       log("run-end", { runId, status: "reviewed", verdict: posted.verdict, merge });
     });
@@ -1020,28 +1045,75 @@ export class ReviewWorkflow extends ThinkWorkflow<ReviewAgent, Trigger> {
   ): Promise<void> {
     const pr = this.#statusPull;
     if (pr === null) return;
-    await step.do(name, async () => {
-      const boundary = event(new Date().toISOString());
-      try {
-        await this.agent.recordStatusEvent(boundary);
-      } catch (error) {
-        log("pr-status-record-failed", { runId: boundary.runId, ...describeError(error) }, "warn");
-        return;
-      }
-      try {
-        const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
-        // Read live, so a merged pull request's last write minimizes nothing.
-        const { data: current } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
-        const owner = this.#statusOwner(github, ownLogins, botLogin, pr, current.state === "open");
-        const written = await owner.writeStatusComment({
-          status: null,
-          website: websiteUrl(this.env.WEBSITE_URL),
-        });
-        log("pr-status-written", { pr, id: written.id, writes: written.writes });
-      } catch (error) {
-        log("pr-status-skipped", { pr, ...describeError(error) }, "warn");
-      }
-    });
+    await step
+      .do(name, STATUS_WRITE, async () => {
+        const boundary = event(new Date().toISOString());
+        try {
+          await this.agent.recordStatusEvent(boundary);
+        } catch (error) {
+          log(
+            "pr-status-record-failed",
+            { runId: boundary.runId, ...describeError(error) },
+            "warn",
+          );
+          return;
+        }
+        try {
+          const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+          // Read live, so a merged pull request's last write minimizes nothing.
+          const { data: current } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
+          const owner = this.#statusOwner(
+            github,
+            ownLogins,
+            botLogin,
+            pr,
+            current.state === "open",
+          );
+          const written = await owner.writeStatusComment({
+            status: null,
+            website: websiteUrl(this.env.WEBSITE_URL),
+          });
+          log("pr-status-written", { pr, id: written.id, writes: written.writes });
+        } catch (error) {
+          log("pr-status-skipped", { pr, ...describeError(error) }, "warn");
+        }
+      })
+      .catch((error: unknown) => {
+        log("pr-status-timeout", { ...describeError(error) }, "warn");
+      });
+  }
+
+  /**
+   * Ends the queue's `Review queued` line of a run that ended before it recorded a start: the pull
+   * request was closed, drafted or labeled `review: skip` while the review waited, or could not be
+   * loaded. Only a line the queue recorded, so a run that never waited (anyone's `/review` on an
+   * idle queue) records and writes nothing, and only an open pull request the App opened itself is
+   * written. A `/fix` starts no review and has no such line.
+   */
+  async #endWait(step: ThinkWorkflowStep, trigger: Trigger, runId: string): Promise<void> {
+    if (this.#statusPull !== null || trigger.kind === "fix-command") return;
+    await step
+      .do("status-end-wait", STATUS_WRITE, async () => {
+        try {
+          const { runs } = await this.agent.statusState();
+          if (!runs.some((run) => run.runId === runId && !run.ended)) return;
+          const at = new Date().toISOString();
+          await this.agent.recordStatusEvent({ runId, agent: "review", kind: "ended", at });
+          const { github, botLogin, ownLogins } = await connectApp(this.#creds, this.#repo);
+          const pr = trigger.pr;
+          const { data: current } = await github.rest.pulls.get({ ...this.#repo, pull_number: pr });
+          if (current.state !== "open" || !factoryPullRequest(current, ownLogins)) return;
+          const owner = this.#statusOwner(github, ownLogins, botLogin, pr, true);
+          const website = websiteUrl(this.env.WEBSITE_URL);
+          const written = await owner.writeStatusComment({ status: null, website });
+          log("pr-status-written", { pr, id: written.id, writes: written.writes });
+        } catch (error) {
+          log("pr-status-skipped", { pr: trigger.pr, ...describeError(error) }, "warn");
+        }
+      })
+      .catch((error: unknown) => {
+        log("pr-status-timeout", { ...describeError(error) }, "warn");
+      });
   }
 
   /**

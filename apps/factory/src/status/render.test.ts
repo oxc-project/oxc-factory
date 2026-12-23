@@ -7,7 +7,13 @@ import {
   STATUS_BUDGET,
   type StatusInput,
 } from "../plan/report.ts";
-import { EMPTY_STATUS, applyEvent, type StatusEvent, type StatusState } from "./events.ts";
+import {
+  EMPTY_STATUS,
+  MAX_STATUS_HISTORY,
+  applyEvent,
+  type StatusEvent,
+  type StatusState,
+} from "./events.ts";
 import type { BoardChanges } from "../plan/board.ts";
 import { MAX_TASKS } from "../plan/board.ts";
 import {
@@ -565,6 +571,53 @@ describe("a pull request's sections", () => {
     );
     // The round ended, so nothing is running.
     expect(alwaysLines(text).now).toBe("**Now:** Nothing is running.");
+  });
+
+  it("keeps the rounds and the first build after their boundaries left the history", () => {
+    const events = [
+      buildRun(),
+      event({
+        runId: "build-42-t01-1-fix-1",
+        agent: "build",
+        task: "t01",
+        issue: 42,
+        kind: "phase",
+        phase: "fix round 1",
+        why: "a conflict",
+        at: "2026-12-04T09:00:00Z",
+      }),
+      event({
+        runId: "build-42-t01-1-fix-1",
+        agent: "build",
+        task: "t01",
+        issue: 42,
+        kind: "ended",
+        at: "2026-12-04T09:30:00Z",
+      }),
+    ];
+    for (let n = 0; n < MAX_STATUS_HISTORY; n++) {
+      events.push(event({ runId: `review-7-b${n}`, agent: "review", task: null, kind: "ended" }));
+    }
+    const text = body(pullSections(events));
+    expect(text).toContain("/agents/build/runs/build-42-t01-1).");
+    expect(text).toContain("/agents/build/runs/build-42-t01-1-fix-1): a conflict.");
+  });
+
+  it("says Merged while another review still waits, since nothing writes it again", () => {
+    const text = body(
+      pullSections([
+        ...reviewRun(),
+        event({
+          runId: "review-7-a2",
+          agent: "review",
+          task: null,
+          kind: "phase",
+          phase: "Review queued",
+          at: "2026-12-04T09:10:00Z",
+        }),
+      ]),
+    );
+    expect(alwaysLines(text).now).toContain("**Now:** Merged.");
   });
 
   it("shows each rebase run and the merge step, with their results", () => {

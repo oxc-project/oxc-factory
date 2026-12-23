@@ -36,7 +36,7 @@ import { NO_POLICY } from "../../policy.ts";
 import type { ReviewAgent } from "../../review/agent.ts";
 import { answerMarker } from "../../review/answer.ts";
 import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
-import { fixRoundPhase } from "../../status/events.ts";
+import { fixRoundPhase, REVIEW_QUEUED } from "../../status/events.ts";
 import { statusCommentMarker } from "../../status/owner.ts";
 import { TOOL_CALL_NUDGE } from "../../tool-choice.ts";
 import { fakeSandbox } from "../fakes/container.ts";
@@ -516,11 +516,130 @@ describe("a re-review of a fix round's head", () => {
     expect(body).toContain(
       `- [F\u200bix round 1](${website}/agents/build/runs/${FIX_RUN}): the review's findings.`,
     );
-    expect(body).toContain("#### Rebase and merge");
-    expect(body).toContain(
-      `- Merge ([review run](${website}/agents/review/runs/${reviewRunId(trigger(STATUS_HEAD))})): not merged: the factory does not merge it.`,
-    );
+    // The review made no merge step, so no line claims one.
+    expect(body).not.toContain("#### Rebase and merge");
     expect(body).not.toContain("### Plan");
+  }, 120_000);
+
+  it("ends the waiting line of a review that finds the pull request a draft", async () => {
+    const DRAFT_HEAD = "a3".repeat(20);
+    await seedRepository(DRAFT_HEAD);
+    fakeGitHub().seedPullRequest({
+      number: PR,
+      title: `Build ${TASK}`,
+      head: buildBranch(ISSUE, TASK),
+      headSha: DRAFT_HEAD,
+      draft: true,
+    });
+    const runId = reviewRunId(trigger(DRAFT_HEAD));
+    await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.recordStatusEvent({
+        runId,
+        agent: "review",
+        kind: "phase",
+        phase: REVIEW_QUEUED,
+        at: AT,
+      }),
+    );
+
+    const run = await start(trigger(DRAFT_HEAD), mockOutside);
+    await run.waitForStatus("complete");
+
+    expect(await run.output()).toMatchObject({ status: "skipped" });
+    const { runs } = await runInDurableObject(reviewAgent(), (agent: ReviewAgent) =>
+      agent.statusState(),
+    );
+    expect(runs.find((one) => one.runId === runId)).toMatchObject({ ended: true });
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) =>
+      comment.body.includes(marker),
+    );
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!.body).not.toContain("Review queued");
+  }, 120_000);
+
+  it("ends the line of a review whose merge step fails", async () => {
+    const FAILED_HEAD = "a4".repeat(20);
+    const head = await seedRepository(FAILED_HEAD, THREADS, FAILED_HEAD);
+    await seedApprovedBoard(FAILED_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: FAILED_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary:
+              "The fix round addressed every suggestion, and the change is right as it stands now: the note says why it exists, and it names the reader.",
+            findings: [],
+            previous: [],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+    const run = await start(trigger(FAILED_HEAD), async (m) => {
+      await mockOutside(m);
+      await m.mockStepResult(
+        { name: "post-review" },
+        { url: "https://github.com/x/y/pull/9", verdict: "approve", decision: { merge: true } },
+      );
+      await m.mockStepError({ name: "merge-check-1" }, new Error("GitHub is down"));
+    });
+    await run.waitForStatus("errored");
+
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? []).filter((comment) =>
+      comment.body.includes(marker),
+    );
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!.body).toContain("**Now:** Nothing is running.");
+    expect(statuses[0]!.body).toContain("approve ([review](https://github.com/x/y/pull/9)).");
+    expect(statuses[0]!.body).toContain("not merged: the run failed.");
+  }, 120_000);
+
+  it("finishes a review whose status writes fail or hang", async () => {
+    const UNWRITTEN_HEAD = "a5".repeat(20);
+    const head = await seedRepository(UNWRITTEN_HEAD, THREADS, UNWRITTEN_HEAD);
+    await seedApprovedBoard(UNWRITTEN_HEAD);
+    fakeSandbox().scriptPrepare({
+      headSha: head,
+      revisions: { [`refs/remotes/origin/pull/${PR}`]: UNWRITTEN_HEAD },
+    });
+    fakeModel().answer({
+      toolCalls: [
+        {
+          name: "think_final_answer",
+          args: {
+            verdict: "approve",
+            summary:
+              "The fix round addressed every suggestion, and the change is right as it stands now: the note says why it exists, and it names the reader.",
+            findings: [],
+            previous: [],
+            checks: ["vp run ready"],
+          },
+        },
+      ],
+    });
+    const run = await start(trigger(UNWRITTEN_HEAD), async (m) => {
+      await mockOutside(m);
+      await m.mockStepResult(
+        { name: "post-review" },
+        {
+          url: "https://github.com/x/y/pull/9",
+          verdict: "approve",
+          decision: { merge: false, reason: "a person merges it" },
+        },
+      );
+      await m.mockStepError({ name: "status-started" }, new Error("The step timed out"));
+      await m.mockStepError({ name: "status-end" }, new Error("The step timed out"));
+    });
+    await run.waitForStatus("complete");
+
+    expect(await run.output()).toMatchObject({ status: "reviewed" });
   }, 120_000);
 
   it("writes no status comment on a factory pull request that merged before its next review", async () => {

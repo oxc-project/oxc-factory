@@ -1254,6 +1254,9 @@ const CARRY_TURNS: readonly CarryTurnSteps[] = [
   },
 ];
 
+/** How long an advance may spend on its pull requests' status comments, in milliseconds. */
+const PULL_STATUSES_MS = 60_000;
+
 /**
  * One run of a direction issue's plan agent. A `plan` run (`plan: run` added) reads the
  * direction and the code, has the planner write a plan, checks it (`checkPlan()`), commits it
@@ -1412,7 +1415,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         minimized: written.minimized,
       });
       if (input.pulls !== undefined) {
-        await this.#writePullStatuses(github, ownLogins, botLogin, input.pulls);
+        // Bounded, so a request that hangs never spends the step's own time limit.
+        await Promise.race([
+          this.#writePullStatuses(github, ownLogins, botLogin, input.pulls),
+          scheduler.wait(PULL_STATUSES_MS),
+        ]);
       }
       return written.url;
     });

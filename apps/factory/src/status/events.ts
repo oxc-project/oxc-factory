@@ -134,6 +134,11 @@ export interface StatusRun {
   why: string | null;
   /** The merge step's result, or null. */
   merge: string | null;
+  /**
+   * The fix round this build run is, or null: kept once a boundary named it (`fixRoundOf()`), so a
+   * round is still one after it ended and after its boundaries left the bounded history.
+   */
+  round: number | null;
   /** When the owner first saw the run, or when it started. */
   startedAt: string;
   /** When its latest boundary happened. */
@@ -196,7 +201,10 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
  * storage stays bounded. An event that names no boundary changes nothing, and neither does one that
  * repeats the run's latest boundary (a retried step sends it again) or arrives after the run ended,
  * but the run's own end may update its result and revision, as a run that fails after it published
- * does.
+ * does. What a run recorded once (its verdict, its review, its merge, why it ran, ...) stays when a
+ * later boundary names none, so the queue ending the wait of a run that already ended (a redelivered
+ * webhook) never empties its line. A wait for a slot (`REVIEW_QUEUED`) comes before everything a run
+ * records, so one recorded after any of it changes nothing.
  */
 export function applyEvent(state: StatusState | null | undefined, event: StatusEvent): StatusState {
   const current = state ?? EMPTY_STATUS;
@@ -204,39 +212,41 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
   if (boundary === null) return current;
   const index = current.runs.findIndex((run) => run.runId === boundary.runId);
   const previous = current.runs[index] ?? null;
-  if (previous !== null) {
-    const ended = boundary.kind === "ended";
-    if (previous.ended && !ended) return current;
-    if (
-      previous.ended === ended &&
-      previous.phase === boundary.phase &&
-      previous.revision === boundary.revision &&
-      previous.result === boundary.result &&
-      previous.issue === boundary.issue &&
-      previous.verdict === boundary.verdict &&
-      previous.review === boundary.review &&
-      previous.why === boundary.why &&
-      previous.merge === boundary.merge
-    ) {
-      return current;
-    }
-  }
+  const ended = boundary.kind === "ended";
+  if (previous !== null && boundary.phase === REVIEW_QUEUED) return current;
+  if (previous !== null && previous.ended && !ended) return current;
+  const again = previous !== null && previous.ended;
   const run: StatusRun = {
     runId: boundary.runId,
     agent: boundary.agent,
-    task: boundary.task,
+    task: boundary.task ?? previous?.task ?? null,
     phase: boundary.phase,
-    ended: boundary.kind === "ended",
-    revision: boundary.revision,
-    result: boundary.result,
-    issue: boundary.issue,
-    verdict: boundary.verdict,
-    review: boundary.review,
-    why: boundary.why,
-    merge: boundary.merge,
+    ended,
+    revision: boundary.revision ?? (again ? previous.revision : null),
+    result: boundary.result ?? (again ? previous.result : null),
+    issue: boundary.issue ?? previous?.issue ?? null,
+    verdict: boundary.verdict ?? previous?.verdict ?? null,
+    review: boundary.review ?? previous?.review ?? null,
+    why: boundary.why ?? previous?.why ?? null,
+    merge: boundary.merge ?? previous?.merge ?? null,
+    round: fixRoundOf(boundary.phase) ?? previous?.round ?? null,
     startedAt: previous?.startedAt ?? boundary.at,
     at: boundary.at,
   };
+  if (
+    previous !== null &&
+    previous.ended === run.ended &&
+    previous.phase === run.phase &&
+    previous.revision === run.revision &&
+    previous.result === run.result &&
+    (previous.issue ?? null) === run.issue &&
+    (previous.verdict ?? null) === run.verdict &&
+    (previous.review ?? null) === run.review &&
+    (previous.why ?? null) === run.why &&
+    (previous.merge ?? null) === run.merge
+  ) {
+    return current;
+  }
   const runs =
     index === -1
       ? [...current.runs, run]
