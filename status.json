@@ -135,6 +135,12 @@
       "id": "t08",
       "pr": null,
       "reason": null,
+      "stale": {
+        "paths": [
+          "AGENTS.md"
+        ],
+        "pr": 420
+      },
       "state": "waiting"
     }
   ],
