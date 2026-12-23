@@ -6,7 +6,7 @@
     "findings": {
       "blocking": 0,
       "question": 1,
-      "reviews": 4,
+      "reviews": 5,
       "suggestion": 1,
       "unknown": 0
     },
@@ -80,7 +80,7 @@
       "id": "t04",
       "pr": 421,
       "reason": "someone else committed to its branch",
-      "review_counted": "56962a62d26fb97c5ce7d79746054bef5b862ed2",
+      "review_counted": "21f482ecfae309f87142c86f30f0751d65600b5a",
       "state": "needs-person"
     }
   ],
