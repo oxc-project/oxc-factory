@@ -27,7 +27,7 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
-import { promptTurn } from "../turn-prompt.ts";
+import { promptReportAgain, type ReportAsks } from "../report-again.ts";
 import type { TriageAgent } from "./agent.ts";
 import { openFastPathBoards } from "./boards.ts";
 import { handOffToPlan, loadIssue, setState } from "./issue.ts";
@@ -373,22 +373,34 @@ export class TriageWorkflow extends ThinkWorkflow<TriageAgent, Trigger> {
       return { core: read.core.text };
     });
 
-    const investigation = await promptTurn(step, this.agent, "investigate", {
-      prompt: investigatePrompt({
-        repo,
-        headSha,
-        skill: skills.core,
-        skillPath,
-        issue,
-        rules,
-        rerun:
-          kept !== null
-            ? { commenter: trigger.commenter ?? "", reportedAt: lastReportAt(issue.comments) }
-            : null,
-      }),
-      output: investigationSchema,
-      timeout: "90 minutes",
-    });
+    // The investigation, and a report the schema refuses or a turn that sends none asked for again
+    // in the same conversation: at most `REPORT_ASKS` times, each an `investigate-ask-<n>` turn of
+    // its own with its own limit. The counter is this phase's, created once for the run, so every
+    // ask counts toward the same two; a replay rebuilds it, which is why the names stay the same.
+    const asks: ReportAsks = { asked: 0 };
+    const investigation = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      "investigate",
+      {
+        prompt: investigatePrompt({
+          repo,
+          headSha,
+          skill: skills.core,
+          skillPath,
+          issue,
+          rules,
+          rerun:
+            kept !== null
+              ? { commenter: trigger.commenter ?? "", reportedAt: lastReportAt(issue.comments) }
+              : null,
+        }),
+        output: investigationSchema,
+        timeout: "90 minutes",
+      },
+      asks,
+    );
     await step.do("record-investigation", async () => {
       log("investigation", { runId, ...investigation });
     });
