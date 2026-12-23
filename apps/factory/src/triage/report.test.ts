@@ -732,6 +732,18 @@ describe("shownSummary", () => {
     expect(shownSummary(`file.rs:12 and v1.2 are broken. ${filler}`).text).toBe(
       "file.rs:12 and v1.2 are broken.",
     );
+    expect(shownSummary(`Good first. Then file.rs:12 and v1.2 ${filler}`).text).toBe("Good first.");
+  });
+
+  it("ends no sentence at a list number or an abbreviation", () => {
+    const words = Array.from({ length: 70 }, (_, index) => `word${index}`);
+    const filler = words.join(" ");
+    for (const lead of ["1.", "It fails for e.g.", "It fails, i.e.", "Rolldown vs.", "See cf."]) {
+      const shown = shownSummary(`${lead} ${filler}`);
+      const fit = MAX_SUMMARY_WORDS - lead.split(" ").length;
+      expect(shown.text).toBe(`${lead} ${words.slice(0, fit).join(" ")}…`);
+    }
+    expect(shownSummary(`1. First step.\n2. ${filler}`).text).toBe("1. First step.");
   });
 });
 
@@ -777,6 +789,16 @@ describe("renderComment", () => {
       "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml)",
     );
     expect(body).not.toContain("](.github/");
+  });
+
+  it("keeps prose that starts with a type as prose, beside a closed fence", () => {
+    const code = "```rust\nlet x: Vec<u8> = y;\n```";
+    for (const line of ["<T> is wrong here:", "- <T> is wrong here:"]) {
+      const { folded } = splitFolded(
+        rendered({ investigation: investigation({ rootCause: `The type\n${line}\n\n${code}` }) }),
+      );
+      expect(folded).toContain(`The type\n${line.replace("<", "&lt;")}\n\n${code}`);
+    }
   });
 
   it("asks the reporter's questions in full, in the visible part", () => {

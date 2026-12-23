@@ -438,7 +438,7 @@ export interface ShownSummary {
  * The summary as the comment shows it: its words up to `MAX_SUMMARY_WORDS`, cut after the last
  * whole sentence that fits. When the first sentence alone is too long, the cut falls at a word,
  * with `…`. A sentence ends only where whitespace or the end of the text follows its full stop,
- * so `file.rs:12` and `v1.2` end none.
+ * so `file.rs:12` and `v1.2` end none, and neither do a list number or an abbreviation.
  */
 export function shownSummary(summary: string): ShownSummary {
   const text = summary.trim();
@@ -457,13 +457,20 @@ export function shownSummary(summary: string): ShownSummary {
   return { text: `${text.slice(0, last.end)}…`, cut: true };
 }
 
-/** Where a sentence in `text` ends: after a full stop that whitespace or the text's end follows. */
+/** Text that ends with a list item's number (`1.`) or an abbreviation, whose full stop ends no sentence. */
+const NOT_SENTENCE_END = /(?:^|\n)[ \t]*\d{1,9}\.$|(?:^|[^A-Za-z.])(?:e\.g|i\.e|vs|cf)\.$/i;
+
+/**
+ * Where a sentence in `text` ends: after a full stop that whitespace or the text's end follows,
+ * unless it belongs to a list number or an abbreviation (`NOT_SENTENCE_END`).
+ */
 function sentenceEnds(text: string): number[] {
   const ends: number[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== ".") continue;
     const after = text[i + 1];
-    if (after === undefined || /\s/.test(after)) ends.push(i + 1);
+    if (after !== undefined && !/\s/.test(after)) continue;
+    if (!NOT_SENTENCE_END.test(text.slice(0, i + 1))) ends.push(i + 1);
   }
   return ends;
 }
@@ -481,7 +488,10 @@ const FENCE_LINE = /^[ \t]*(?:```|~~~)/m;
  */
 function escapedProse(text: string): string {
   if (!FENCE_LINE.test(text)) return noHtml(text);
-  const blocks = fencedBlocks(text, true);
+  // `noHtml()` escapes every `<` outside a fence, so none can start an HTML block there. Hiding
+  // them keeps `fencedBlocks()` from calling the fences uncertain over prose such as `<T> is
+  // wrong`. One character replaces one, so the offsets still fit `text`.
+  const blocks = fencedBlocks(text.replaceAll("<", "x"), true);
   if (blocks === null) return fence(text);
   let out = "";
   let at = 0;
