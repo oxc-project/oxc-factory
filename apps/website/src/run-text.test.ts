@@ -196,6 +196,14 @@ describe("runText", () => {
     expect(runText("r", { run, logs, truncated: false }, true)).toContain(long);
   });
 
+  test("prints an event whose field holds a quoted secret, redacted", () => {
+    const note = 'curl -H "Authorization: Bearer abc" x\nghs_0123456789abcdefghij';
+    const logs = [toLogEntry(event({ event: "report", runId: "r", note }), "r")!];
+    const text = runText("r", { run: RUN, logs, truncated: false }, true);
+    expect(text).toContain("Bearer [redacted]");
+    expect(text).not.toContain("ghs_");
+  });
+
   test("marks a step that never finished in an ended run, and a missing exit code", () => {
     const steps = [{ ...RUN.steps[0]!, success: null }];
     const logs = [toLogEntry(event({ event: "exec", runId: "r", argv: ["x"] }), "r")!];

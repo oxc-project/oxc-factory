@@ -4,6 +4,7 @@
  * from client code.
  */
 import { env } from "void/env";
+import { withoutAccount } from "../redact.ts";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -34,9 +35,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API}${path}`, { ...init, headers });
   const body = (await response.json().catch(() => null)) as Envelope<T> | null;
   if (!response.ok || !body?.success) {
-    const detail = body?.errors?.map((e) => e.message).join("; ") || `HTTP ${response.status}`;
+    const detail = withoutAccount(
+      body?.errors?.map((e) => e.message).join("; ") || `HTTP ${response.status}`,
+    );
     throw new CloudflareApiError(
-      `Cloudflare API ${init.method ?? "GET"} ${path}: ${detail}`,
+      `Cloudflare API ${init.method ?? "GET"} ${withoutAccount(path)}: ${detail}`,
       response.status,
       detail,
     );

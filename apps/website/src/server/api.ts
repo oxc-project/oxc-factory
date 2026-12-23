@@ -1,6 +1,8 @@
 /**
- * The read-only API, behind Cloudflare Access (pages are public): an agent's runs, and a
- * run's steps and log, the same data the pages show. Server-only.
+ * The read-only API: an agent's runs, and a run's steps and log, the same data the pages show.
+ * The pages and these routes are both public (Void Cloud protects a whole project or nothing, so
+ * there is no Access application to put in front of one of them), and it serves only the fields
+ * `../run-view.ts` lists as safe to publish. Server-only.
  *
  * `?format=text` answers in plain text like `apps/factory/scripts/logs.ts` (`&verbose=1` keeps
  * whole command output); anything else answers in JSON. Logs carry untrusted text (issue and

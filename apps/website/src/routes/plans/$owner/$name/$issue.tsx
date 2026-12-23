@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useAutoRefresh } from "../../../../components/auto-refresh.ts";
 import { formatDateTime, formatDuration } from "../../../../format.ts";
+import { runPath } from "../../../../links.ts";
 import { boardState, measureFacts } from "../../../../plan-board.ts";
 import type { BoardView, MeasuresView, QuestionView, TaskView } from "../../../../plan-board.ts";
 import { getBoard } from "../../../../server/plans.ts";
@@ -82,13 +83,9 @@ function BoardPage() {
           <dt>Planned</dt>
           <dd>
             {formatDateTime(view.plannedAt)} by{" "}
-            <Link
-              to="/agents/$agent/runs/$runId"
-              params={{ agent: "plan", runId: view.planRun }}
-              className="mono"
-            >
+            <a href={runPath("plan", view.planRun)} className="mono">
               {view.planRun}
-            </Link>{" "}
+            </a>{" "}
             from <span className="mono">{short(view.baseSha)}</span>
           </dd>
         </div>
@@ -285,12 +282,7 @@ function TasksTable({ view }: { view: BoardView }) {
                   ? task.status.runs.map((run, i) => (
                       <span key={run}>
                         {i > 0 ? ", " : null}
-                        <Link
-                          to="/agents/$agent/runs/$runId"
-                          params={{ agent: "build", runId: run }}
-                        >
-                          {run.slice(run.lastIndexOf("-a") + 1)}
-                        </Link>
+                        <a href={runPath("build", run)}>{run.slice(run.lastIndexOf("-a") + 1)}</a>
                       </span>
                     ))
                   : "—"}
