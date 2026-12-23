@@ -21,6 +21,9 @@ const OPTIONS: ThinkPromptOptions<typeof reportSchema> = {
   timeout: "60 minutes",
 };
 
+/** The run the turns belong to, which the warning names. */
+const RUN_ID = "run-1";
+
 /** The entries `console.warn` got, as the factory logs them. */
 let warnings: Record<string, unknown>[] = [];
 
@@ -141,7 +144,9 @@ describe("promptReportAgain", () => {
     });
     const agent = fakeAgent();
     const asks: ReportAsks = { asked: 0 };
-    await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, asks)).resolves.toEqual(GOOD);
+    await expect(
+      promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, asks),
+    ).resolves.toEqual(GOOD);
     // The base turn, then one ask of its own, through `promptTurn()`.
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1"]);
     expect(fake.ran).toEqual(["plan-turn-start", "plan-invalid", "plan-ask-1-turn-start"]);
@@ -160,7 +165,7 @@ describe("promptReportAgain", () => {
       if (name === "plan") throw invalidReport();
       return GOOD;
     });
-    await promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, { asked: 0 });
+    await promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, { asked: 0 });
     const ask = String(fake.prompts[1]?.options.prompt);
     // The schema's own words: the field and the values it allows.
     expect(ask).toContain("status: one of draft, done");
@@ -170,7 +175,9 @@ describe("promptReportAgain", () => {
     expect(ask).toContain("Send the whole report again");
     // The warning names the same fields the ask does.
     const entry = warnings.find((logged) => logged.event === "report-invalid");
-    expect(entry?.turn).toBe("plan");
+    // The run page shows only entries that carry its run's id.
+    expect(entry?.runId).toBe(RUN_ID);
+    expect(entry?.step).toBe("plan");
     expect(entry?.fields).toBe("status: one of draft, done");
     expect(ask).toContain(String(entry?.fields));
   });
@@ -180,7 +187,7 @@ describe("promptReportAgain", () => {
       if (name === "plan") throw invalidReport();
       return GOOD;
     });
-    await promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, { asked: 0 });
+    await promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, { asked: 0 });
     expect(fake.prompts[1]?.options).toMatchObject({
       output: reportSchema,
       timeout: "20 minutes",
@@ -195,7 +202,7 @@ describe("promptReportAgain", () => {
       throw errors[turn++];
     });
     await expect(
-      promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, { asked: 0 }),
+      promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, { asked: 0 }),
     ).rejects.toBe(errors[2]);
     expect(REPORT_ASKS).toBe(2);
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1", "plan-ask-2"]);
@@ -217,7 +224,9 @@ describe("promptReportAgain", () => {
     });
     const agent = fakeAgent({ "sub-1": { kind: "no-output" } });
     const asks: ReportAsks = { asked: 0 };
-    await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, asks)).resolves.toEqual(GOOD);
+    await expect(
+      promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, asks),
+    ).resolves.toEqual(GOOD);
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1"]);
     expect(fake.ran).toEqual(["plan-turn-start", "plan-ended", "plan-ask-1-turn-start"]);
     expect(agent.read).toEqual(["sub-1"]);
@@ -238,9 +247,9 @@ describe("promptReportAgain", () => {
       "sub-2": { kind: "no-output" },
       "sub-3": { kind: "no-output" },
     });
-    await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, { asked: 0 })).rejects.toBe(
-      errors[2],
-    );
+    await expect(
+      promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, { asked: 0 }),
+    ).rejects.toBe(errors[2]);
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1", "plan-ask-2"]);
     expect(fake.ran).toEqual([
       "plan-turn-start",
@@ -266,9 +275,9 @@ describe("promptReportAgain", () => {
       events,
     );
     vi.mocked(console.warn).mockImplementation(() => events.push("warning"));
-    await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, { asked: 0 })).rejects.toBe(
-      secondEnded,
-    );
+    await expect(
+      promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, { asked: 0 }),
+    ).rejects.toBe(secondEnded);
     // The warning is one step's own work, so a replay logs it once and shows the same fields.
     expect(hasRun(events, ["step plan-invalid start", "warning", "step plan-invalid end"])).toBe(
       true,
@@ -290,7 +299,9 @@ describe("promptReportAgain", () => {
     });
     const agent = fakeAgent({ "sub-1": "unreadable" });
     const asks: ReportAsks = { asked: 0 };
-    await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, asks)).rejects.toBe(error);
+    await expect(promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, asks)).rejects.toBe(
+      error,
+    );
     expect(turnNames(fake)).toEqual(["plan"]);
     expect(fake.ran).toEqual(["plan-turn-start", "plan-ended"]);
     expect(agent.read).toEqual(["sub-1"]);
@@ -318,7 +329,9 @@ describe("promptReportAgain", () => {
       });
       const agent = fakeAgent({ "sub-1": { kind: "no-output" } });
       const asks: ReportAsks = { asked: 0 };
-      await expect(promptReportAgain(fake.step, agent, "plan", OPTIONS, asks)).rejects.toBe(error);
+      await expect(promptReportAgain(fake.step, agent, RUN_ID, "plan", OPTIONS, asks)).rejects.toBe(
+        error,
+      );
       expect(turnNames(fake)).toEqual(["plan"]);
       expect(fake.ran).toEqual(["plan-turn-start"]);
       expect(agent.read).toEqual([]);
@@ -334,7 +347,7 @@ describe("promptReportAgain", () => {
     const asks: ReportAsks = { asked: 0 };
     const hook = vi.fn(async () => true);
     await expect(
-      promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, asks, hook),
+      promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, asks, hook),
     ).rejects.toBe(error);
     expect(hook).toHaveBeenCalledTimes(1);
     expect(turnNames(fake)).toEqual(["plan"]);
@@ -351,9 +364,9 @@ describe("promptReportAgain", () => {
     });
     const asks: ReportAsks = { asked: 0 };
     const hook = vi.fn(async () => false);
-    await promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, asks, hook);
+    await promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, asks, hook);
     // The fix turn's first ask is the phase's second, and named for the turn the caller passed.
-    await promptReportAgain(fake.step, fakeAgent(), "fix-plan", OPTIONS, asks, hook);
+    await promptReportAgain(fake.step, fakeAgent(), RUN_ID, "fix-plan", OPTIONS, asks, hook);
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1", "fix-plan", "fix-plan-ask-2"]);
     expect(asks.asked).toBe(2);
     expect(hook).toHaveBeenCalledTimes(2);
@@ -370,12 +383,12 @@ describe("promptReportAgain", () => {
       throw fixError;
     });
     const asks: ReportAsks = { asked: 0 };
-    await promptReportAgain(fake.step, fakeAgent(), "plan", OPTIONS, asks);
+    await promptReportAgain(fake.step, fakeAgent(), RUN_ID, "plan", OPTIONS, asks);
     expect(asks.asked).toBe(2);
     // Both asks are spent, so the fix turn's own error stands.
-    await expect(promptReportAgain(fake.step, fakeAgent(), "fix-plan", OPTIONS, asks)).rejects.toBe(
-      fixError,
-    );
+    await expect(
+      promptReportAgain(fake.step, fakeAgent(), RUN_ID, "fix-plan", OPTIONS, asks),
+    ).rejects.toBe(fixError);
     expect(turnNames(fake)).toEqual(["plan", "plan-ask-1", "plan-ask-2", "fix-plan"]);
     expect(asks.asked).toBe(2);
   });

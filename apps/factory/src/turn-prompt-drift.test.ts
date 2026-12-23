@@ -157,7 +157,8 @@ describe("the turn helper's drift guard", () => {
 
   it("accepts a workflow that calls only the report-again helper, and no direct prompt", () => {
     // A turn the new helper runs: `promptTurn()` is inside the helper, so the call is enough.
-    const again = 'const report = await promptReportAgain(step, this.agent, "plan", options);';
+    const again =
+      'const report = await promptReportAgain(step, this.agent, runId, "plan", options, asks);';
     expect(usesTurnHelper(again)).toBe(true);
     expect(directPrompts(again)).toEqual([]);
     // A turn the helper does not run, and a direct call, are still refused.

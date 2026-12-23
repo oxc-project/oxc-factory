@@ -82,12 +82,14 @@ type AskReason =
 /**
  * One agent turn, `step.prompt` step `name`, through `promptTurn()`, asked again in the same
  * conversation when its report does not match `options.output` or it sent none: its report. The
+ * `runId` is the run the warning is logged for, which is what puts it on the run's page. The
  * phase's `asks` counter bounds the asks, `beforeAsk` may stop one, and any other ending, or a
  * failure with both asks spent, is rethrown as it came.
  */
 export async function promptReportAgain<Schema extends ZodObject>(
   step: ThinkWorkflowStep,
   agent: ReportAgainAgent,
+  runId: string,
   name: string,
   options: ThinkPromptOptions<Schema>,
   asks: ReportAsks,
@@ -107,7 +109,7 @@ export async function promptReportAgain<Schema extends ZodObject>(
     } catch (caught) {
       error = caught;
     }
-    const reason = await askReason(step, agent, turn, error, options.output);
+    const reason = await askReason(step, agent, runId, turn, error, options.output);
     if (reason === null) throw error;
     // Both asks spent, or the hook says an ask is pointless (a lost sandbox): the error stands.
     if (asks.asked >= REPORT_ASKS || (await beforeAsk())) throw error;
@@ -125,6 +127,7 @@ export async function promptReportAgain<Schema extends ZodObject>(
 async function askReason(
   step: ThinkWorkflowStep,
   agent: ReportAgainAgent,
+  runId: string,
   turn: string,
   error: unknown,
   schema: ZodObject,
@@ -139,7 +142,7 @@ async function askReason(
     const fields = await step.do(`${turn}-invalid`, async () => {
       const issues = readSchemaIssues(cause, schema, SCHEMA_ISSUES_NAMED);
       const rendered = renderSchemaIssues(issues);
-      log("report-invalid", { turn, fields: rendered, unnamed: issues.more }, "warn");
+      log("report-invalid", { runId, step: turn, fields: rendered, unnamed: issues.more }, "warn");
       return rendered;
     });
     return { kind: "invalid", fields };
@@ -170,7 +173,7 @@ function askPrompt(reason: AskReason): string {
       ? "The schema refused the report as a whole."
       : `These fields were wrong:\n${reason.fields}`;
   return [
-    "Your report did not match the schema the factory reads, so it was refused.",
+    "Your report did not match the schema the factory reads, so it was refused and is not kept.",
     fields,
     "Send the whole report again with the report tool: every field the schema asks for, not only these.",
   ].join("\n");
