@@ -52,18 +52,19 @@
       "state": "merged"
     },
     {
-      "attempt": 1,
+      "attempt": 0,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
-      "failures": 1,
+      "failures": 0,
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
       "head": null,
       "id": "t03",
       "pr": null,
-      "reason": "build attempt 1 failed in a way a retry cannot change",
-      "state": "failed"
+      "reason": null,
+      "run_key": "4204ca4b17da39bafa44ce283e56de5d8aa5bf08",
+      "state": "needs-confirm"
     },
     {
       "attempt": 0,
@@ -105,7 +106,8 @@
       "id": "t06",
       "pr": null,
       "reason": null,
-      "state": "waiting"
+      "run_key": "4204ca4b17da39bafa44ce283e56de5d8aa5bf08",
+      "state": "needs-confirm"
     },
     {
       "attempt": 0,
