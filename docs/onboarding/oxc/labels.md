@@ -1,6 +1,6 @@
 # The `triage:` labels to create on oxc
 
-The factory sets one of these state labels on an issue at the start and end of every triage run, and removes any other `triage:` label it finds on that issue. Only a maintainer adds `triage: skip`; the factory never sets it and never removes it.
+The factory sets one of these state labels on an issue at the start and end of a triage run, and removes any other `triage:` label it finds on that issue. A run that a plain comment started (`any_comment`) sets none at its start, and changes nothing when the comments add nothing new. Only a maintainer adds `triage: skip`; the factory never sets it and never removes it.
 
 | Label                    | Color    | Description                                                              |
 | ------------------------ | -------- | ------------------------------------------------------------------------ |
