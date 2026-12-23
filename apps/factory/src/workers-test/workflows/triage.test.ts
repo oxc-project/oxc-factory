@@ -275,7 +275,7 @@ describe("the triage Workflow", () => {
       expect(labels).toContain("plan: ready");
       expect(labels).not.toContain("plan: approved");
       const bodies = issue?.comments.map((comment) => comment.body).join("\n") ?? "";
-      expect(bodies).toContain("#### Hand-off");
+      expect(bodies).toContain("I handed it to the factory's plan agent");
       expect(bodies).toContain(
         "adding `plan: approved` to this issue has the build agent build it",
       );
@@ -941,7 +941,7 @@ describe("the triage Workflow", () => {
           .issue(ISSUE)
           ?.comments.map((comment) => comment.body)
           .join("\n") ?? "";
-      expect(bodies).toContain("This repository's config builds such a bug");
+      expect(bodies).toContain("this repository's config approves that board");
 
       // The plan run recorded the hand-off's own approval, and its reconcile started the build.
       await planRun.waitForStatus("complete");

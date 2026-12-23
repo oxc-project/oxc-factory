@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { agentMarkdown, fence, inlineCode } from "../markdown.ts";
+import { agentMarkdown, fence, fencedBlocks, inlineCode } from "../markdown.ts";
 import type { IssueComment } from "./context.ts";
+import { noHtml } from "../plan/report.ts";
 import type { BugHandOff } from "../plan/webhook.ts";
 import { withinPattern } from "../policy.ts";
 import { STATE_LABELS, type TriageState } from "./labels.ts";
@@ -93,6 +94,8 @@ export type OwnerOutcome =
   | { status: "assigned"; owners: string[] }
   /** Someone assigned the issue already; the factory leaves assignees alone then. */
   | { status: "already-assigned" }
+  /** The repository's config turns assignment off, so nobody was assigned. */
+  | { status: "assignment-off" }
   | { status: "no-owner" };
 
 /** Whether the investigation is solid enough to hand the bug to the plan agent. */
@@ -420,75 +423,148 @@ export interface CommentInput {
   shadow?: ShadowRecord | null;
 }
 
+/** Most words of the summary the comment shows before it folds the rest away. */
+export const MAX_SUMMARY_WORDS = 60;
+
+/** The summary the comment shows, and whether the whole one is folded below it. */
+export interface ShownSummary {
+  /** The summary as the visible part shows it. */
+  text: string;
+  /** Whether it was cut, so the folded section carries the whole of it. */
+  cut: boolean;
+}
+
+/**
+ * The summary as the comment shows it: its words up to `MAX_SUMMARY_WORDS`, cut after the last
+ * whole sentence that fits. When the first sentence alone is too long, the cut falls at a word,
+ * with `…`. A sentence ends only where whitespace or the end of the text follows its full stop,
+ * so `file.rs:12` and `v1.2` end none.
+ */
+export function shownSummary(summary: string): ShownSummary {
+  const text = summary.trim();
+  const words = [...text.matchAll(/\S+/g)].map((word) => ({
+    start: word.index,
+    end: word.index + word[0].length,
+  }));
+  if (words.length <= MAX_SUMMARY_WORDS) return { text, cut: false };
+  let fit = 0;
+  for (const end of sentenceEnds(text)) {
+    if (words.filter((word) => word.end <= end).length > MAX_SUMMARY_WORDS) break;
+    fit = end;
+  }
+  if (fit > 0) return { text: text.slice(0, fit).trimEnd(), cut: true };
+  const last = words[MAX_SUMMARY_WORDS - 1]!;
+  return { text: `${text.slice(0, last.end)}…`, cut: true };
+}
+
+/** Where a sentence in `text` ends: after a full stop that whitespace or the text's end follows. */
+function sentenceEnds(text: string): number[] {
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== ".") continue;
+    const after = text[i + 1];
+    if (after === undefined || /\s/.test(after)) ends.push(i + 1);
+  }
+  return ends;
+}
+
+/** A line that may open a code fence, as `prose()` in the plan report reads it. */
+const FENCE_LINE = /^[ \t]*(?:```|~~~)/m;
+
+/**
+ * Agent prose with every `<` outside a fenced code block escaped (`noHtml()`), so it can neither
+ * close the comment's folded section nor swallow the footer. Text inside a fence keeps its `<` as
+ * written, so `Vec<u8>` in a closed ```rust block stays as it is. Where the fences are uncertain
+ * (`fencedBlocks()` answers none: an unclosed, indented, nested or `~~~` one, and a cut that
+ * leaves one open), the whole text becomes one `fence()` block, as `prose()` does in the plan
+ * report.
+ */
+function escapedProse(text: string): string {
+  if (!FENCE_LINE.test(text)) return noHtml(text);
+  const blocks = fencedBlocks(text, true);
+  if (blocks === null) return fence(text);
+  let out = "";
+  let at = 0;
+  for (const [start, end] of blocks) {
+    out += noHtml(text.slice(at, start)) + text.slice(start, end);
+    at = end;
+  }
+  return out + noHtml(text.slice(at));
+}
+
+/** The folded section's first line, which says what a reader finds inside. */
+const FOLDED_SUMMARY = "<details><summary>Evidence and reasoning</summary>";
+
+/**
+ * The comment: the headline, a summary of at most `MAX_SUMMARY_WORDS` words, the status line, one
+ * sentence each on what the factory did, what the issue may duplicate and the next step, and the
+ * reporter's questions in full. The full summary when it was cut, the reproduction, its evidence,
+ * the root cause and the reasons behind the recommendation and the label go into one folded
+ * section, so the comment reads in seconds and the evidence is one click away. Agent text is
+ * escaped there (`escapedProse()`), so it can neither close the section nor swallow the footer.
+ */
 export function renderComment(input: CommentInput): string {
   const { investigation: inv, handOff } = input;
   const agentText = (text: string) =>
-    agentMarkdown(text, input.repo, input.headSha, { comment: true });
-  // For text the comment puts at the start of a line, after a blank line.
-  const agentBlock = (text: string) =>
-    agentMarkdown(text, input.repo, input.headSha, { comment: true, startsLine: true });
-  const lines: string[] = [commentMarker(input.runId)];
-  lines.push(`### Triage: ${HEADLINES[input.state]}`, "", agentBlock(inv.summary.trim()), "");
+    escapedProse(
+      agentMarkdown(text, input.repo, input.headSha, { comment: true, startsLine: true }),
+    );
+  const summary = shownSummary(inv.summary);
   const finding = isFeature(inv)
     ? `**Recommendation:** ${inv.feature.recommendation}`
     : `**Reproduction:** ${inv.reproduction.status}`;
-  lines.push(
+  const next = nextStep(inv, input.state);
+  const blocks: string[] = [
+    `### Triage: ${HEADLINES[input.state]}`,
+    agentText(summary.text),
     `**Kind:** ${KIND_NAMES[inv.kind]} · ${finding} · **Confidence:** ${inv.confidence} · **Label:** \`${STATE_LABELS[input.state].name}\``,
-  );
+  ];
 
-  if (inv.reproduction.steps.trim()) {
-    lines.push("", "#### Reproduction", "", agentBlock(inv.reproduction.steps.trim()));
-  }
-  if (inv.reproduction.evidence.trim()) {
-    lines.push(
-      "",
-      "<details><summary>Output</summary>",
-      "",
-      fence(inv.reproduction.evidence, "text"),
-      "",
-      "</details>",
-    );
-  }
-  if (inv.rootCause.trim()) {
-    lines.push("", "#### Root cause", "", agentBlock(inv.rootCause.trim()));
-  }
-  if (input.duplicateOf !== null) {
-    lines.push("", "#### Possible duplicate", "", `This may duplicate #${input.duplicateOf}.`);
-  }
-
-  if (isFeature(inv)) {
-    lines.push("", "#### Recommendation", "");
-    lines.push(agentBlock(inv.feature.rationale.trim()) || "_No reasons given._");
-    lines.push("", "#### Owner", "", renderOwners(input.owners));
-  } else if (handOff !== null) {
-    lines.push("", "#### Hand-off", "", renderHandOff(handOff));
-  } else if (input.shadow) {
-    lines.push("", "#### Hand-off", "", renderShadow(input.shadow));
-  }
+  // One sentence each: what the factory did with the issue, what it may duplicate, and the one
+  // step a writer can take. A shadow run's report is for the log, and stays visible in full.
+  if (input.shadow) blocks.push(renderShadow(input.shadow));
+  else if (isFeature(inv)) blocks.push(renderOwners(input.owners));
+  else if (handOff !== null) blocks.push(renderHandOff(handOff));
+  if (input.duplicateOf !== null) blocks.push(`This may duplicate #${input.duplicateOf}.`);
+  if (next !== null) blocks.push(nextStepText(next));
 
   if (inv.reproduction.status === "needs-info" && inv.questions.length > 0) {
-    lines.push("", "#### What I need", "");
-    for (const question of inv.questions) lines.push(`- ${agentText(question.trim())}`);
-    lines.push("", "Reply on this issue and I'll try again.");
-  }
-
-  // The suggestion comes last, after the reasons: it names a label only a writer can add.
-  const next = nextStep(inv, input.state);
-  if (next !== null) {
-    lines.push(
-      "",
-      "#### Next step",
-      "",
-      `${agentText(next.reason)} To have the factory build it, a writer adds \`${next.label}\` to this issue. Only a writer can add it: I suggest the label, and never add a \`plan:\` or \`implement:\` label myself.`,
+    blocks.push(
+      [
+        "#### What I need",
+        ...inv.questions.map((question) => agentText(question.trim())),
+        "Reply on this issue and I'll try again.",
+      ].join("\n\n"),
     );
   }
 
-  lines.push(
-    "",
+  // The evidence and the reasons, one click away.
+  const folded: string[] = [];
+  if (summary.cut) folded.push("#### Full summary", agentText(inv.summary.trim()));
+  if (inv.reproduction.steps.trim()) {
+    folded.push("#### Reproduction", agentText(inv.reproduction.steps.trim()));
+  }
+  if (inv.reproduction.evidence.trim()) {
+    folded.push("#### Output", fence(inv.reproduction.evidence, "text"));
+  }
+  if (inv.rootCause.trim()) folded.push("#### Root cause", agentText(inv.rootCause.trim()));
+  if (isFeature(inv)) {
+    const rationale = inv.feature.rationale.trim();
+    folded.push("#### Reasons", rationale ? agentText(rationale) : "_No reasons given._");
+  }
+  if (next !== null) folded.push("#### Why this label", agentText(next.reason));
+  if (folded.length > 0) blocks.push([FOLDED_SUMMARY, ...folded, "</details>"].join("\n\n"));
+
+  blocks.push(
     "---",
     `<sub>Automated triage by the oxc-factory **triage** agent at ${input.headSha.slice(0, 7)}, run \`${input.runId}\`. It is a language model and can be wrong. Maintainers can rerun it by commenting \`/triage\`.</sub>`,
   );
-  return lines.join("\n");
+  return [commentMarker(input.runId), ...blocks].join("\n\n");
+}
+
+/** The visible next-step line: the label a writer adds, and that only a writer adds it. */
+function nextStepText(next: NextStep): string {
+  return `To have the factory build it, a writer adds \`${next.label}\` to this issue, and only a writer can add it: I suggest the label, and never add a \`plan:\` or \`implement:\` label myself.`;
 }
 
 /** Whether the comment reports a feature recommendation instead of a fix. */
@@ -496,15 +572,15 @@ function isFeature(investigation: Investigation): boolean {
   return investigation.kind === "feature";
 }
 
-/** The comment's hand-off section: what was handed over, and what starts the build. */
+/** The comment's hand-off line: what was handed over, and what starts the build. */
 export function renderHandOff(handOff: HandOff): string {
   if (handOff.status === "not-handed-off") {
     return `I did not hand it to the plan agent: ${handOff.reason}.`;
   }
   if (handOff.approved) {
-    return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. This repository's config builds such a bug without waiting for a writer's approval, so the hand-off approves the board it writes: the build agent builds it, the review agent reviews its pull request, and a person still merges it.";
+    return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue: this repository's config approves that board, so the build agent builds it, the review agent reviews its pull request, and a person still merges it.";
   }
-  return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue. The board waits for a writer: adding `plan: approved` to this issue has the build agent build it, and the review agent reviews its pull request.";
+  return "I handed it to the factory's plan agent, which writes a one-task board for the fix on this issue: the board waits for a writer, so adding `plan: approved` to this issue has the build agent build it and the review agent review its pull request.";
 }
 
 /**
@@ -561,15 +637,20 @@ export function renderShadow(record: ShadowRecord): string {
     .join(" ");
 }
 
-/** Owners are logins from CODEOWNERS, not agent text, and are left unlinked: assigning notifies them. */
+/**
+ * Who decides the request, in one sentence. Owners are logins from CODEOWNERS, not agent text, and
+ * are left unlinked: assigning notifies them.
+ */
 function renderOwners(owners: OwnerOutcome | null): string {
   switch (owners?.status) {
     case "assigned": {
       const plural = owners.owners.length > 1;
-      return `I assigned it to ${owners.owners.map((owner) => inlineCode(owner, { comment: true })).join(", ")}, the code owner${plural ? "s" : ""} of what it would change, to decide whether to take it. This recommendation is not a decision.`;
+      return `I assigned it to ${owners.owners.map((owner) => inlineCode(owner, { comment: true })).join(", ")}, the code owner${plural ? "s" : ""} of what it would change, to decide whether to take it.`;
     }
     case "already-assigned":
-      return "It already has an assignee, so I left its assignees alone. This recommendation is not a decision.";
+      return "It already has an assignee, so I left its assignees alone.";
+    case "assignment-off":
+      return "This repository's config turns assignment off, so a maintainer decides.";
     default:
       return "No code owner who can push owns what it would change (see `CODEOWNERS`), so a maintainer decides.";
   }
