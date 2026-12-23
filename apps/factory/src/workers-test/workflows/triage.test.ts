@@ -71,6 +71,26 @@ const NOT_REPRODUCED: Investigation = {
   reproduction: { ...INVESTIGATION.reproduction, status: "not-reproduced" },
 };
 
+/**
+ * The investigation the fake model returns for a feature request: a recommendation, the file the
+ * feature would change, and the label a writer should add next.
+ */
+const FEATURE: Investigation = {
+  ...INVESTIGATION,
+  kind: "feature",
+  summary: "The logs script should print a summary line when a dry run ends.",
+  reproduction: { status: "not-applicable", steps: "", evidence: "" },
+  rootCause: "",
+  bug: { files: [] },
+  feature: {
+    recommendation: "accept",
+    rationale: "It fits what the script is for.",
+    paths: ["apps/factory/scripts/logs.ts"],
+    suggestion: "implement",
+    suggestionReason: "It is one file's change.",
+  },
+};
+
 /** A phrase of the investigation's prompt, which the turn's first model call carries. */
 const INVESTIGATE = "Investigate it as the skill says";
 
@@ -104,7 +124,10 @@ const SKILL_FILES = {
  * there, so load-issue reads it and the skills are read at it, with prepare scripted for the new
  * head.
  */
-async function configure(config: Record<string, unknown>): Promise<void> {
+async function configure(
+  config: Record<string, unknown>,
+  files: Record<string, string> = {},
+): Promise<void> {
   const github = fakeGitHub();
   const head = await github.seedCommit({
     message: "Configure the repository",
@@ -114,6 +137,7 @@ async function configure(config: Record<string, unknown>): Promise<void> {
       "apps/factory/scripts/logs.ts": "export {};\n",
       ".agents/environment.json": JSON.stringify({ setup: "true", ...config }),
       ...SKILL_FILES,
+      ...files,
     },
   });
   github.seedBranch("main", head);
@@ -1715,9 +1739,12 @@ describe("the triage Workflow", () => {
       expect(JSON.stringify(fakeModel().requests[0])).toContain(
         "This run was started by a comment from `bob`",
       );
-      // The earlier state is back, and nothing was posted or handed off.
+      // The earlier state is still there, and nothing was posted or handed off: the run set no
+      // `triage: in progress` when it loaded the issue, so there was nothing to put back, and
+      // GitHub got no label event either.
       const issue = fakeGitHub().issue(issueNumber)!;
       expect(issue.labels.map((label) => label.name)).toEqual([STATE_LABELS.notReproduced.name]);
+      expect(issue.events).toEqual([]);
       expect(issue.comments).toHaveLength(1);
       expect(await plans.get()).toHaveLength(0);
     } finally {
@@ -2068,6 +2095,450 @@ describe("the triage Workflow", () => {
       });
       expect(fakeModel().requests).toHaveLength(0);
       expect(fakeGitHub().issue(issueNumber)!.labels).toEqual([]);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("leaves a writer's own feature request with labels only, and logs its report", async () => {
+    // The repository asks for labels only on a writer's own feature request: the run labels the
+    // issue, assigns nobody (though a code owner could be) and posts nothing, and its report goes
+    // to the run's log.
+    await configure(
+      { triage: { comment_on_writer_features: false } },
+      { CODEOWNERS: "apps/factory/scripts/ @maintainer\n" },
+    );
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 87;
+    github.seedIssue({
+      number: issueNumber,
+      title: "Print a summary line when a dry run ends",
+      body: "It would help to see a summary.",
+      user: "alice",
+    });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const logs = captureLogs();
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-20" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({
+        status: "triaged",
+        state: "accept",
+        kind: "feature",
+        owners: [],
+        comment: "",
+      });
+      // The labels are the run's: the state label, and no comment and no assignee.
+      const issue = github.issue(issueNumber)!;
+      expect(issue.labels.map((label) => label.name)).toContain(STATE_LABELS.accept.name);
+      expect(issue.comments).toEqual([]);
+      expect(issue.assignees).toEqual([]);
+      // The report is in the run's log, as a shadow run's is, and says a maintainer decides.
+      const report = logs.find((entry) => entry.event === "quiet-report");
+      expect(report).toBeDefined();
+      const body = String(report!.body);
+      expect(body).toContain("should print a summary line");
+      expect(body).toContain(
+        "This repository's config turns assignment off, so a maintainer decides.",
+      );
+      expect(logs.some((entry) => entry.event === "assigned")).toBe(false);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("still comments on a writer's feature request when a command starts the run", async () => {
+    await configure({ triage: { comment_on_writer_features: false } });
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 88;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "alice" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const logs = captureLogs();
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "command",
+      deliveryId: "delivery-21",
+      commenter: "maintainer",
+      command: "/triage",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", kind: "feature" });
+      // A command's run comments, as any run does.
+      expect(github.issue(issueNumber)!.comments).toHaveLength(1);
+      expect(logs.find((entry) => entry.event === "quiet-report")).toBeUndefined();
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("comments on a feature whose author cannot push, whatever the config says", async () => {
+    // Only a writer's own feature request is quiet: the reporter cannot push, so the run
+    // comments as it always did.
+    await configure({ triage: { comment_on_writer_features: false } });
+    const github = fakeGitHub();
+    const issueNumber = 89;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "reporter" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const logs = captureLogs();
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-22" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", kind: "feature" });
+      expect(github.issue(issueNumber)!.comments).toHaveLength(1);
+      expect(logs.find((entry) => entry.event === "quiet-report")).toBeUndefined();
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("posts the questions of a quiet run that needs more information", async () => {
+    // A quiet run that ends `triage: needs info` still posts its comment: the questions are new
+    // to the author, who is the reporter. It assigns nobody all the same.
+    await configure({ triage: { comment_on_writer_features: false } });
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 90;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "alice" });
+    fakeModel().answers([
+      {
+        when: INVESTIGATE,
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: {
+              ...FEATURE,
+              reproduction: { status: "needs-info", steps: "", evidence: "" },
+              questions: ["Which Node.js version do you run?"],
+            },
+          },
+        ],
+      },
+    ]);
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-23" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", state: "needsInfo" });
+      const issue = github.issue(issueNumber)!;
+      const body = issue.comments.map((comment) => comment.body).join("\n");
+      expect(body).toContain("Which Node.js version do you run?");
+      expect(body).toContain(
+        "This repository's config turns assignment off, so a maintainer decides.",
+      );
+      expect(issue.labels.map((label) => label.name)).toContain(STATE_LABELS.needsInfo.name);
+      expect(issue.assignees).toEqual([]);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("sets the new state label when a comment adds facts to an issue left with labels only", async () => {
+    // A quiet run left the issue with its labels and no report comment: a comment that adds facts
+    // triages it again, and the prompt says there is no earlier report to weigh them against.
+    await configure({ triage: { rerun: { any_comment: true } } });
+    const github = fakeGitHub();
+    const issueNumber = 91;
+    github.seedIssue({
+      number: issueNumber,
+      title: "A summary line",
+      user: "alice",
+      labels: [STATE_LABELS.accept.name],
+      comments: [{ body: "It also needs to work with --json.", user: "bob" }],
+    });
+    fakeModel().answers([
+      {
+        when: INVESTIGATE,
+        toolCalls: [
+          {
+            name: "think_final_answer",
+            args: { ...FEATURE, feature: { ...FEATURE.feature, recommendation: "discuss" } },
+          },
+        ],
+      },
+    ]);
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "comment",
+      deliveryId: "delivery-24",
+      commenter: "bob",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", state: "discuss" });
+      expect(JSON.stringify(fakeModel().requests[0])).toContain(
+        "since the factory has no earlier report",
+      );
+      const issue = github.issue(issueNumber)!;
+      const labels = issue.labels.map((label) => label.name);
+      expect(labels).toContain(STATE_LABELS.discuss.name);
+      expect(labels).not.toContain(STATE_LABELS.accept.name);
+      expect(issue.comments).toHaveLength(2);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("weighs an author's reply as a comment's run once the issue leaves triage: needs info", async () => {
+    // The issue no longer says `triage: needs info`, so the reply goes on as a comment's run: it
+    // keeps the earlier state and weighs every comment, and the stop after failed runs, which
+    // only a comment's run meets, does not apply to the author's reply.
+    await configure({ triage: { rerun: { any_comment: true } } });
+    const github = fakeGitHub();
+    const issueNumber = 92;
+    github.seedIssue({
+      number: issueNumber,
+      title: TITLE,
+      body: "Run `node scripts/logs.js --dry-run` and it crashes.",
+      user: "alice",
+      labels: [STATE_LABELS.done.name],
+      comments: [{ body: "Any news on this?", user: "alice" }],
+    });
+    fakeModel().answers([
+      {
+        when: INVESTIGATE,
+        toolCalls: [
+          { name: "think_final_answer", args: { ...INVESTIGATION, newInformation: false } },
+        ],
+      },
+    ]);
+    const agent = await triageAgent(issueNumber);
+    for (let i = 1; i <= MAX_FAILED_RUNS; i++) await agent.recordRunEnd(`failed-reply-${i}`, true);
+    const trigger: Trigger = {
+      issue: issueNumber,
+      kind: "reply",
+      deliveryId: "delivery-25",
+      commenter: "alice",
+    };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toEqual({
+        status: "skipped",
+        reason: "the comment changes nothing in the earlier triage",
+      });
+      const prompt = JSON.stringify(fakeModel().requests[0]);
+      expect(prompt).toContain("This run was started by a comment from `alice`");
+      expect(prompt).toContain("since the factory has no earlier report");
+      // The kept state is still there, and the run wrote nothing to GitHub.
+      const issue = github.issue(issueNumber)!;
+      expect(issue.labels.map((label) => label.name)).toEqual([STATE_LABELS.done.name]);
+      expect(issue.events).toEqual([]);
+      expect(issue.comments).toHaveLength(1);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("assigns nobody when the repository's config turns assignment off", async () => {
+    await configure(
+      { triage: { assign_owners: false } },
+      { CODEOWNERS: "apps/factory/scripts/ @maintainer\n" },
+    );
+    const github = fakeGitHub();
+    const issueNumber = 93;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "reporter" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-26" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", owners: [] });
+      const issue = github.issue(issueNumber)!;
+      expect(issue.assignees).toEqual([]);
+      expect(issue.comments.map((comment) => comment.body).join("\n")).toContain(
+        "This repository's config turns assignment off, so a maintainer decides.",
+      );
+    } finally {
+      await run.dispose();
+    }
+
+    // An issue that already has an assignee keeps it, and the comment says so.
+    const assigned = 94;
+    github.seedIssue({
+      number: assigned,
+      title: "A summary line",
+      user: "reporter",
+      assignees: ["bob"],
+    });
+    const again: Trigger = { issue: assigned, kind: "opened", deliveryId: "delivery-27" };
+    const second = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${assigned}` },
+      id: triageRunId(again),
+      params: again,
+    });
+    try {
+      await second.waitForStatus("complete");
+      const issue = github.issue(assigned)!;
+      expect(issue.assignees.map((user) => user.login)).toEqual(["bob"]);
+      expect(issue.comments.map((comment) => comment.body).join("\n")).toContain(
+        "It already has an assignee, so I left its assignees alone.",
+      );
+    } finally {
+      await second.dispose();
+    }
+  }, 120_000);
+
+  it("assigns a feature request's code owner where the config leaves assignment on", async () => {
+    await configure({}, { CODEOWNERS: "apps/factory/scripts/ @maintainer\n" });
+    const github = fakeGitHub();
+    const issueNumber = 95;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "reporter" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-28" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", owners: ["maintainer"] });
+      const issue = github.issue(issueNumber)!;
+      expect(issue.assignees.map((user) => user.login)).toEqual(["maintainer"]);
+      expect(issue.comments.map((comment) => comment.body).join("\n")).toContain(
+        "I assigned it to `maintainer`, the code owner of what it would change",
+      );
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("comments on a writer's feature when a replay's read-config has neither key", async () => {
+    // A run whose read-config ran before the two keys existed replays a result without them:
+    // both count as on, as they did then, so the run comments and reads the code owners.
+    await configure({ triage: { comment_on_writer_features: false, assign_owners: false } });
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 97;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "alice" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-30" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+      modify: async (m) => {
+        await m.mockStepResult(
+          { name: "read-config" },
+          {
+            triage: true,
+            shadow: false,
+            plan: true,
+            build: true,
+            rerun: { commands: ["/triage"], author_reply: true, any_comment: false },
+            fastPath: false,
+            fastPathPaths: null,
+            fastPathMaxOpen: null,
+            skillPath: ".agents/skills/triage/SKILL.md",
+            rules: { priorityPrefix: null, areaPrefix: null },
+          },
+        );
+      },
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({ status: "triaged", kind: "feature" });
+      // The keys replay as on: the run is not quiet, so it comments.
+      expect(github.issue(issueNumber)!.comments).toHaveLength(1);
+    } finally {
+      await run.dispose();
+    }
+  }, 120_000);
+
+  it("is a plain shadow run when a writer's quiet feature is investigated in shadow mode", async () => {
+    // A quiet run is a shadow run in shadow mode: it writes nothing, and its report goes to the
+    // run's log as `shadow-report`. A feature has no hand-off, so the record says none.
+    await configure({ triage: { shadow: true, comment_on_writer_features: false } });
+    const github = fakeGitHub();
+    github.seedPermission("alice", "write");
+    const issueNumber = 96;
+    github.seedIssue({ number: issueNumber, title: "A summary line", user: "alice" });
+    fakeModel().answers([
+      { when: INVESTIGATE, toolCalls: [{ name: "think_final_answer", args: FEATURE }] },
+    ]);
+    const logs = captureLogs();
+    const trigger: Trigger = { issue: issueNumber, kind: "opened", deliveryId: "delivery-29" };
+    const run = await startRun({
+      workflow: "TRIAGE_WORKFLOW",
+      agent: { binding: "TRIAGE_AGENT", name: `${REPO}#${issueNumber}` },
+      id: triageRunId(trigger),
+      params: trigger,
+    });
+    try {
+      await run.waitForStatus("complete");
+      expect(await run.output()).toMatchObject({
+        status: "triaged",
+        kind: "feature",
+        handOff: null,
+        comment: "",
+      });
+      expect(logs.find((entry) => entry.event === "quiet-report")).toBeUndefined();
+      const report = logs.find((entry) => entry.event === "shadow-report");
+      expect(report).toBeDefined();
+      expect(String(report!.body)).toContain("should print a summary line");
+      expect(String(report!.body)).not.toContain("would hand it");
+      // Nothing reached GitHub.
+      const issue = github.issue(issueNumber)!;
+      expect(issue.labels).toEqual([]);
+      expect(issue.comments).toEqual([]);
+      expect(issue.assignees).toEqual([]);
     } finally {
       await run.dispose();
     }
