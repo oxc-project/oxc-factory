@@ -378,6 +378,8 @@
     }
   ],
   "answers": [],
+  "replan": false,
+  "answers_read_through": 7839885257,
   "settled": [
     {
       "id": "q1",
@@ -401,8 +403,6 @@
       }
     }
   ],
-  "replan": false,
-  "answers_read_through": 7839885257,
   "questions_round": 2,
   "amend": [
     {
@@ -419,7 +419,7 @@
       }
     }
   ],
-  "plans_read_through": 7985510601,
+  "plans_read_through": 7985697947,
   "what_changed": {
     "previous_sha": "5e90bec7accd0c9e9b2e3312a36ec09ed0c8e4b0",
     "summary": true,
