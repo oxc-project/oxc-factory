@@ -4,7 +4,7 @@
  * `redactSecrets()`, since the pages and `/api` are public; `run-view.ts` lists the fields. Pure,
  * so it is unit-tested.
  */
-import { redactSecrets } from "./redact.ts";
+import { redactedJson, redactSecrets } from "./redact.ts";
 import type { LogEntry, RunStep, RunView } from "./run-view.ts";
 import type { Instance, TelemetryEvent } from "./server/cloudflare.ts";
 
@@ -34,7 +34,7 @@ export function toRunView(instance: Instance): RunView {
     outputJson:
       instance.output === undefined || instance.output === null
         ? null
-        : redactSecrets(JSON.stringify(instance.output)),
+        : redactedJson(instance.output),
     steps,
   };
 }
@@ -71,7 +71,10 @@ function level(event: TelemetryEvent): LogEntry["level"] {
 /** One-line preview of an event's fields. */
 function summarize(fields: Record<string, unknown>): string {
   const text = Object.entries(fields)
-    .map(([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`)
+    .map(
+      ([key, value]) =>
+        `${key}=${typeof value === "string" ? redactSecrets(value) : redactedJson(value)}`,
+    )
     .join("  ");
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
@@ -344,16 +347,10 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
       kind: "event",
       title: name,
       summary:
-        details !== null && !keepsFields
-          ? details[0]
-          : hasFields
-            ? redactSecrets(summarize(fields))
-            : undefined,
+        details !== null && !keepsFields ? details[0] : hasFields ? summarize(fields) : undefined,
       details: details ?? undefined,
       fieldsJson:
-        hasFields && (details === null || keepsFields)
-          ? redactSecrets(JSON.stringify(fields, null, 2))
-          : undefined,
+        hasFields && (details === null || keepsFields) ? redactedJson(fields, 2) : undefined,
     };
   }
 

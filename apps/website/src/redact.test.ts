@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { REDACTED, redactSecrets } from "./redact.ts";
+import { REDACTED, redactedJson, redactSecrets, withoutAccount } from "./redact.ts";
 
 describe("redactSecrets", () => {
   test("redacts the GitHub tokens a command may print", () => {
@@ -14,6 +14,13 @@ describe("redactSecrets", () => {
       const text = `$ echo $TOKEN\n${token}\n`;
       expect(redactSecrets(text)).toBe(`$ echo $TOKEN\n${REDACTED}\n`);
     }
+  });
+
+  test("redacts the newer App token whole, which holds a JWT", () => {
+    const token = "ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NTY3In0.c2lnbmF0dXJl-X_y";
+    expect(redactSecrets(`token ${token} end`)).toBe(`token ${REDACTED} end`);
+    // The factory keeps a long output's tail, which may start inside the token.
+    expect(redactSecrets(`${token.slice(8)} end`)).toBe(`567_${REDACTED} end`);
   });
 
   test("keeps a word that only looks like a token prefix", () => {
@@ -49,4 +56,34 @@ describe("redactSecrets", () => {
     ].join("\n");
     expect(redactSecrets(text)).toBe(text);
   });
+});
+
+describe("redactedJson", () => {
+  test("redacts a token after a newline, which the JSON text escapes", () => {
+    const json = redactedJson({
+      message: "fatal: failed\nghs_0123456789abcdefghij",
+      header: ["failed\nAuthorization: Basic abcdef"],
+    });
+    expect(JSON.parse(json)).toEqual({
+      message: `fatal: failed\n${REDACTED}`,
+      header: [`failed\nAuthorization: Basic ${REDACTED}`],
+    });
+  });
+
+  test("stays JSON when a quote follows the secret", () => {
+    const json = redactedJson({ note: 'curl -H "Authorization: Bearer abc" x' }, 2);
+    expect(JSON.parse(json)).toEqual({
+      note: `curl -H "Authorization: Bearer ${REDACTED}" x`,
+    });
+  });
+});
+
+test("withoutAccount takes the account id out of every API path in a text", () => {
+  expect(withoutAccount("/accounts/0123abcd/workflows/build/instances/x")).toBe(
+    "/accounts/…/workflows/build/instances/x",
+  );
+  expect(withoutAccount("Could not route to /client/v4/accounts/0123abcd/x, retry")).toBe(
+    "Could not route to /client/v4/accounts/…/x, retry",
+  );
+  expect(withoutAccount("/accounts?per_page=1")).toBe("/accounts?per_page=1");
 });

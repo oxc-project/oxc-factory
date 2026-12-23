@@ -26,6 +26,12 @@
  * | --- | --- | --- |
  * | `Agent.id`, `name`, `description`, `workflow`, `schedule` | `src/agents.ts` | the website's own fixed text about an agent |
  *
+ * ## The error page (`ErrorPage`, any route)
+ *
+ * | Field | Source | Why it is not private |
+ * | --- | --- | --- |
+ * | the error's message | the failed read | the site's own words, or the Cloudflare API's message and request path, without the account id |
+ *
  * ## An agent's runs (`/agents/$agent`, `/api/agents/$agent/runs`)
  *
  * | Field | Source | Why it is not private |
@@ -41,7 +47,7 @@
  * | --- | --- | --- |
  * | `RunView.status`, `queued`, `start`, `end` | the instance | the engine's status word and times |
  * | `RunView.trigger` | `trigger.source` | the kind of trigger only |
- * | `RunView.error` | the instance's `error.message`, trimmed and redacted | the failure's message; the stack is not shown, and a credential shape in it is redacted |
+ * | `RunView.error` | the instance's `error.message`, trimmed and redacted | the failure's message; a credential shape in it is redacted. The `run-end` event below may hold its stack, which names the public code's files |
  * | `RunView.outputJson` | the instance's `output` as JSON, redacted | what the Workflow returned: a status word, an issue or pull request number, a reason |
  * | `RunStep.name`, `start`, `end`, `success`, `attemptCount` | the instance's steps | the step's name and how it went |
  * | `RunStep.errors` | each failed attempt's `error.message`, trimmed and redacted | the attempt's failure message; a credential shape in it is redacted |
@@ -54,7 +60,7 @@
  * | `id`, `time`, `level` | the Workers Logs event | the platform's own metadata |
  * | `kind` | the event's shape | `exec`, `event` or `platform` |
  * | `title` | the command for `exec`, the event's name for `event`, the platform's message for `platform` | redacted |
- * | `summary`, `details`, `fieldsJson` | the fields the factory logged (`log()` in `apps/factory/src/log.ts`) | the factory logs facts about a run (issue and pull request numbers, paths, counts, statuses), never a credential, a prompt or a conversation; redacted |
+ * | `summary`, `details`, `fieldsJson` | the fields the factory logged (`log()` in `apps/factory/src/log.ts`) | facts about a run (issue and pull request numbers, paths, counts, statuses, GitHub logins), and free text: the model's reports, rendered triage comments, and error messages with their stacks. All of it is about a public repository, the factory logs no credential, prompt or conversation as a field, and each string is redacted |
  * | `exec.source` | who ran the command | `factory`, `build-cache`, or the agent tool's name |
  * | `exec.command` | the command's `argv` | the token reaches git through `GIT_CONFIG_*` env vars, never a command line; redacted anyway |
  * | `exec.cwd` | the command's directory | the sandbox's own path |
@@ -92,7 +98,8 @@
  * trigger's payload, which carries an issue or pull request body and the run's inputs), a step's
  * `output` (the engine saves every step's result), a command's `env` and `stdin`, the request's
  * `CLOUDFLARE_READ_TOKEN`, and the account id: a Cloudflare API error reaches `/api` as its
- * message alone, without the request path that names the account (`answer()` in `server/api.ts`).
+ * message alone (`answer()` in `server/api.ts`), and the error page (`ErrorPage`) as its message
+ * with the request path, from which `withoutAccount()` takes the account (`redact.ts`).
  */
 
 import type { InstanceStatus } from "./server/cloudflare.ts";
