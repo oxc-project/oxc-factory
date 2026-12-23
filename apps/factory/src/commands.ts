@@ -349,7 +349,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a tick by someone who cannot push, which the next render of the status comment undoes",
     ],
     refusal:
-      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming an answer it does not record; a tick that is not recorded is also undone on the next render, and a tick by someone who cannot push is undone with no note of its own",
+      "a short ask in the factory's own words (`answerNotesAsk()`), never the writer's, naming an answer it does not record, which posts as a new comment so a writer is notified; a tick that is not recorded is also undone on the next render, and a tick by someone who cannot push is undone with no ask of its own",
     agents: ["captain", "plan"],
   },
   {
@@ -403,7 +403,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "a board that is already approved, whose answers are no longer recorded",
     ],
     refusal:
-      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming an answer it does not record, and the status comment keeps the recorded one; a tick that is not recorded is also undone on the next render",
+      "a short ask in the factory's own words (`answerNotesAsk()`), never the writer's, naming an answer it does not record, and the status comment keeps the recorded one; a tick that is not recorded is also undone on the next render",
     agents: ["captain", "plan"],
   },
   {
@@ -422,7 +422,7 @@ export const PERSON_TEXTS: readonly PersonText[] = [
       "feedback the planner finds needs a broader change than a re-plan driven by feedback may make: the run refuses it with a comment (`renderCarryRefused()`), and the board stands as it was",
     ],
     refusal:
-      "a notes comment in the factory's own words (`renderAnswerNotes()`), never the writer's, naming feedback it does not record, and the board keeps the feedback it recorded; a tick that is not recorded is also undone on the next render; feedback that needs a broader change gets a refusal comment (`renderCarryRefused()`) with the planner's reason as data, and the board stands as it was",
+      "a short ask in the factory's own words (`answerNotesAsk()`), never the writer's, naming feedback it does not record, and the board keeps the feedback it recorded; a tick that is not recorded is also undone on the next render; feedback that needs a broader change gets a refusal comment (`renderCarryRefused()`) with the planner's reason as data, and the board stands as it was",
     agents: ["captain", "plan"],
   },
   planCommandEntry(

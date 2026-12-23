@@ -4,7 +4,8 @@
  * their run boundaries (`recordStatusEvent()`), which it keeps in its Durable Object with no GitHub
  * client and no step result; a Workflow step then calls `writeStatusComment()`, which renders the
  * latest state, writes it, and writes again when another agent recorded a boundary while its fetch
- * to GitHub was out. Rules: [AGENTS.md](AGENTS.md).
+ * to GitHub was out. The owner only reads that state, so a step hands it the agent as its
+ * `StatusReader` (`statusState()`), never the storage. Rules: [AGENTS.md](AGENTS.md).
  */
 import { findOwn, type OwnLogins } from "../app-logins.ts";
 import type { IssueComment, Octokit, RepoRef } from "../github.ts";
@@ -19,9 +20,10 @@ import {
 } from "./events.ts";
 import type { StatusOwnerRef } from "./links.ts";
 import {
-  MINIMIZE_MARKERS,
+  MINIMIZE_TESTS,
   minimizableComments,
   minimizeComments,
+  type MinimizeTest,
   type StatusComment,
   type MinimizeRequest,
 } from "./minimize.ts";
@@ -41,6 +43,19 @@ export interface StatusStore {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
   blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/**
+ * What the owner reads its state from: the agent that holds it (`QueuedSandboxAgent.statusState()`
+ * in `run-queue.ts`). The owner only reads, so a step hands it the agent, never the storage.
+ */
+export interface StatusReader {
+  statusState(): Promise<StatusState>;
+}
+
+/** The state the storage holds, as an owner reads it (`readStatusState()`). */
+export async function readStatusState(store: StatusStore): Promise<StatusState> {
+  return (await store.get<StatusState>(STATE_KEY)) ?? EMPTY_STATUS;
 }
 
 /** A status comment this owner wrote, as GitHub answers. */
@@ -66,9 +81,15 @@ export interface StatusComments {
 export interface StatusWriteInput {
   /**
    * The board at the revision the comment shows, as `renderStatus()` takes it; null for a pull
-   * request's owner, which has no board.
+   * request's owner, which has no board, and for the notice below.
    */
   status: StatusInput | null;
+  /**
+   * The body that replaces the board when there is no usable board to show: a failed run's notice
+   * (`renderStatusFailed()`), which the sections sit above like a board's own comment. An issue's
+   * owner writes it when `status` is null, and a write of neither is skipped, never an error.
+   */
+  notice?: string | null;
   /** The website's base URL (`websiteUrl()`), or null when the deployment sets none. */
   website: string | null;
   /** What the Now line says; the state's newest run says it when this is absent. */
@@ -116,14 +137,14 @@ export async function recordStatusEvent(
  */
 export class StatusOwner {
   constructor(
-    private readonly store: StatusStore,
+    private readonly reader: StatusReader,
     private readonly ref: StatusOwnerRef,
     private readonly comments: StatusComments,
     private readonly own: OwnLogins,
     private readonly botLogin: string,
     private readonly open: boolean,
-    /** The markers of the comments this owner stopped writing (`MINIMIZE_MARKERS` by default). */
-    private readonly markers: readonly string[] = MINIMIZE_MARKERS,
+    /** The tests of the comments this owner stopped writing (`MINIMIZE_TESTS` by default). */
+    private readonly tests: readonly MinimizeTest[] = MINIMIZE_TESTS,
   ) {}
 
   /** The marker of the comment this owner keeps. */
@@ -133,12 +154,7 @@ export class StatusOwner {
 
   /** The state the owner was told of so far. */
   async state(): Promise<StatusState> {
-    return (await this.store.get<StatusState>(STATE_KEY)) ?? EMPTY_STATUS;
-  }
-
-  /** `recordStatusEvent()` on this owner's storage. */
-  async recordEvent(event: StatusEvent): Promise<StatusState> {
-    return recordStatusEvent(this.store, event);
+    return await this.reader.statusState();
   }
 
   /**
@@ -154,7 +170,13 @@ export class StatusOwner {
       now: input.now ?? null,
     };
     if (this.ref.kind === "pull-request") return composeStatusComment(sections, this.marker());
-    if (input.status === null) throw new Error("An issue's status comment needs its board.");
+    if (input.status === null) {
+      const notice = input.notice ?? null;
+      // No board and no notice: an event alone never creates a status comment on an issue, so the
+      // write is skipped, not an error.
+      if (notice === null) return "";
+      return composeStatusComment(sections, notice);
+    }
     return renderStatusComment({ ...sections, status: input.status });
   }
 
@@ -169,7 +191,10 @@ export class StatusOwner {
     let minimized = 0;
     let written: StatusCommentWritten = { id: 0, url: "" };
     for (let round = 0; round < STATUS_WRITES; round++) {
-      const result = await this.#write(this.#render(input, state));
+      const body = this.#render(input, state);
+      // Nothing to show: no board and no notice, so the comment is left as it is.
+      if (body === "") return { ...written, writes, minimized };
+      const result = await this.#write(body);
       written = { id: result.id, url: result.url };
       minimized += result.minimized;
       writes++;
@@ -206,7 +231,7 @@ export class StatusOwner {
     const request: MinimizeRequest = {
       comments,
       own: this.own,
-      markers: this.markers,
+      tests: this.tests,
       keep: written.id,
       open: this.open,
     };

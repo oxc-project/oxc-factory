@@ -242,6 +242,14 @@ describe("planPrompt", () => {
     expect(prompt).toContain('"kind": "option"');
   });
 
+  it("asks for the planner's reason on each task a re-plan adds, drops or changes", () => {
+    const prompt = planPrompt(PROMPT_INPUT);
+    expect(prompt).toContain(
+      "Return in `changes` one entry for each task you add, drop or change since that plan, with a short `reason`",
+    );
+    expect(prompt).toContain("a writer reads those lines on the status comment");
+  });
+
   it("says an answered question rides the settled list and a new one takes a fresh id", () => {
     const prompt = planPrompt(PROMPT_INPUT);
     expect(prompt).toContain(

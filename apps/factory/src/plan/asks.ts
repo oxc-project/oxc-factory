@@ -12,8 +12,11 @@ import type { BuildStatus } from "./status.ts";
 /** Most asks one run minimizes, so a long issue costs a bounded number of calls. */
 export const MAX_MINIMIZED = 20;
 
-/** Which asks a run supersedes: a board's (approve it) or a build's notices. */
-export type AskKind = "plan-ready" | "notices";
+/**
+ * Which asks a run supersedes: a board's (approve it), a build's notices, or a board on hold,
+ * which posts again only when its text differs from the last one's.
+ */
+export type AskKind = "plan-ready" | "notices" | "on-hold";
 
 /** The kind of the ask `body` is, or null when it is none; read from the factory's own words. */
 export function askKind(body: string): AskKind | null {
@@ -31,6 +34,9 @@ export function askKind(body: string): AskKind | null {
   ) {
     return "plan-ready";
   }
+  // A board on hold (`onHoldAsk()` in `report.ts`), which the advance posts only when its text
+  // differs from the last one's.
+  if (rest.startsWith("Needs a writer: the factory cannot build this plan")) return "on-hold";
   if (rest.startsWith("Needs a writer") || rest.startsWith("The plan's build needs attention")) {
     return "notices";
   }

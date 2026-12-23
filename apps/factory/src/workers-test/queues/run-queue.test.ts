@@ -601,3 +601,42 @@ describe("the run queue in workerd", () => {
     expect(await filing().commands()).toEqual([]);
   });
 });
+
+describe("the queue's status owner", () => {
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    await seedRepository();
+  });
+
+  it("records an event with no GitHub client, and reads it back", async () => {
+    const stub = await planAgent(41);
+    const before = fakeGitHub().requests.length;
+    // The agent records a boundary the way the queue and `enqueue()` do: its own storage alone.
+    await stub.recordStatusEvent({
+      runId: "build-41-t01-a1",
+      agent: "build",
+      kind: "started",
+      task: "t01",
+      at: "2026-12-04T09:03:00Z",
+    });
+    await stub.recordStatusEvent({
+      runId: "build-41-t01-a1",
+      agent: "build",
+      kind: "ended",
+      task: "t01",
+      result: "opened a pull request",
+      at: "2026-12-04T09:20:00Z",
+    });
+    const state = await stub.statusState();
+    expect(state.runs).toHaveLength(1);
+    expect(state.runs[0]).toMatchObject({
+      runId: "build-41-t01-a1",
+      ended: true,
+      result: "opened a pull request",
+    });
+    // A record needs no GitHub client: the fake saw no call at all.
+    expect(fakeGitHub().requests.length).toBe(before);
+  });
+});

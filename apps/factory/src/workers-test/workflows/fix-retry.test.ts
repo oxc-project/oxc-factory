@@ -24,6 +24,7 @@ import type { PlanAgent } from "../../plan/agent.ts";
 import { APPROVAL_FILE, BOARD_FILE, validatePlan, type BoardTask } from "../../plan/board.ts";
 import { planBranch, readApprovedBoard, writeRevision, writeStatus } from "../../plan/branch.ts";
 import { BOARD_BUDGET_MS, MAX_FIX_ROUNDS, type Action } from "../../plan/schedule.ts";
+import { problemMarker, renderPlanInvalid, renderRefused, runMarker } from "../../plan/report.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "../../plan/status.ts";
 import { planRunId, type PlanTrigger } from "../../plan/webhook.ts";
 import { NO_POLICY } from "../../policy.ts";
@@ -318,6 +319,16 @@ async function mockOutside(m: RunModifier, result: unknown): Promise<void> {
   }
 }
 
+/**
+ * The advance's best-effort GitHub writes after the dispatch, mocked, but not its status write:
+ * what the owner writes and minimizes is what this test reads.
+ */
+async function mockBeforeStatus(m: RunModifier): Promise<void> {
+  await m.mockStepResult({ name: "advance-labels" }, "mocked");
+  await m.mockStepResult({ name: "advance-closing" }, "mocked");
+  await m.mockStepResult({ name: "minimize-asks" }, "mocked");
+}
+
 /** The advance's best-effort GitHub writes after the dispatch, mocked (`fix-command.test.ts`). */
 async function mockAfterDispatch(m: RunModifier): Promise<void> {
   await m.mockStepResult({ name: "advance-labels" }, "mocked");
@@ -602,5 +613,52 @@ describe("a fix round whose run failed with a retry", () => {
     expect(reset).toBeGreaterThan(-1);
     expect(lines.indexOf("vp run ready:changed")).toBeGreaterThan(reset);
     expect(lines).not.toContain("vp run ready");
+  }, 120_000);
+
+  it("minimizes only the comments the factory stopped writing, never an ask", async () => {
+    const head = await seedRepository();
+    const { approvedSha } = await seedApprovedBoard("minimize", (sha) => statusText(sha));
+    seedBuildPull();
+    await seedVerdict();
+    await failRound(head, approvedSha, MAX_FIX_ROUNDS);
+
+    // The comments the factory stopped writing, and the ones it still writes: the owner's write
+    // reads each body and hides only the first three.
+    const bot = "oxc-factory[bot]";
+    const dead = (body: string) => fakeGitHub().seedComment(ISSUE, { body, user: bot });
+    const problem = dead(
+      `${problemMarker(ISSUE)}\nBuilding is on hold: the branch is not a board.`,
+    );
+    const notes = dead(`${runMarker("plan-9-answers")}\nSome answers were not recorded:`);
+    const failure = dead(
+      `${runMarker("plan-8")}\nThis plan run failed at step \`plan\`: the model timed out.`,
+    );
+    const refusal = dead(
+      renderRefused({ runId: "plan-7", what: "Planning", reason: "the labeler cannot push" }),
+    );
+    const invalid = dead(renderPlanInvalid("plan-6", ["t01: files: `x`"], 2));
+    const fixRefusal = dead(
+      `${runMarker("advance-5-fix-refused-3")}\nThe /fix request no longer stands.`,
+    );
+    const ask = dead(`${runMarker("plan-4")}\n> [!IMPORTANT]\n> Plan ready: approve the board.`);
+
+    const advance = advanceTrigger("minimize-1");
+    const planRun = await start<PlanTrigger>(
+      "PLAN_WORKFLOW",
+      { binding: "PLAN_AGENT", name: `${REPO}#${ISSUE}` },
+      planRunId(advance),
+      advance,
+      mockBeforeStatus,
+    );
+    await planRun.step("advance");
+    await planRun.waitForStatus("complete");
+
+    expect(problem.minimized).toBe(true);
+    expect(notes.minimized).toBe(true);
+    expect(failure.minimized).toBe(true);
+    expect(refusal.minimized ?? false).toBe(false);
+    expect(invalid.minimized ?? false).toBe(false);
+    expect(fixRefusal.minimized ?? false).toBe(false);
+    expect(ask.minimized ?? false).toBe(false);
   }, 120_000);
 });

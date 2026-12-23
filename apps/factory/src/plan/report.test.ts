@@ -21,6 +21,7 @@ import {
   type SettledEntry,
 } from "./board.ts";
 import { writersComments } from "./direction.ts";
+import { askKind } from "./asks.ts";
 import { planCommandSha256 } from "./amend-command.ts";
 import type { PlannerCause, RefusalNote } from "./report.ts";
 import { BOARD_BUDGET_MS } from "./schedule.ts";
@@ -49,8 +50,10 @@ import {
   noHtml,
   plannerStepOf,
   problemMarker,
+  noticesNow,
+  onHoldAsk,
+  renderAsk,
   renderNotices,
-  renderProblem,
   renderBumpBuilding,
   renderCarryRefused,
   renderImplementing,
@@ -407,6 +410,42 @@ describe("boardChanges", () => {
       added: [{ id: "t03", title: "Then that" }],
       dropped: [{ id: "t02", title: "Then this" }],
     });
+  });
+
+  it("records the planner's reason on each task it changed, added or dropped", () => {
+    const before = board();
+    const after = board({
+      tasks: [
+        { ...before.tasks[0]!, title: "First, renamed" },
+        { ...before.tasks[1]!, id: "t03", title: "Then that" },
+      ],
+    });
+    const changes = boardChanges(JSON.stringify(before), PREVIOUS, after, [
+      { id: "t01", reason: "the status module moved" },
+      { id: "t03", reason: "the work split in two" },
+      { id: "t02", reason: "the work is done already" },
+    ]);
+    expect(changes?.tasks[0]).toMatchObject({ id: "t01", reason: "the status module moved" });
+    expect(changes?.added[0]).toMatchObject({ id: "t03", reason: "the work split in two" });
+    expect(changes?.dropped[0]).toMatchObject({ id: "t02", reason: "the work is done already" });
+    // A reason the changes do not name is stored nowhere.
+    expect(changes?.tasks).toHaveLength(1);
+    expect(changes?.tasks[0]?.fields).toEqual(["title"]);
+  });
+
+  it("keeps a carry's own reasons, which a full re-plan has no list for", () => {
+    const before = board();
+    const after = board({
+      tasks: [before.tasks[0]!, { ...before.tasks[1]!, brief: "Read `src/` first." }],
+      carry: {
+        named: ["t02"],
+        follow_ons: [{ id: "t02", reason: "the feedback asks for it" }],
+        adds: [],
+        drops: [],
+      },
+    });
+    const changes = boardChanges(JSON.stringify(before), PREVIOUS, after);
+    expect(changes?.tasks[0]).toMatchObject({ id: "t02", reason: "the feedback asks for it" });
   });
 
   it("is null when there is no tasks board to compare", () => {
@@ -1271,17 +1310,31 @@ describe("a bump board", () => {
   });
 });
 
-describe("renderProblem and renderNotices", () => {
-  it("says why building is on hold, with the details fenced", () => {
-    const body = renderProblem({
-      issue: 42,
-      runId: "advance-42-x",
-      reason: "the approved board does not pass the factory's checks now",
-      details: ["t01: files: `.github/` @alice"],
-    });
-    expect(body.startsWith(problemMarker(42))).toBe(true);
-    expect(body).toContain("Building is on hold");
-    expect(body).toContain("```");
+describe("the on-hold ask and renderNotices", () => {
+  it("asks a writer with the reason, and one line per reason the re-plan recorded", () => {
+    const body = renderAsk(
+      runMarker("advance-42-x-on-hold"),
+      onHoldAsk({
+        reason: "the approved board does not pass the factory's checks now",
+        reasons: ["the status module moved", "a task names no file"],
+      }),
+    );
+    expect(body.startsWith(runMarker("advance-42-x-on-hold"))).toBe(true);
+    expect(body).toContain("> [!IMPORTANT]");
+    expect(body).toContain("> Needs a writer: the factory cannot build this plan:");
+    expect(body).toContain("> - the status module moved");
+    expect(body).toContain("> - a task names no file");
+    // An ask, so the owner never minimizes it and the advance reads its kind. The on-hold
+    // comment stopped: the ask carries no `problemMarker()`.
+    expect(askKind(body)).toBe("on-hold");
+    expect(body).not.toContain(problemMarker(42));
+  });
+
+  it("escapes a planner's reason, so it cannot add a line of its own", () => {
+    const body = renderAsk(runMarker("r"), onHoldAsk({ reason: "x", reasons: ["a\nb <c>"] }));
+    expect(body).not.toContain("<c>");
+    expect(body).not.toContain("a\nb");
+    expect(body.split("\n").filter((line) => line.startsWith("> - "))).toHaveLength(1);
   });
 
   it("says a merged pull request with the task's line closes a person's task with no tick", () => {
@@ -1845,9 +1898,9 @@ describe("failureSummary", () => {
       board: "shown",
       cause,
     });
-    expect(own.body).toContain(
-      "This plan run failed at step `prepare`: the sandbox could not be prepared. See the run log",
-    );
+    // The run's own comment is a short ask now, which needs a writer.
+    expect(own.body).toContain("Needs a writer: this plan run failed at step `prepare`");
+    expect(askKind(own.body)).toBe("notices");
   });
 });
 
@@ -2748,5 +2801,24 @@ describe("renderStatus with writer comments and the other sections at once", () 
     expect(doneLines(long)).toEqual(doneLines(short));
     expect(bytes(short)).toBeLessThanOrEqual(STATUS_BUDGET);
     expect(bytes(long)).toBeLessThanOrEqual(STATUS_BUDGET);
+  });
+});
+
+describe("noticesNow", () => {
+  it("says the same words as the first line of the ask the advance posts", () => {
+    const ask = renderNotices(
+      runMarker("advance-42-x-advance"),
+      REPO,
+      [{ kind: "done" }],
+      "https://s",
+    );
+    expect(ask).toContain(`> **${noticesNow(1)}**`);
+    expect(noticesNow(1)).toBe("Needs a writer: 1 thing on this board waits for you.");
+    expect(noticesNow(3)).toBe("Needs a writer: 3 things on this board wait for you.");
+    // The Now line is one line of plain words, which the comment's Now line escapes.
+    expect(noticesNow(2)).not.toContain("\n");
+    expect(askKind(renderNotices(runMarker("r"), REPO, [{ kind: "done" }], "https://s"))).toBe(
+      "notices",
+    );
   });
 });

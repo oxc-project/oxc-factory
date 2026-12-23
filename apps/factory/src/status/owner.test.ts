@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ownLogins } from "../app-logins.ts";
 import type { Board } from "../plan/board.ts";
-import { statusMarker, type StatusInput } from "../plan/report.ts";
+import { isProblemComment, statusMarker, type StatusInput } from "../plan/report.ts";
 import type { StatusEvent } from "./events.ts";
 import {
+  readStatusState,
   recordStatusEvent,
   statusCommentMarker,
   StatusOwner,
   type StatusComments,
+  type StatusReader,
   type StatusStore,
 } from "./owner.ts";
-import type { StatusComment } from "./minimize.ts";
+import type { MinimizeTest, StatusComment } from "./minimize.ts";
 
 const REPO = "oxc-project/oxc-factory";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -19,7 +21,8 @@ const BOT = "oxc-factory[bot]";
 const FORMER = "oxc-factory-old[bot]";
 const OWN = ownLogins(BOT, [FORMER]);
 const OWNER = { kind: "issue", repo: REPO, number: 42 } as const;
-const DEAD = "<!-- oxc-factory:builds issue=42 -->";
+/** A scheduler's on-hold comment (`problemMarker()`), which the owner minimizes whole. */
+const PROBLEM = "<!-- oxc-factory:plan scheduler issue=42 -->";
 const ASK = "<!-- oxc-factory:plan run=plan-42-x -->\nPlan ready: approve the board.";
 
 /** The board the comment shows: one task, nothing answered. */
@@ -127,26 +130,36 @@ function fakeComments(
   return { fake, api };
 }
 
+/**
+ * The reader a step hands the owner: the agent's own `statusState()`, over a fake store. It only
+ * reads, as the agent's does.
+ */
+function reader(storage: StatusStore): StatusReader {
+  return { statusState: async () => await readStatusState(storage) };
+}
+
 /** An owner over a fake store and a fake GitHub. */
 function makeOwner(
   options: {
     comments?: StatusComment[];
     api?: Partial<StatusComments>;
     open?: boolean;
-    markers?: readonly string[];
+    tests?: readonly MinimizeTest[];
+    storage?: StatusStore;
   } = {},
 ) {
   const { fake, api } = fakeComments(options.comments ?? [], options.api);
+  const storage = options.storage ?? store();
   const status = new StatusOwner(
-    store(),
+    reader(storage),
     OWNER,
     api,
     OWN,
     BOT,
     options.open ?? true,
-    options.markers ?? [],
+    options.tests ?? [],
   );
-  return { fake, status };
+  return { fake, status, storage };
 }
 
 describe("StatusOwner", () => {
@@ -155,18 +168,19 @@ describe("StatusOwner", () => {
     await recordStatusEvent(storage, event());
     await recordStatusEvent(storage, event({ runId: "review-42-a1", agent: "review", task: null }));
     const { fake, api } = fakeComments();
-    const owner = new StatusOwner(storage, OWNER, api, OWN, BOT, true);
+    const owner = new StatusOwner(reader(storage), OWNER, api, OWN, BOT, true);
     const state = await owner.state();
     expect(state.runs.map((run) => run.runId)).toEqual(["build-42-t03-a1", "review-42-a1"]);
     expect(fake.lists).toBe(0);
   });
 
   it("writes the comment with both events that landed during the write", async () => {
-    const { fake, status: owner } = makeOwner();
+    const { fake, status: owner, storage } = makeOwner();
     fake.hooks = [
-      () => owner.recordEvent(event()),
+      () => recordStatusEvent(storage, event()),
       () =>
-        owner.recordEvent(
+        recordStatusEvent(
+          storage,
           event({ runId: "build-42-t04-a1", task: "t04", at: "2026-12-04T09:04:00Z" }),
         ),
     ];
@@ -178,12 +192,12 @@ describe("StatusOwner", () => {
   });
 
   it("writes no more than three times while the state keeps moving", async () => {
-    const { fake, status: owner } = makeOwner();
+    const { fake, status: owner, storage } = makeOwner();
     fake.hooks = [
-      () => owner.recordEvent(event()),
-      () => owner.recordEvent(event({ runId: "build-42-t04-a1", task: "t04" })),
-      () => owner.recordEvent(event({ runId: "build-42-t05-a1", task: "t05" })),
-      () => owner.recordEvent(event({ runId: "build-42-t06-a1", task: "t06" })),
+      () => recordStatusEvent(storage, event()),
+      () => recordStatusEvent(storage, event({ runId: "build-42-t04-a1", task: "t04" })),
+      () => recordStatusEvent(storage, event({ runId: "build-42-t05-a1", task: "t05" })),
+      () => recordStatusEvent(storage, event({ runId: "build-42-t06-a1", task: "t06" })),
     ];
     const result = await owner.writeStatusComment({ status: status(), website: WEBSITE });
     expect(result.writes).toBe(3);
@@ -224,8 +238,8 @@ describe("StatusOwner", () => {
 
   it("minimizes the dead comment and never an ask", async () => {
     const { fake, status: owner } = makeOwner({
-      comments: [comment(5, `${DEAD}\n### Builds`), comment(6, ASK)],
-      markers: [DEAD],
+      comments: [comment(5, `${PROBLEM}\nBuilding is on hold: x.`), comment(6, ASK)],
+      tests: [isProblemComment],
     });
     await owner.writeStatusComment({ status: status(), website: WEBSITE });
     expect(fake.minimized).toEqual([["node-5"]]);
@@ -233,8 +247,8 @@ describe("StatusOwner", () => {
 
   it("leaves a closed issue's dead comments alone", async () => {
     const { fake, status: owner } = makeOwner({
-      comments: [comment(5, `${DEAD}\n### Builds`)],
-      markers: [DEAD],
+      comments: [comment(5, `${PROBLEM}\nBuilding is on hold: x.`)],
+      tests: [isProblemComment],
       open: false,
     });
     await owner.writeStatusComment({ status: status(), website: WEBSITE });
@@ -251,7 +265,8 @@ describe("StatusOwner", () => {
   it("finds a pull request's own comment by that marker", async () => {
     const pull = { kind: "pull-request", repo: REPO, number: 7 } as const;
     const { fake, api } = fakeComments([comment(9, "<!-- oxc-factory:pr-status pr=7 -->\nold")]);
-    const pullOwner = new StatusOwner(store(), pull, api, OWN, BOT, true);
+    const storage = store();
+    const pullOwner = new StatusOwner(reader(storage), pull, api, OWN, BOT, true);
     await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
     expect(fake.updated[0]?.id).toBe(9);
     expect(fake.created).toHaveLength(0);
@@ -260,9 +275,10 @@ describe("StatusOwner", () => {
   it("keeps one comment on a pull request, with no board in it", async () => {
     const pull = { kind: "pull-request", repo: REPO, number: 7 } as const;
     const { fake, api } = fakeComments();
-    const pullOwner = new StatusOwner(store(), pull, api, OWN, BOT, true);
+    const storage = store();
+    const pullOwner = new StatusOwner(reader(storage), pull, api, OWN, BOT, true);
     await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
-    await pullOwner.recordEvent(event({ runId: "review-7-a1", agent: "review", task: null }));
+    await recordStatusEvent(storage, event({ runId: "review-7-a1", agent: "review", task: null }));
     await pullOwner.writeStatusComment({ status: null, website: WEBSITE });
     expect(fake.created).toHaveLength(1);
     expect(fake.updated).toHaveLength(1);
@@ -272,11 +288,24 @@ describe("StatusOwner", () => {
     expect(body).not.toContain("### Plan");
   });
 
-  it("writes nothing on an issue with no board", async () => {
+  it("skips the write on an issue with no board and no notice", async () => {
     const { fake, status: owner } = makeOwner();
-    await expect(owner.writeStatusComment({ status: null, website: WEBSITE })).rejects.toThrow(
-      "needs its board",
-    );
+    const result = await owner.writeStatusComment({ status: null, website: WEBSITE });
+    expect(result).toMatchObject({ id: 0, writes: 0, minimized: 0 });
     expect(fake.lists).toBe(0);
+  });
+
+  it("writes the failure notice in the status comment when no board can be shown", async () => {
+    const { fake, status: owner } = makeOwner();
+    await owner.writeStatusComment({
+      status: null,
+      notice: `${statusMarker(42)}\n### Plan\n\nThe last plan run failed.`,
+      website: WEBSITE,
+    });
+    expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]).toContain(statusMarker(42));
+    expect(fake.created[0]).toContain("The last plan run failed.");
+    // The owner's sections sit above the notice, as above a board.
+    expect(fake.created[0]).toContain("**Now:**");
   });
 });

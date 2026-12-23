@@ -8,6 +8,8 @@ import { appCredentials, createScopedToken, hasWriteAccess, Octokit, parseRepo }
 import { describeError, log } from "./log.ts";
 import { type Authority, decide, needsLiveCheck, retryDelay } from "./run-queue-decision.ts";
 import { SandboxAgent } from "./sandbox-agent.ts";
+import { readStatusState, recordStatusEvent, type StatusStore } from "./status/owner.ts";
+import type { StatusEvent, StatusState } from "./status/events.ts";
 
 /** The single queued trigger, run after the active one. */
 const PENDING_KEY = "pendingTrigger";
@@ -109,6 +111,34 @@ export abstract class QueuedSandboxAgent<T> extends SandboxAgent {
    * Starts a run for `trigger`, queues it behind the active one, or drops it. Throws when the
    * live permission check fails, so the delivery fails visibly instead of being dropped.
    */
+  /**
+   * Records one run boundary in this object's status owner (`recordStatusEvent()` in
+   * `status/owner.ts`): it needs the storage alone, so no GitHub client and no step result, and
+   * the queue and `enqueue()` call it outside any Workflow step (t05, t06). Two records at once
+   * are serialized by the object's `blockConcurrencyWhile`, so neither boundary is lost.
+   */
+  async recordStatusEvent(event: StatusEvent): Promise<void> {
+    await recordStatusEvent(this.#statusStore(), event);
+  }
+
+  /**
+   * The state this object's status owner holds, which a Workflow step's write reads as its
+   * `StatusReader` (`StatusOwner` in `status/owner.ts`).
+   */
+  async statusState(): Promise<StatusState> {
+    return await readStatusState(this.#statusStore());
+  }
+
+  /** The owner's store in this object: its storage, and the object's own concurrency guard. */
+  #statusStore(): StatusStore {
+    return {
+      get: async <T>(key: string) => await this.ctx.storage.get<T>(key),
+      put: async <T>(key: string, value: T) => await this.ctx.storage.put<T>(key, value),
+      blockConcurrencyWhile: async <T>(fn: () => Promise<T>) =>
+        await this.ctx.blockConcurrencyWhile(fn),
+    };
+  }
+
   async enqueue(trigger: T): Promise<{ disposition: Disposition; id: string }> {
     const id = this.runId(trigger);
     const authority = this.authority(trigger);

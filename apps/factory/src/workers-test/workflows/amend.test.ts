@@ -648,6 +648,54 @@ describe("the amend run", () => {
     );
   }, 90_000);
 
+  it("posts one on-hold ask per reason, and posts again only when its text differs", async () => {
+    // A board whose last re-plan recorded reasons, on a default branch whose policy is invalid:
+    // the advance cannot build it, and no status can show the Plan changes lines.
+    await seedBoard({
+      patchBoard: (board) => {
+        board.what_changed = {
+          previous_sha: "a".repeat(40),
+          summary: false,
+          tasks: [{ id: "t02", fields: ["brief"], reason: "The module moved." }],
+          added: [{ id: "t06", title: "Add page f", reason: "The work split in two." }],
+          dropped: [{ id: "t07", title: "Add page g", reason: "The work is done already." }],
+          questions: [],
+          follow_ons: [],
+        };
+      },
+    });
+    const head = await fakeGitHub().seedCommit({
+      message: "Break the policy",
+      parents: [fakeGitHub().branchTip("main")!],
+      files: { "AGENTS.md": "# Agents\n", ".agents/policy.json": "{ not json" },
+    });
+    fakeGitHub().seedBranch("main", head);
+
+    /** The factory's on-hold asks on the issue. */
+    const asks = () =>
+      (fakeGitHub().issue(ISSUE)?.comments ?? []).filter((comment) =>
+        comment.body.includes("the factory cannot build this plan"),
+      );
+
+    const first = fakeGitHub().seedComment(ISSUE, { body: "/plan drop t04", user: "maintainer" });
+    const firstRun = await amend(amendTrigger("hold-1", first));
+    await firstRun.waitForStatus("complete");
+    expect(asks()).toHaveLength(1);
+    const body = asks()[0]!.body;
+    expect(body).toContain("Needs a writer: the factory cannot build this plan");
+    // One line per reason the board's last re-plan recorded.
+    expect(body).toContain("- The module moved.");
+    expect(body).toContain("- The work split in two.");
+    expect(body).toContain("- The work is done already.");
+
+    // A second run says the same words: nothing new is posted, and the ask stays as it is.
+    const second = fakeGitHub().seedComment(ISSUE, { body: "/plan drop t03", user: "maintainer" });
+    const secondRun = await amend(amendTrigger("hold-2", second));
+    await secondRun.waitForStatus("complete");
+    expect(asks()).toHaveLength(1);
+    expect(asks()[0]!.body).toBe(body);
+  }, 120_000);
+
   it("refuses when the issue no longer matches the board's direction pin", async () => {
     await seedBoard();
     fakeGitHub().issue(ISSUE)!.body = "Plan this, and something else.";

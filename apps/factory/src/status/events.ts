@@ -31,6 +31,16 @@ export interface StatusEvent {
   phase?: string | null;
   /** The task the run works on; absent or null for a pull request's owner, which has none. */
   task?: string | null;
+  /**
+   * The board revision the run wrote, for a plan, answer or tasks run's Planning line: absent on
+   * every other run, and on one that wrote no revision.
+   */
+  revision?: string | null;
+  /**
+   * What the run did, in one short line, for a plan, answer or tasks run's Planning line: the
+   * factory's own words, recorded by the run that ended.
+   */
+  result?: string | null;
   /** When the boundary happened, an ISO 8601 time. */
   at: string;
 }
@@ -43,6 +53,10 @@ export interface StatusBoundary {
   kind: StatusEventKind;
   /** `started`, `ended`, or the phase the run moved to. */
   phase: string;
+  /** The board revision the run wrote, or null. */
+  revision: string | null;
+  /** What the run did in one line, or null. */
+  result: string | null;
   at: string;
 }
 
@@ -54,6 +68,10 @@ export interface StatusRun {
   /** `started`, `ended`, or the phase the run moved to. */
   phase: string;
   ended: boolean;
+  /** The board revision the run wrote, or null. */
+  revision: string | null;
+  /** What the run did in one line, or null. */
+  result: string | null;
   /** When the owner first saw the run, or when it started. */
   startedAt: string;
   /** When its latest boundary happened. */
@@ -88,14 +106,25 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
   if (runId === null || agent === null || at === null) return null;
   if (Number.isNaN(Date.parse(at))) return null;
   const phase = event.kind === "phase" ? (field(event.phase) ?? "phase") : event.kind;
-  return { runId, agent, task: field(event.task), kind: event.kind, phase, at };
+  return {
+    runId,
+    agent,
+    task: field(event.task),
+    kind: event.kind,
+    phase,
+    revision: field(event.revision),
+    result: field(event.result),
+    at,
+  };
 }
 
 /**
  * `state` with `event` recorded: the run's latest boundary replaces its earlier one, and the
  * boundary joins the history. Both lists keep their newest entries, so a long-lived owner's
  * storage stays bounded. An event that names no boundary changes nothing, and neither does one that
- * repeats the run's latest boundary (a retried step sends it again) or arrives after the run ended.
+ * repeats the run's latest boundary (a retried step sends it again) or arrives after the run ended,
+ * but the run's own end may update its result and revision, as a run that fails after it published
+ * does.
  */
 export function applyEvent(state: StatusState | null | undefined, event: StatusEvent): StatusState {
   const current = state ?? EMPTY_STATUS;
@@ -106,7 +135,14 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
   if (previous !== null) {
     const ended = boundary.kind === "ended";
     if (previous.ended && !ended) return current;
-    if (previous.ended === ended && previous.phase === boundary.phase) return current;
+    if (
+      previous.ended === ended &&
+      previous.phase === boundary.phase &&
+      previous.revision === boundary.revision &&
+      previous.result === boundary.result
+    ) {
+      return current;
+    }
   }
   const run: StatusRun = {
     runId: boundary.runId,
@@ -114,6 +150,8 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
     task: boundary.task,
     phase: boundary.phase,
     ended: boundary.kind === "ended",
+    revision: boundary.revision,
+    result: boundary.result,
     startedAt: previous?.startedAt ?? boundary.at,
     at: boundary.at,
   };
@@ -134,8 +172,10 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
 export function stateVersion(state: StatusState): string {
   const last = state.history.at(-1);
   return JSON.stringify([
-    state.runs.map((run) => [run.runId, run.task, run.phase, run.at]),
-    last === undefined ? null : [last.runId, last.kind, last.phase, last.at],
+    state.runs.map((run) => [run.runId, run.task, run.phase, run.revision, run.result, run.at]),
+    last === undefined
+      ? null
+      : [last.runId, last.kind, last.phase, last.revision, last.result, last.at],
   ]);
 }
 
@@ -168,4 +208,13 @@ export function latestRuns(state: StatusState): StatusRun[] {
     runs.push(run);
   }
   return runs;
+}
+
+/**
+ * The plan runs the Planning section shows, newest first: every run that recorded what it did
+ * (`result`), which only a plan, answer or tasks run does. Each line names its run page, the board
+ * revision it wrote and that result.
+ */
+export function planningRuns(state: StatusState): StatusRun[] {
+  return state.runs.toReversed().filter((run) => run.result !== null);
 }

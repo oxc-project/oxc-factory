@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_POLICY, type RepoPolicy } from "../policy.ts";
 import {
   MAX_ANSWER_CHARS,
+  MAX_CHANGE_REASON_CHARS,
   MAX_BOARD_COMMENTS,
   MAX_COMMENT_REASON_CHARS,
   MAX_DESIGN_QUESTIONS,
@@ -1184,6 +1185,16 @@ describe("checkBoard", () => {
       ok: true,
       board: kept,
     });
+    // A re-plan's reasons ride the same rows, and a board written without them still passes.
+    const reasons = {
+      ...changes,
+      tasks: [{ id: "t01", fields: ["brief", "done"], reason: "The module moved." }],
+      added: [{ id: "t03", title: "And this", reason: "The work split." }],
+      dropped: [{ id: "t04", title: "Not this", reason: "The work is done." }],
+    };
+    expect(
+      checkBoard(JSON.stringify({ ...board(), what_changed: reasons }), expected, NO_POLICY),
+    ).toEqual({ ok: true, board: { ...board(), what_changed: reasons } });
     // A field the list does not name, and a key it does not hold, are both refused.
     const field = { ...changes, tasks: [{ id: "t01", fields: ["build"] }] };
     expect(
@@ -2301,5 +2312,32 @@ describe("parseApproval", () => {
     expect(parseApproval(JSON.stringify({ ...record, by: "" }))).toBeNull();
     expect(parseApproval(JSON.stringify({ ...record, event_id: 0 }))).toBeNull();
     expect(parseApproval(JSON.stringify({ ...record, extra: true }))).toBeNull();
+  });
+});
+
+describe("a re-plan's reasons", () => {
+  it("keeps the planner's reason for each task it changed, added or dropped", () => {
+    const checked = validatePlan(
+      plan([task("t01", ["apps/factory/src/plan/"])], {
+        changes: [{ id: "t01", reason: "The status module moved." }],
+      }),
+      NO_POLICY,
+    );
+    expect(checked.ok && checked.plan.changes).toEqual([
+      { id: "t01", reason: "The status module moved." },
+    ]);
+  });
+
+  it("refuses a reason over its cap", () => {
+    const found = errors(
+      plan([task("t01", ["apps/factory/src/plan/"])], {
+        changes: [{ id: "t01", reason: "r".repeat(MAX_CHANGE_REASON_CHARS + 1) }],
+      }),
+    );
+    expect(found.join(" ")).toContain("changes");
+  });
+
+  it("accepts a plan that gives none, as every plan before them did", () => {
+    expect(validatePlan(plan([task("t01", ["apps/factory/src/plan/"])]), NO_POLICY).ok).toBe(true);
   });
 });

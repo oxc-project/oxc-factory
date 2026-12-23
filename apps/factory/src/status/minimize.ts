@@ -1,21 +1,41 @@
 /**
- * The status comments the owner no longer writes, minimized as outdated: the markers a task stops
- * writing join `MINIMIZE_MARKERS` in the task that stops writing it (t03, t04, t05), and every
- * write hides what the factory left behind. The owner never minimizes an ask: a comment whose
- * `askKind()` is not null stays, and `minimizeSupersededAsks()` in `plan/asks.ts` keeps handling
- * those. Only the factory's own comments are touched, at most `MAX_MINIMIZED` per write, and a
- * closed issue or pull request is left as it is: a closed one moves on no event (Q2 a).
+ * The status comments the owner no longer writes, minimized as outdated: the comments a task
+ * stops writing join `MINIMIZE_TESTS` in the task that stops writing it (t03, t04, t05), and every
+ * write hides what the factory left behind. Each entry is a small test of a comment's body, not a
+ * marker: a run marker alone cannot say which run note stopped, and a failure notice carries the
+ * run's own marker. The owner never minimizes an ask: a comment whose `askKind()` is not null
+ * stays, and `minimizeSupersededAsks()` in `plan/asks.ts` keeps handling those. Only the factory's
+ * own comments are touched, at most `MAX_MINIMIZED` per write, and a closed issue or pull request
+ * is left as it is: a closed one moves on no event (Q2 a).
  */
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import type { Octokit } from "../github.ts";
 import { MAX_MINIMIZED, askKind } from "../plan/asks.ts";
+import { isFailureNoticeComment, isProblemComment, isRunNoteComment } from "../plan/report.ts";
 
 /**
- * The markers of the status comments the owner no longer writes, one per comment the factory
- * stopped writing. Empty today: this module ships before any owner stops writing a comment, and
- * each later task adds the marker it leaves behind.
+ * One comment the factory stopped writing, as a test of a comment's body: true when the body is
+ * such a comment. Plain functions, so a later task adds the one it stops writing, and a test reads
+ * the list as it is.
  */
-export const MINIMIZE_MARKERS: readonly string[] = [];
+export type MinimizeTest = (body: string) => boolean;
+
+/**
+ * The comments the owner no longer writes, one test per comment the factory stopped writing:
+ * - the scheduler's on-hold comment (`problemMarker()`, `renderProblem()`), whole;
+ * - a run-note comment: an answer run's notes (`runMarker(`${runId}-answers`)`) and its
+ *   tasks-not-started note, and only those run ids;
+ * - a failure notice, which a run posted in its own comment before the status comment and a short
+ *   ask carried it.
+ *
+ * A refusal (`renderRefused()`), a `renderPlanInvalid()` comment, a hand-off comment and a
+ * `/fix` refusal carry a plain run marker too, and `askKind()` is null for them: none matches.
+ */
+export const MINIMIZE_TESTS: readonly MinimizeTest[] = [
+  isProblemComment,
+  isRunNoteComment,
+  isFailureNoticeComment,
+];
 
 /** The parts of a comment a write reads: who wrote it, what it holds, and its ids. */
 export interface StatusComment {
@@ -31,8 +51,8 @@ export interface MinimizeRequest {
   comments: readonly StatusComment[];
   /** Every login the factory's own objects carry (`OwnLogins`): the current App's first. */
   own: OwnLogins;
-  /** The markers of the dead comments; `MINIMIZE_MARKERS` when the caller names none. */
-  markers?: readonly string[];
+  /** The tests of the dead comments; `MINIMIZE_TESTS` when the caller names none. */
+  tests?: readonly MinimizeTest[];
   /** The comment this write just wrote or edited: never minimized. */
   keep: number | null;
   /** Whether the issue or pull request is open; a closed one stays untouched. */
@@ -40,21 +60,21 @@ export interface MinimizeRequest {
 }
 
 /**
- * The node ids of the comments to minimize as outdated: the factory's own, holding one of
- * `markers`, never an ask (`askKind()`), not the one this write made, and the newest
- * `MAX_MINIMIZED` of them. Empty for a closed issue or pull request, and when no marker matches.
+ * The node ids of the comments to minimize as outdated: the factory's own, matching one of
+ * `tests`, never an ask (`askKind()`), not the one this write made, and the newest
+ * `MAX_MINIMIZED` of them. Empty for a closed issue or pull request, and when no test matches.
  * Pure, so it is unit-tested.
  */
 export function minimizableComments(request: MinimizeRequest): string[] {
   if (!request.open) return [];
-  const markers = request.markers ?? MINIMIZE_MARKERS;
-  if (markers.length === 0) return [];
+  const tests = request.tests ?? MINIMIZE_TESTS;
+  if (tests.length === 0) return [];
   const found = request.comments.filter((comment) => {
     if (comment.id === request.keep) return false;
     if (!isOwnLogin(request.own, comment.user?.login)) return false;
     const body = comment.body ?? "";
     if (askKind(body) !== null) return false;
-    return markers.some((marker) => body.includes(marker));
+    return tests.some((test) => test(body));
   });
   return found.slice(-MAX_MINIMIZED).map((comment) => comment.node_id);
 }

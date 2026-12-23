@@ -44,6 +44,12 @@ const MAX_ERRORS = 30;
 /** Most characters of an Other answer; a longer one is ignored with a note. */
 export const MAX_ANSWER_CHARS = 2000;
 
+/**
+ * Most characters of a re-plan's reason for one task it added, dropped or changed: the planner's
+ * own words, which the status comment's Plan changes section shows on the task's line.
+ */
+export const MAX_CHANGE_REASON_CHARS = 160;
+
 /** Most pieces of task feedback a board holds while it waits for its re-plan. */
 export const MAX_FEEDBACK = 20;
 
@@ -268,6 +274,21 @@ export const planOutputSchema = z.object({
   out_of_scope: z
     .array(z.string())
     .describe("At most 10 items, each at most 300 characters: what the plan leaves out"),
+  changes: z
+    .array(
+      z.object({
+        id: z.string().describe("The id of a task this re-plan added, dropped or changed"),
+        reason: z
+          .string()
+          .describe(
+            `At most ${MAX_CHANGE_REASON_CHARS} characters: why this task was added, dropped or changed`,
+          ),
+      }),
+    )
+    .optional()
+    .describe(
+      "On a re-plan: one entry for each task you add, drop or change since the board you read, with your reason. A writer reads these lines on the status comment. Leave it out on a first plan",
+    ),
   comments: commentOutcomeField,
 });
 
@@ -406,6 +427,12 @@ export interface ValidPlan {
   questions: BoardQuestion[];
   out_of_scope: string[];
   tasks: BoardTask[];
+  /**
+   * On a re-plan, the planner's reason for each task it added, dropped or changed
+   * (`PlanOutput.changes`), which `boardChanges()` stores in `what_changed`. Absent on a first
+   * plan, and on a plan that gave none.
+   */
+  changes?: ChangeReason[];
   /**
    * The values the planner picked for the open asks it could not ask about, each `PlanPick`. Absent
    * when it picked none, as every plan did before the list existed.
@@ -560,11 +587,11 @@ export interface BoardChanges {
   /** Whether the plan's summary changed. */
   summary: boolean;
   /** Each task that changed, by id, with the fields that differ, in `TASK_CHANGE_FIELDS` order. */
-  tasks: { id: string; fields: TaskChangeField[] }[];
+  tasks: { id: string; fields: TaskChangeField[]; reason?: string }[];
   /** The tasks the re-plan added, by id and title, in the new board's order. */
-  added: { id: string; title: string }[];
+  added: { id: string; title: string; reason?: string }[];
   /** The tasks the re-plan dropped, by id and title, in the previous board's order. */
-  dropped: { id: string; title: string }[];
+  dropped: { id: string; title: string; reason?: string }[];
   /**
    * On a carry, the dropped task ids `mergeCarry()` removed from the carried questions'
    * `tasks`, by question. A full re-plan writes its questions itself, so its question changes are
@@ -573,6 +600,17 @@ export interface BoardChanges {
   questions: { id: string; removed: string[] }[];
   /** On a carry, the follow-ons the re-plan changed, and the planner's reason for each. */
   follow_ons: { id: string; reason: string }[];
+}
+
+/**
+ * A re-plan's reason for one task it added, dropped or changed: the planner's own words, at most
+ * `MAX_CHANGE_REASON_CHARS`, which the status comment's Plan changes section shows and `board.json`
+ * keeps on the task's row of `what_changed`.
+ */
+export interface ChangeReason {
+  /** The task's id: one the re-plan changed, added, or dropped. */
+  id: string;
+  reason: string;
 }
 
 /** The direction issue a plan was made from, pinned by a hash of its title and body. */
@@ -765,6 +803,11 @@ const strictPlan = z.object({
     )
     .max(MAX_QUESTIONS),
   out_of_scope: z.array(strictText(300)).max(10),
+  // Optional, so a plan made before a re-plan gave reasons still validates.
+  changes: z
+    .array(z.object({ id: z.string(), reason: strictText(MAX_CHANGE_REASON_CHARS) }))
+    .max(MAX_TASKS * 2)
+    .optional(),
 });
 
 /** A pattern's text up to its first wildcard, normalized as the bars compare paths. */
@@ -1220,6 +1263,7 @@ export function validatePlan(
         ...(question.tasks !== undefined ? { tasks: question.tasks } : {}),
       })),
       out_of_scope: plan.out_of_scope,
+      ...(plan.changes === undefined ? {} : { changes: plan.changes }),
       // The planner's fields alone: an answer is refused above, so a plan carries none.
       ...(plan.picks !== undefined
         ? {
@@ -1526,10 +1570,20 @@ const boardMeta = z.object({
       previous_sha: z.string().regex(/^[0-9a-f]{40}$/),
       summary: z.boolean(),
       tasks: z.array(
-        z.object({ id: z.string(), fields: z.array(z.enum(TASK_CHANGE_FIELDS)) }).strict(),
+        z
+          .object({
+            id: z.string(),
+            fields: z.array(z.enum(TASK_CHANGE_FIELDS)),
+            reason: z.string().optional(),
+          })
+          .strict(),
       ),
-      added: z.array(z.object({ id: z.string(), title: z.string() }).strict()),
-      dropped: z.array(z.object({ id: z.string(), title: z.string() }).strict()),
+      added: z.array(
+        z.object({ id: z.string(), title: z.string(), reason: z.string().optional() }).strict(),
+      ),
+      dropped: z.array(
+        z.object({ id: z.string(), title: z.string(), reason: z.string().optional() }).strict(),
+      ),
       questions: z.array(z.object({ id: z.string(), removed: z.array(z.string()) }).strict()),
       follow_ons: z.array(z.object({ id: z.string(), reason: z.string() }).strict()),
     })
