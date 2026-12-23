@@ -9,6 +9,10 @@
  * run superseded. The head commit carries the trailer naming the run, and the run records the
  * rebase on the review agent before it hands the pull request over, so review refuses to merge
  * the head it did not read as the author's own until a person takes the merge over.
+ *
+ * The rebase turn's report is asked for again in the same conversation when the schema refuses it
+ * or the turn sends none (`promptReportAgain()`, `../report-again.ts`), at most twice, and the run
+ * fails as it did before once both asks are spent.
  */
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
@@ -32,6 +36,7 @@ import {
 import type { RepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
 import { readLabeled } from "../plan/direction.ts";
+import { promptReportAgain, type ReportAsks } from "../report-again.ts";
 import { changedPaths, toChangedFile } from "../review/merge.ts";
 import { LIST_FILES_LIMIT } from "../review/report.ts";
 import type { Trigger as ReviewTrigger } from "../review/webhook.ts";
@@ -44,7 +49,6 @@ import {
   readSkillsAt,
   storeGuidesAt,
 } from "../steps.ts";
-import { promptTurn } from "../turn-prompt.ts";
 import { truncateHead } from "../tools.ts";
 import { hasLabel, labelNames } from "../webhook.ts";
 import type { RebaseAgent } from "./agent.ts";
@@ -273,19 +277,30 @@ export class RebaseWorkflow extends ThinkWorkflow<RebaseAgent, Trigger> {
       return { core: read.core.text };
     });
 
-    const report = await promptTurn(step, this.agent, "rebase", {
-      prompt: rebasePrompt({
-        repo,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        baseSha: prepared.baseSha,
-        state: pr.state,
-        skill: skills.core,
-        pr: { number: pr.number, author: pr.author, title: pr.title, body: pr.body },
-      }),
-      output: rebaseSchema,
-      timeout: "60 minutes",
-    });
+    // The rebase turn, asked for its report again in the same conversation when the schema
+    // refuses the report or the turn sent none: at most twice, from one counter for the phase, so
+    // a run fails only once both asks are spent, as it did on the first bad report before.
+    const asks: ReportAsks = { asked: 0 };
+    const report = await promptReportAgain(
+      step,
+      this.agent,
+      runId,
+      "rebase",
+      {
+        prompt: rebasePrompt({
+          repo,
+          headSha: pr.headSha,
+          baseRef: pr.baseRef,
+          baseSha: prepared.baseSha,
+          state: pr.state,
+          skill: skills.core,
+          pr: { number: pr.number, author: pr.author, title: pr.title, body: pr.body },
+        }),
+        output: rebaseSchema,
+        timeout: "60 minutes",
+      },
+      asks,
+    );
     await step.do("record-report", async () => {
       log("rebase", { runId, ...report });
     });
