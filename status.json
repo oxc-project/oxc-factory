@@ -12,10 +12,10 @@
     },
     "merged_fix_rounds": {
       "rounds": 0,
-      "tasks": 1
+      "tasks": 2
     },
     "needs_person": {
-      "tasks": 1,
+      "tasks": 0,
       "total": 4
     }
   },
@@ -46,15 +46,15 @@
       "fix_cause": null,
       "fix_rounds": 0,
       "fix_rounds_given_back": 0,
-      "head": "dc843fd0952de655c05ab5f041b3190e163d1764",
+      "head": "1203f4ffb71c0a95d5924138cab38b265c57f70d",
       "id": "t02",
       "pr": 415,
-      "reason": "someone else committed to its branch",
+      "reason": null,
       "review_counted": "dc843fd0952de655c05ab5f041b3190e163d1764",
-      "state": "needs-person"
+      "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -65,13 +65,7 @@
       "id": "t03",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          "apps/factory/src/triage/workflow.ts"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
