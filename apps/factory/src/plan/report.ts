@@ -1603,9 +1603,10 @@ export type PlannerCause =
 /**
  * The steps whose prompt is the planner's own turn, so that a failure in one is the planner's:
  * the plan and its fix turns, the questions round and its fix turns, and the carry re-plan and
- * its fix turn. Their errors carry the planner's own text, never the factory's. The names a turn
+ * its fix turns. Their errors carry the planner's own text, never the factory's. The names a turn
  * runs under beside its base one (an ask, a later fix turn) are read as that turn
- * (`plannerStepOf()`).
+ * (`plannerStepOf()`). An amend's turn is not here: its name starts with the drain's own prefix
+ * (`amend-drain-<comment>-amend`), so its failures are the run's, and nothing is filed for them.
  */
 export const PLANNER_STEPS: ReadonlySet<string> = new Set([
   "plan",
