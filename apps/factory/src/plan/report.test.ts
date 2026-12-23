@@ -921,7 +921,7 @@ describe("the run comments", () => {
     const body = renderPlanInvalid("run-1", ['t01: the pattern "@x" is bad', "``` <!-- y"], 4);
     expect(body).toContain("````\n");
     expect(body.split("<!--").length).toBe(2);
-    // The plan and the questions round check four turns, the carry and the amend two.
+    // The plan, the questions round, the carry and the amend each check four turns.
     expect(body).toContain("failed the factory's checks 4 times");
     expect(renderPlanInvalid("run-1", ["t01: x"], 2)).toContain(
       "failed the factory's checks twice",
@@ -1428,6 +1428,11 @@ describe("failureSummary", () => {
       "fix-plan-3",
       "questions-ask-1",
       "fix-questions-2-ask-2",
+      "carry-ask-1",
+      "carry-ask-2",
+      "fix-carry-2",
+      "fix-carry-2-ask-1",
+      "fix-carry-3",
     ]) {
       expect(failureSummary({ step, timedOut: false })).toBe("the planner did not finish");
     }
@@ -1608,6 +1613,16 @@ describe("failureSummary", () => {
     expect(plannerStepOf("fix-questions-3")).toBe("fix-questions");
     expect(plannerStepOf("validate-fixed-plan-2")).toBeNull();
     expect(plannerStepOf("prepare")).toBeNull();
+    // The carry's asks and later fix turns are its turns', and its new step names are its own.
+    expect(plannerStepOf("carry-ask-2")).toBe("carry");
+    expect(plannerStepOf("fix-carry-2")).toBe("fix-carry");
+    expect(plannerStepOf("fix-carry-3-ask-1")).toBe("fix-carry");
+    expect(plannerStepOf("validate-fixed-carry-2")).toBeNull();
+    expect(plannerStepOf("merge-fixed-carry-3")).toBeNull();
+    // An amend's steps are not the planner's, whichever turn they belong to.
+    expect(plannerStepOf("amend-drain-7-amend")).toBeNull();
+    expect(plannerStepOf("amend-drain-7-fix-amend-2")).toBeNull();
+    expect(plannerStepOf("amend-drain-7-validate-fixed-3")).toBeNull();
     const detail = failureDetail(
       Object.assign(new Error("Think prompt returned invalid structured output"), {
         name: "ThinkPromptValidationError",
@@ -1650,6 +1665,25 @@ describe("failureSummary", () => {
         { kind: "no-output" },
       ),
     ).toEqual({ kind: "planner", cause: { kind: "no-output" } });
+    // A carry turn's ask names the carry schema's fields, whichever turn of the carry it is.
+    expect(
+      failureDetail(
+        Object.assign(new Error("Think prompt returned invalid structured output"), {
+          name: "ThinkPromptValidationError",
+          cause: new z.ZodError([
+            { path: ["broader"], code: "invalid_type", expected: "object", message: "x" },
+          ]),
+        }),
+        "fix-carry-3",
+      ),
+    ).toEqual({
+      kind: "planner",
+      cause: {
+        kind: "schema",
+        issues: [{ path: "broader", code: "invalid_type", expected: "object" }],
+        more: 0,
+      },
+    });
   });
 
   it("names three paths of a schema failure and counts the rest", () => {
