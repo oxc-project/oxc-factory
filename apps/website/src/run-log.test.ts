@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
-import { skillLines, sweepLines, toLogEntry } from "./run-log.ts";
+import { REDACTED } from "./redact.ts";
+import { skillLines, sweepLines, toLogEntry, toRunView } from "./run-log.ts";
 
 const T = Date.parse("2026-12-08T10:00:02Z");
 const RUN_ID = "build-262-t10";
@@ -296,4 +297,85 @@ test("sweepLines answers only for the events it knows the shape of", () => {
   expect(sweepLines("sweep-close-main", {})).toBeNull();
   expect(sweepLines("sweep-filing-failed", { repo: "a/b" })).toBeNull();
   expect(sweepLines("sweep-filed", { repo: "a/b", kind: "env" })).toBeNull();
+});
+
+test("the private fields of an instance never reach the view", () => {
+  // `params` holds the trigger's payload, and a step's `output` is the engine's saved result;
+  // `run-view.ts` lists both as what the website never reads.
+  const view = toRunView({
+    status: "complete",
+    params: { token: "ghs_privatePayload" },
+    trigger: { source: "api" },
+    output: { kind: "pr-opened", pr: 34 },
+    steps: [{ name: "prepare", type: "step", output: { token: "ghs_privateStepOutput" } }],
+  });
+  expect(JSON.stringify(view)).not.toContain("ghs_privatePayload");
+  expect(JSON.stringify(view)).not.toContain("ghs_privateStepOutput");
+  expect(view.trigger).toBe("api");
+});
+
+describe("the text the pages publish is redacted", () => {
+  const token = "ghs_0123456789abcdefghij";
+
+  test("a token a command printed leaves its output redacted", () => {
+    const log = toLogEntry(
+      {
+        timestamp: T,
+        source: {
+          event: "exec",
+          runId: RUN_ID,
+          argv: ["git", "fetch", `https://x-access-token:${token}@github.com/o/r.git`],
+          cwd: "/workspace",
+          exitCode: 1,
+          durationMs: 12,
+          stdout: `fatal: could not read from https://x-access-token:${token}@github.com/o/r.git`,
+          stderr: `Authorization: Basic ${token}`,
+          stdinChars: 0,
+        },
+        $metadata: { id: "e1" },
+      },
+      RUN_ID,
+    );
+    expect(log?.exec?.command).toBe(
+      "git fetch https://x-access-token:[redacted]@github.com/o/r.git",
+    );
+    expect(log?.exec?.stdout).toBe(
+      "fatal: could not read from https://x-access-token:[redacted]@github.com/o/r.git",
+    );
+    expect(log?.exec?.stderr).toBe(`Authorization: Basic ${REDACTED}`);
+  });
+
+  test("a token in an event's fields is redacted in its summary and its JSON", () => {
+    const log = entry("run-start", { note: `token ${token}` });
+    expect(log?.summary).toBe(`note=token ${REDACTED}`);
+    expect(log?.summary).not.toContain(token);
+    expect(log?.fieldsJson).not.toContain(token);
+    expect(log?.fieldsJson).toContain(REDACTED);
+    // `/api?format=text` parses the fields back (`run-text.ts`), so redaction keeps them JSON.
+    expect(() => JSON.parse(log?.fieldsJson ?? "")).not.toThrow();
+  });
+
+  test("a token in the run's error, its return value or a step's error is redacted", () => {
+    const view = toRunView({
+      status: "errored",
+      error: { name: "Error", message: `bad credentials for ${token}` },
+      output: { token },
+      steps: [
+        {
+          name: "prepare",
+          type: "step",
+          attempts: [
+            {
+              start: "2026-12-08T10:00:01Z",
+              success: false,
+              error: { name: "Error", message: token },
+            },
+          ],
+        },
+      ],
+    });
+    expect(view.error).toBe(`bad credentials for ${REDACTED}`);
+    expect(view.outputJson).toBe('{"token":"[redacted]"}');
+    expect(view.steps[0]?.errors).toEqual([REDACTED]);
+  });
 });

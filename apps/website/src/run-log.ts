@@ -1,7 +1,10 @@
 /**
  * Turns Cloudflare API results into the run views: a Workflows instance into a `RunView`, and
- * Workers Logs events into a run's `LogEntry` lines. Pure, so it is unit-tested.
+ * Workers Logs events into a run's `LogEntry` lines. Every text field it copies is redacted with
+ * `redactSecrets()`, since the pages and `/api` are public; `run-view.ts` lists the fields. Pure,
+ * so it is unit-tested.
  */
+import { redactSecrets } from "./redact.ts";
 import type { LogEntry, RunStep, RunView } from "./run-view.ts";
 import type { Instance, TelemetryEvent } from "./server/cloudflare.ts";
 
@@ -15,7 +18,7 @@ export function toRunView(instance: Instance): RunView {
       success: step.success ?? null,
       attemptCount: step.attempts?.length ?? 0,
       errors: (step.attempts ?? []).flatMap((attempt) =>
-        attempt.error ? [attempt.error.message.trim()] : [],
+        attempt.error ? [redactSecrets(attempt.error.message.trim())] : [],
       ),
     }));
   return {
@@ -24,11 +27,14 @@ export function toRunView(instance: Instance): RunView {
     start: instance.start ?? null,
     end: instance.end ?? null,
     trigger: instance.trigger?.source ?? null,
-    error: instance.error?.message.trim() ?? null,
+    error:
+      instance.error === undefined || instance.error === null
+        ? null
+        : redactSecrets(instance.error.message.trim()),
     outputJson:
       instance.output === undefined || instance.output === null
         ? null
-        : JSON.stringify(instance.output),
+        : redactSecrets(JSON.stringify(instance.output)),
     steps,
   };
 }
@@ -306,7 +312,7 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
     const { event: name, runId: _runId, ...fields } = source;
     if (name === "exec") {
       const argv = Array.isArray(fields.argv) ? fields.argv.map((arg) => asString(arg)) : [];
-      const command = argv.join(" ");
+      const command = redactSecrets(argv.join(" "));
       return {
         id,
         time,
@@ -319,14 +325,15 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
           cwd: typeof fields.cwd === "string" ? fields.cwd : null,
           exitCode: Number(fields.exitCode),
           durationMs: Number(fields.durationMs),
-          stdout: asString(fields.stdout),
-          stderr: asString(fields.stderr),
+          stdout: redactSecrets(asString(fields.stdout)),
+          stderr: redactSecrets(asString(fields.stderr)),
           stdinChars: typeof fields.stdinChars === "number" ? fields.stdinChars : null,
         },
       };
     }
     const hasFields = Object.keys(fields).length > 0;
     const lines = skillLines(name, fields) ?? sweepLines(name, fields);
+    const details = lines === null ? null : lines.map((line) => redactSecrets(line));
     // An event's lines say all its fields say, so the page shows the lines alone. A turn's end
     // keeps its fields: they are its numbers, and the line only names the skills it loaded.
     const keepsFields = name === "turn-end";
@@ -337,10 +344,16 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
       kind: "event",
       title: name,
       summary:
-        lines !== null && !keepsFields ? lines[0] : hasFields ? summarize(fields) : undefined,
-      details: lines ?? undefined,
+        details !== null && !keepsFields
+          ? details[0]
+          : hasFields
+            ? redactSecrets(summarize(fields))
+            : undefined,
+      details: details ?? undefined,
       fieldsJson:
-        hasFields && (lines === null || keepsFields) ? JSON.stringify(fields, null, 2) : undefined,
+        hasFields && (details === null || keepsFields)
+          ? redactSecrets(JSON.stringify(fields, null, 2))
+          : undefined,
     };
   }
 
@@ -351,7 +364,7 @@ export function toLogEntry(event: TelemetryEvent, runId: string): LogEntry | nul
   const isThisRun = event.$workers?.instanceId === runId;
   const eventLevel = level(event);
   if (isContainer || (isThisRun && eventLevel !== "info")) {
-    return { id, time, level: eventLevel, kind: "platform", title: message };
+    return { id, time, level: eventLevel, kind: "platform", title: redactSecrets(message) };
   }
   return null;
 }
