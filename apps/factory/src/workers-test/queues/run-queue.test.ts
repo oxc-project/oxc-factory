@@ -28,7 +28,7 @@ import type { FilingAgent } from "../../filing/agent.ts";
 import type { PlanAgent } from "../../plan/agent.ts";
 import { planRunId, type PlanTrigger } from "../../plan/webhook.ts";
 import type { ReviewAgent } from "../../review/agent.ts";
-import type { Trigger as ReviewTrigger } from "../../review/webhook.ts";
+import { reviewRunId, type Trigger as ReviewTrigger } from "../../review/webhook.ts";
 import type { TriageAgent } from "../../triage/agent.ts";
 import { triageRunId, type Trigger as TriageTrigger } from "../../triage/webhook.ts";
 import { fakeGitHub } from "../fakes/github.ts";
@@ -599,6 +599,111 @@ describe("the run queue in workerd", () => {
     expect((await triage.enqueue(triageTrigger)).disposition).toBe("started");
 
     expect(await filing().commands()).toEqual([]);
+  });
+});
+
+describe("the review queue's status line", () => {
+  beforeAll(setupFakes);
+  afterAll(teardownFakes);
+  beforeEach(async () => {
+    reset();
+    await seedRepository();
+  });
+
+  /** The runs each test started, stopped after it. */
+  const started: { workflow: string; id: string }[] = [];
+  afterEach(async () => {
+    for (const run of started.splice(0)) await terminateRun(run.workflow, run.id);
+  });
+
+  /** A push's trigger: a review that starts no command and needs no live check. */
+  function push(pr: number, deliveryId: string): ReviewTrigger {
+    return { pr, kind: "synchronize", deliveryId };
+  }
+
+  it("records Review queued for a trigger that waits, with no GitHub read and no comment", async () => {
+    const PR = 61;
+    const stub = await reviewAgent(PR);
+    started.push({ workflow: "REVIEW_WORKFLOW", id: reviewRunId(push(PR, "d1")) });
+    started.push({ workflow: "REVIEW_WORKFLOW", id: reviewRunId(push(PR, "d2")) });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${PR}`);
+    // The first run holds the queue, parked on its own read of the pull request.
+    expect((await stub.enqueue(push(PR, "d1"))).disposition).toBe("started");
+    await pull.reached();
+
+    const before = fakeGitHub().requests.length;
+    expect(await stub.enqueue(push(PR, "d2"))).toEqual({
+      disposition: "queued",
+      id: reviewRunId(push(PR, "d2")),
+    });
+    const state = await stub.statusState();
+    expect(state.runs.find((run) => run.runId === reviewRunId(push(PR, "d2")))).toMatchObject({
+      agent: "review",
+      phase: "Review queued",
+      ended: false,
+    });
+    // The queue records and nothing else: no GitHub read, and no comment written.
+    expect(fakeGitHub().requests.length).toBe(before);
+    expect(fakeGitHub().issue(PR)?.comments ?? []).toEqual([]);
+
+    // The run's first step replaces the queued line with its start.
+    await stub.recordStatusEvent({
+      runId: reviewRunId(push(PR, "d2")),
+      agent: "review",
+      kind: "started",
+      at: "2026-12-04T09:05:00Z",
+    });
+    expect(
+      (await stub.statusState()).runs.find((run) => run.runId === reviewRunId(push(PR, "d2"))),
+    ).toMatchObject({ phase: "started", ended: false });
+  });
+
+  it("ends the waiting line of the trigger a newer one replaces", async () => {
+    const PR = 62;
+    const stub = await reviewAgent(PR);
+    for (const deliveryId of ["d1", "d2", "d3"]) {
+      started.push({ workflow: "REVIEW_WORKFLOW", id: reviewRunId(push(PR, deliveryId)) });
+    }
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${PR}`);
+    expect((await stub.enqueue(push(PR, "d1"))).disposition).toBe("started");
+    await pull.reached();
+    expect((await stub.enqueue(push(PR, "d2"))).disposition).toBe("queued");
+
+    // The newest trusted trigger takes the slot: the one it replaced no longer waits.
+    expect((await stub.enqueue(push(PR, "d3"))).disposition).toBe("queued");
+    const state = await stub.statusState();
+    expect(state.runs.find((run) => run.runId === reviewRunId(push(PR, "d2")))).toMatchObject({
+      phase: "ended",
+      ended: true,
+    });
+    expect(state.runs.find((run) => run.runId === reviewRunId(push(PR, "d3")))).toMatchObject({
+      phase: "Review queued",
+      ended: false,
+    });
+  });
+
+  it("ends a trigger's waiting line when its run already finished", async () => {
+    const PR = 63;
+    const stub = await reviewAgent(PR);
+    started.push({ workflow: "REVIEW_WORKFLOW", id: reviewRunId(push(PR, "d1")) });
+    const pull = fakeGitHub().hold("GET", `/repos/${REPO}/pulls/${PR}`);
+    expect((await stub.enqueue(push(PR, "d1"))).disposition).toBe("started");
+    await pull.reached();
+    await terminateRun("REVIEW_WORKFLOW", reviewRunId(push(PR, "d1")));
+    // The line a wait left behind, as a replaced queue would: the trigger's run is gone.
+    await stub.recordStatusEvent({
+      runId: reviewRunId(push(PR, "d1")),
+      agent: "review",
+      kind: "phase",
+      phase: "Review queued",
+      at: "2026-12-04T09:10:00Z",
+    });
+
+    // A redelivery of the same trigger finds its run finished: nothing waits, and the line ends.
+    expect((await stub.enqueue(push(PR, "d1"))).disposition).toBe("duplicate");
+    expect(
+      (await stub.statusState()).runs.find((run) => run.runId === reviewRunId(push(PR, "d1"))),
+    ).toMatchObject({ phase: "ended", ended: true });
   });
 });
 

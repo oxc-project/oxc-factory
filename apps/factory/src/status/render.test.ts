@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { neutralize } from "../markdown.ts";
 import type { Board } from "../plan/board.ts";
 import {
   COMMENT_MARGIN,
@@ -14,6 +15,7 @@ import {
   MAX_SHOWN_SECTION_LINES,
   composeStatusComment,
   nowFromState,
+  pullNow,
   renderStatusComment,
   type StatusCommentInput,
   type StatusSectionInput,
@@ -386,5 +388,285 @@ describe("the Planning and Plan changes sections", () => {
     };
     const body = composeStatusComment(sections({ changes }), "x".repeat(STATUS_BUDGET));
     expect(bytes(body)).toBeLessThanOrEqual(MAX_STATUS_BYTES);
+  });
+});
+
+describe("a pull request's sections", () => {
+  const PULL = { kind: "pull-request", repo: REPO, number: 7 } as const;
+  const MARKER = "<!-- oxc-factory:pr-status pr=7 -->";
+  const REVIEW_URL = "https://github.com/oxc-project/oxc-factory/pull/7#pullrequestreview-9";
+
+  /** A pull request's sections over `events`, in the order the owner was told of them. */
+  function pullSections(events: readonly StatusEvent[]): StatusSectionInput {
+    let state = EMPTY_STATUS;
+    for (const one of events) state = applyEvent(state, one);
+    return { owner: PULL, state, website: WEBSITE, sha: null };
+  }
+
+  /** The comment's body: the sections above the owner's own marker. */
+  function body(input: StatusSectionInput): string {
+    return composeStatusComment(input, MARKER);
+  }
+
+  /** The build run that opened the pull request, naming its issue and task (t04's events). */
+  function buildRun(): StatusEvent {
+    return event({
+      runId: "build-42-t01-1",
+      agent: "build",
+      task: "t01",
+      issue: 42,
+      kind: "ended",
+      at: "2026-12-04T08:00:00Z",
+    });
+  }
+
+  /** One review run, started and ended with its verdict and the review it posted. */
+  function reviewRun(overrides: Partial<StatusEvent> = {}): StatusEvent[] {
+    return [
+      event({
+        runId: "review-7-a1",
+        agent: "review",
+        task: null,
+        kind: "started",
+        at: "2026-12-04T09:00:00Z",
+      }),
+      event({
+        runId: "review-7-a1",
+        agent: "review",
+        task: null,
+        kind: "ended",
+        verdict: "approved",
+        review: REVIEW_URL,
+        merge: "merged",
+        at: "2026-12-04T09:30:00Z",
+        ...overrides,
+      }),
+    ];
+  }
+
+  it("has no board and no board sections, only its own marker", () => {
+    const text = body(pullSections([buildRun(), ...reviewRun()]));
+    expect(text).not.toContain("### Plan");
+    expect(text).not.toContain("#### Planning");
+    expect(text).not.toContain("#### Runs");
+    expect(text).not.toContain("#### History");
+    expect(text).toContain("#### Built from");
+    expect(text).toContain("#### Reviews");
+    // A section that holds none of its lines gives way whole.
+    expect(text).not.toContain("#### Rebuilds");
+    expect(text).toContain("#### Rebase and merge");
+    expect(text.endsWith(MARKER)).toBe(true);
+    // The count line links the pull request, which has no board page.
+    expect(text).toContain(
+      `- Nothing is left out; see the [pull request](https://github.com/${REPO}/pull/7).`,
+    );
+  });
+
+  it("shows the build run a pull request was built from, with its task's brief link", () => {
+    const text = body(
+      pullSections([
+        event({
+          runId: "build-42-t01-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "ended",
+          at: "2026-12-04T09:00:00Z",
+        }),
+        ...reviewRun(),
+      ]),
+    );
+    expect(text).toContain("#### Built from");
+    expect(text).toContain(
+      `- Built from #42 [\`t01\`](${WEBSITE}/plans/${REPO}/42#t01), [build run](${WEBSITE}/agents/build/runs/build-42-t01-1).`,
+    );
+  });
+
+  it("shows no Built from line until a build run records the issue and the task", () => {
+    const text = body(
+      pullSections([
+        event({ runId: "build-42-t01-1", agent: "build", task: "t01" }),
+        ...reviewRun(),
+      ]),
+    );
+    expect(text).not.toContain("#### Built from");
+    expect(text).not.toContain("Built from #");
+  });
+
+  it("shows a review's run page, its verdict and the review it posted", () => {
+    const text = body(pullSections(reviewRun()));
+    expect(text).toContain(
+      `- [review run](${WEBSITE}/agents/review/runs/review-7-a1): approved ([review](${REVIEW_URL})).`,
+    );
+  });
+
+  it("shows a fix round's build run and why it ran, through neutralize()", () => {
+    const text = body(
+      pullSections([
+        ...reviewRun(),
+        event({
+          runId: "build-42-t01-1-fix-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "phase",
+          phase: "fix round 1",
+          why: "the review's findings, see [here](https://example.test) @maintainer",
+          at: "2026-12-04T10:00:00Z",
+        }),
+      ]),
+    );
+    expect(text).toContain("#### Rebuilds");
+    const why = "the review's findings, see [here](https://example.test) @maintainer";
+    expect(text).toContain(
+      `- [${neutralize("Fix round 1")}](${WEBSITE}/agents/build/runs/build-42-t01-1-fix-1): ${neutralize(why, { comment: true })}`,
+    );
+    // The why cannot mention anyone or render a link of its own.
+    expect(text).not.toContain("@maintainer");
+  });
+
+  it("keeps a fix round's line after the round ended, and names the build that opened it", () => {
+    const text = body(
+      pullSections([
+        event({
+          runId: "build-42-t01-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "ended",
+          at: "2026-12-04T08:00:00Z",
+        }),
+        event({
+          runId: "build-42-t01-1-fix-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "phase",
+          phase: "fix round 1",
+          why: "a writer's `/fix`",
+          at: "2026-12-04T09:00:00Z",
+        }),
+        event({
+          runId: "build-42-t01-1-fix-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "ended",
+          at: "2026-12-04T09:30:00Z",
+        }),
+      ]),
+    );
+    // Built from the build that opened the pull request, never the round that rebuilt it.
+    expect(text).toContain(
+      `- Built from #42 [\`t01\`](${WEBSITE}/plans/${REPO}/42#t01), [build run](${WEBSITE}/agents/build/runs/build-42-t01-1).`,
+    );
+    expect(text).toContain(
+      `- [${neutralize("Fix round 1")}](${WEBSITE}/agents/build/runs/build-42-t01-1-fix-1): ${neutralize("a writer's `/fix`", { comment: true })}`,
+    );
+    // The round ended, so nothing is running.
+    expect(alwaysLines(text).now).toBe("**Now:** Nothing is running.");
+  });
+
+  it("shows each rebase run and the merge step, with their results", () => {
+    const text = body(
+      pullSections([
+        ...reviewRun(),
+        event({
+          runId: "rebase-7-a1",
+          agent: "rebase",
+          task: null,
+          kind: "ended",
+          result: "rebased",
+          at: "2026-12-04T10:00:00Z",
+        }),
+      ]),
+    );
+    expect(text).toContain("#### Rebase and merge");
+    expect(text).toContain(`- [rebase run](${WEBSITE}/agents/rebase/runs/rebase-7-a1): rebased.`);
+    expect(text).toContain(
+      `- Merge ([review run](${WEBSITE}/agents/review/runs/review-7-a1)): merged.`,
+    );
+  });
+
+  it("names the Now line in the factory's own phrases", () => {
+    const queued = body(
+      pullSections([
+        event({
+          runId: "review-7-a1",
+          agent: "review",
+          task: null,
+          kind: "phase",
+          phase: "Review queued",
+        }),
+      ]),
+    );
+    expect(alwaysLines(queued).now).toBe(
+      `**Now:** Review queued. ([run](${WEBSITE}/agents/review/runs/review-7-a1))`,
+    );
+
+    const inReview = body(
+      pullSections([event({ runId: "review-7-a1", agent: "review", task: null, kind: "started" })]),
+    );
+    expect(alwaysLines(inReview).now).toContain("**Now:** In review.");
+
+    const fixing = body(
+      pullSections([
+        event({
+          runId: "build-42-t01-1-fix-1",
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "phase",
+          phase: "fix round 1",
+        }),
+      ]),
+    );
+    expect(alwaysLines(fixing).now).toContain(`**Now:** ${neutralize("Fix round 1 running.")}`);
+
+    const waiting = body(
+      pullSections([
+        event({
+          runId: "review-7-a1",
+          agent: "review",
+          task: null,
+          kind: "phase",
+          phase: "Waiting for checks to merge",
+        }),
+      ]),
+    );
+    expect(alwaysLines(waiting).now).toContain("**Now:** Waiting for checks to merge.");
+
+    const merged = body(pullSections(reviewRun()));
+    expect(alwaysLines(merged).now).toBe(
+      `**Now:** Merged. ([run](${WEBSITE}/agents/review/runs/review-7-a1))`,
+    );
+    expect(pullNow(EMPTY_STATUS)).toEqual({ text: "Nothing is running." });
+  });
+
+  it("names a run by its name when the deployment sets no website", () => {
+    const text = body({ ...pullSections(reviewRun()), website: null });
+    expect(text).toContain("- review run: approved ([review](");
+    expect(text).not.toContain(`${WEBSITE}/agents/review/runs`);
+  });
+
+  it("stays within MAX_STATUS_BYTES with every section full", () => {
+    const many = [...reviewRun()];
+    for (let round = 1; round <= 8; round++) {
+      many.push(
+        event({
+          runId: `build-42-t01-1-fix-${round}`,
+          agent: "build",
+          task: "t01",
+          issue: 42,
+          kind: "phase",
+          phase: `fix round ${round}`,
+          why: "w".repeat(120),
+          at: `2026-12-04T1${round}:00:00Z`,
+        }),
+      );
+    }
+    const text = body(pullSections(many));
+    expect(bytes(text)).toBeLessThanOrEqual(MAX_STATUS_BYTES);
+    expect(text).toContain("more rebuilds.");
   });
 });

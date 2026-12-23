@@ -1,7 +1,7 @@
 import type { Disposition } from "../run-queue.ts";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "@cloudflare/think/workflows";
 import type { AgentWorkflowEvent } from "agents/workflows";
-import { captainAgent, filingAgent, planAgent } from "../agents.ts";
+import { captainAgent, filingAgent, planAgent, reviewAgent } from "../agents.ts";
 import { sha256Hex } from "../captain/webhook.ts";
 import { buildBranch } from "../branches.ts";
 import {
@@ -14,7 +14,7 @@ import { createBuilder } from "../build/builder.ts";
 import { draftComments } from "../build/draft.ts";
 import { progressComments, websiteUrl } from "../build/progress.ts";
 import { withClosingLine } from "../build/report.ts";
-import { branchState, branchTip } from "../changes.ts";
+import { branchState, branchTip, factoryPullRequest } from "../changes.ts";
 import { readRepositoryConfig } from "../environment.ts";
 import { readBaseChecks } from "../filing/checks.ts";
 import { filingEnabled } from "../filing/decide.ts";
@@ -1380,6 +1380,11 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       notice?: string | null;
       /** What the Now line says, when the run should say it rather than the newest run. */
       now?: StatusNow | null;
+      /**
+       * The pull requests to write beside the issue's comment, in the same step: the board's status
+       * names each task's pull request, never the trigger (t06).
+       */
+      pulls?: readonly number[];
     },
   ): Promise<string> {
     return await step.do(name, GITHUB_RETRY, async () => {
@@ -1406,8 +1411,49 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
         writes: written.writes,
         minimized: written.minimized,
       });
+      if (input.pulls !== undefined) {
+        await this.#writePullStatuses(github, ownLogins, botLogin, input.pulls);
+      }
       return written.url;
     });
+  }
+
+  /**
+   * Writes the status comment of each open, factory-opened pull request in `pulls`, inside the step
+   * that wrote the issue's: the review agent holds what its comment shows, so the advance only
+   * renders it. A pull request whose review agent holds no event, one that is closed or merged,
+   * and a person's (Q9 a) are left alone, and a failed write is logged and never fails the step.
+   */
+  async #writePullStatuses(
+    github: Octokit,
+    ownLogins: OwnLogins,
+    botLogin: string,
+    pulls: readonly number[],
+  ): Promise<void> {
+    const website = websiteUrl(this.env.WEBSITE_URL);
+    for (const number of new Set(pulls)) {
+      try {
+        const { data: pull } = await github.rest.pulls.get({ ...this.#repo, pull_number: number });
+        // Only an open pull request the App opened itself: a merged one stays untouched, and a
+        // person's gets no status comment (Q9 a).
+        if (pull.state !== "open" || !factoryPullRequest(pull, ownLogins)) continue;
+        const agent = await reviewAgent(this.env, this.#repository, number);
+        // Nothing to show: its first review has not been queued or started yet.
+        if ((await agent.statusState()).runs.length === 0) continue;
+        const owner = new StatusOwner(
+          agent,
+          { kind: "pull-request", repo: this.#repository, number },
+          githubStatusComments(github, this.#repo, number),
+          ownLogins,
+          botLogin,
+          true,
+        );
+        const written = await owner.writeStatusComment({ status: null, website });
+        log("pr-status-written", { pr: number, id: written.id, writes: written.writes });
+      } catch (error) {
+        log("pr-status-skipped", { pr: number, ...describeError(error) }, "warn");
+      }
+    }
   }
 
   /**
@@ -6062,6 +6108,9 @@ export class PlanWorkflow extends ThinkWorkflow<PlanAgent, PlanTrigger> {
       },
       // The Now line says what the ask below says, in the same words.
       now: shown.length > 0 ? { text: noticesNow(shown.length) } : null,
+      // Each task's pull request, read from the status this step just wrote, never from the
+      // trigger: its own review agent's comment shows a first review that waits, and t05's lines.
+      pulls: advanced.status.tasks.map((task) => task.pr).filter((pr): pr is number => pr !== null),
     });
     if (notices.length > 0 && shown.length > 0) {
       // A new comment notifies; it lists every ask still open, so the earlier one can go.

@@ -48,7 +48,7 @@ import {
   it,
   vi,
 } from "vite-plus/test";
-import { filingAgent } from "../../agents.ts";
+import { filingAgent, reviewAgent } from "../../agents.ts";
 import type { CaptainAgent } from "../../captain/agent.ts";
 import { captainDeliveryId, captainProof } from "../../captain/command.ts";
 import { replyMarker } from "../../captain/report.ts";
@@ -82,6 +82,8 @@ import { BOARD_BUDGET_MS, MAX_RETRIES } from "../../plan/schedule.ts";
 import { STATUS_FILE, type BuildStatus, type TaskStatus } from "../../plan/status.ts";
 import { BUG_HAND_OFF } from "../../plan/implement.ts";
 import { planRunId, statusMarker, type BugTrigger, type PlanTrigger } from "../../plan/webhook.ts";
+import { REVIEW_QUEUED } from "../../status/events.ts";
+import { statusCommentMarker } from "../../status/owner.ts";
 import { buildBranch } from "../../branches.ts";
 import { fakeSandbox } from "../fakes/container.ts";
 import { fakeGitHub, type FakeComment } from "../fakes/github.ts";
@@ -4306,6 +4308,45 @@ describe("the plan Workflow's filing", () => {
       "oxc-factory[bot]",
     ]);
     expect(statuses[0]!.body).toBe(former.body);
+  }, 120_000);
+
+  it("writes each factory pull request's status comment that the board's status names", async () => {
+    // The trigger names no pull request: the advance finds it in the status it just wrote.
+    const PR = 9;
+    const HEAD = "d".repeat(40);
+    const approvedSha = await seedApprovedBoard(
+      taskStatus({ state: "in-review", pr: PR, head: HEAD }),
+    );
+    expect(approvedSha).toHaveLength(40);
+    fakeGitHub().seedPullRequest({
+      number: PR,
+      title: "Build t01",
+      head: buildBranch(ISSUE, "t01"),
+      headSha: HEAD,
+    });
+    // The review queue recorded the first review's wait, which no run has started yet.
+    await (
+      await reviewAgent(env, REPO, PR)
+    ).recordStatusEvent({
+      runId: `review-${PR}-1`,
+      agent: "review",
+      kind: "phase",
+      phase: REVIEW_QUEUED,
+      at: AT,
+    });
+
+    const run = await open(advanceTrigger("pr-status-1"));
+    expect(await run.step("advance")).toMatchObject({ kind: "ok" });
+    await run.waitForStatus("complete");
+
+    const marker = statusCommentMarker({ kind: "pull-request", repo: REPO, number: PR });
+    const statuses = (fakeGitHub().issue(PR)?.comments ?? [])
+      .map((comment) => comment.body)
+      .filter((body) => body.includes(marker));
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toContain("**Now:** Review queued.");
+    expect(statuses[0]).toContain(`/agents/review/runs/review-${PR}-1`);
+    expect(statuses[0]).not.toContain("### Plan");
   }, 120_000);
 
   it("leaves a board another App wrote alone, which the deployment does not name", async () => {

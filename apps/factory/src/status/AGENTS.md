@@ -8,8 +8,11 @@ is the plan agent's (`src/plan/report.ts`); how a run reports itself is in `docs
   agent the one of a pull request: `agents.ts` keys both (`planAgent()`, `reviewAgent()`), and both
   extend `QueuedSandboxAgent`, so the owner lives in a Durable Object the deployment already binds
   and needs no binding of its own. Every other agent sends the owner its run boundaries; only the
-  owner renders the comment and writes it. Never add a second writer: two writers would overwrite
-  each other's lines.
+  owner renders the comment. On an issue, never add a second writer: a second Workflow would write
+  an old board back. On a pull request the review run and the advance both write it (`#status()` in
+  `review/workflow.ts`, `#writePullStatuses()` in `plan/workflow.ts`), so everything its sections
+  show is kept in the review agent's state, never passed by one writer: both render the same state,
+  and a write whose state moved re-renders (`StatusOwner.writeStatusComment()`).
 - **Only plan runs write an issue's status comment.** The owner's write is a Workflow step of a
   plan run, which hands it `this.agent` as its reader (`statusState()`) and
   `githubStatusComments()` made with the step's own client: the board, the client and the
@@ -69,6 +72,38 @@ is the plan agent's (`src/plan/report.ts`); how a run reports itself is in `docs
     `minimizeSupersededAsks()` in `plan/asks.ts` keeps handling them. Its text is the Now line.
   - A closed issue or pull request is left untouched, and nothing is backfilled: open ones move on
     their next event (Q2 a).
+- **A pull request's comment.** One per pull request the App opened itself — a build's, a triage
+  fix's (`factoryPullRequest()` in `changes.ts`, a former App's included). A person's gets none
+  (Q9 a), and neither does a closed or merged one beyond the write of the run that merged it.
+  - It has no board: the owner's write input holds no status, and the sections render above the
+    owner's own marker (`statusCommentMarker()`), by which the next write finds it. Its sections
+    are Built from, Reviews, Rebuilds, and Rebase and merge (`statusSections()` in `render.ts`); it
+    has no Planning, Plan changes, Runs or History.
+  - **Built from** names the issue and task of the newest build run that recorded them
+    (`StatusEvent.issue`, t04), the task's brief as `/plans/<owner>/<repository>/<n>#tNN`, and that
+    run's page. A fix round's run is never it, though it names the same task: the boundaries tell a
+    round's run from the build that opened the pull request (`fixRoundRunIds()`).
+  - **Reviews** gives one line per review run that posted a verdict: its page, its verdict, and the
+    pull request review it posted (`StatusEvent.review`), which stays a review because its findings
+    are inline.
+  - **Rebuilds** gives one line per fix round, with its run page and why it ran (`StatusEvent.why`),
+    read from the boundaries (`fixRoundPhase()`, `fixRoundOf()`) so a round that ended keeps its
+    line.
+  - **Rebase and merge** gives one line per rebase run, with its result, and one per merge step a
+    review run made, with what GitHub reported (`StatusEvent.merge`).
+  - The **Now** line uses the factory's fixed phrases: `Review queued`, `In review`,
+    `Fix round N running`, `Waiting for checks to merge` and `Merged` (`pullNow()`), and the state's
+    own words for anything else.
+  - **Review queued.** `enqueue()` records it (`REVIEW_QUEUED`, through the base class's
+    `recordStatusEvent()`), with no GitHub read and no client, for a trigger that waits for a slot
+    and starts a review — never a writer's `/fix`. The run's first step replaces it with its start,
+    so a waiting review reads as waiting. When a newer trigger replaces the waiting one, or `#start()`
+    answers `duplicate`, the queue records that trigger's line as ended, so it never outlives its run.
+    The queue never writes a comment.
+  - **The advance writes it too.** A plan advance writes each open factory pull request's comment in
+    its `advance-status` step, for the pull requests the board's status names — never the trigger's —
+    and skips one whose review agent holds no event. A failed write is logged and never fails the
+    step, and a merged pull request is left untouched (t05 relies on it).
 - **Tests.** The state, the sections and the minimize list are pure, so each is unit-tested beside
   its module; the write loop is tested with a fake GitHub (`StatusComments`) and a fake store, so
   no test needs a client.

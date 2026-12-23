@@ -10,6 +10,9 @@ import { inlineCode, neutralize } from "../markdown.ts";
 import type { BoardChanges } from "../plan/board.ts";
 import { inline, MAX_STATUS_BYTES, renderStatus, type StatusInput } from "../plan/report.ts";
 import {
+  REVIEW_QUEUED,
+  WAITING_FOR_CHECKS,
+  fixRoundOf,
   latestRuns,
   nowRun,
   planningRuns,
@@ -126,11 +129,42 @@ export function nowFromState(state: StatusState): StatusNow {
 }
 
 /**
+ * The Now line of a pull request's comment, from the owner's state: the factory's fixed phrases for
+ * the states a pull request shows — a review waiting for its slot, a review going, a fix round
+ * running, a merge waiting for its checks, and a merge — and the state's own words for anything
+ * else. The run it names is the one its line links.
+ */
+export function pullNow(state: StatusState): StatusNow {
+  const run = nowRun(state);
+  if (run !== null) {
+    const where = { agent: run.agent, runId: run.runId };
+    if (run.agent === "review") {
+      if (run.phase === REVIEW_QUEUED) return { text: "Review queued.", run: where };
+      if (run.phase === WAITING_FOR_CHECKS) {
+        return { text: "Waiting for checks to merge.", run: where };
+      }
+      return { text: "In review.", run: where };
+    }
+    const round = fixRoundOf(run.phase);
+    if (run.agent === "build" && round !== null) {
+      return { text: `Fix round ${round} running.`, run: where };
+    }
+  }
+  const merged = state.runs.findLast((one) => one.agent === "review" && one.merge === "merged");
+  if (merged !== undefined) {
+    return { text: "Merged.", run: { agent: merged.agent, runId: merged.runId } };
+  }
+  return nowFromState(state);
+}
+
+/**
  * The Now line, at most `limit` bytes: the run link gives way first, then the text is cut, so the
  * Now line and the count line never take more than `ALWAYS_LINES_MAX_BYTES` together.
  */
 function nowLine(input: StatusSectionInput, limit: number): string {
-  const now = input.now ?? nowFromState(input.state);
+  const now =
+    input.now ??
+    (input.owner.kind === "pull-request" ? pullNow(input.state) : nowFromState(input.state));
   // A writer's ask may be several lines, and the Now line is one: its text is collapsed first.
   const text = neutralize(now.text.replaceAll(/\s+/g, " ").trim(), { comment: true });
   const url =
@@ -242,13 +276,135 @@ function changeSectionLines(changes: BoardChanges): string[] {
   return lines;
 }
 
+/** A run's page as a markdown link, or the words naming it when the deployment sets no website. */
+function runLink(input: StatusSectionInput, agent: string, runId: string, words: string): string {
+  const url = websiteLink(input.website, runPath(agent, runId));
+  const text = neutralize(words);
+  return url === null ? text : `[${text}](${url})`;
+}
+
+/** A URL a run recorded as its page, when it is an `https` one: never another scheme. */
+function pageLink(url: string | null): string | null {
+  return url !== null && url.startsWith("https://") ? url : null;
+}
+
 /**
- * The owner's sections, in the order the room is given to them: the Planning section (what each
- * plan, answer or tasks run did), the Plan changes the board's last re-plan made, each task's
- * latest run, then the newest history. Each holds at most `MAX_SHOWN_SECTION_LINES` of its lines
- * (`fitSections()`), and counts the rest in a line of its own.
+ * The runs the boundaries show as fix rounds: a round's latest boundary names `ended` once it
+ * ended, so the history is what tells its run from the build that opened the pull request.
+ */
+function fixRoundRunIds(state: StatusState): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const boundary of state.history) {
+    if (fixRoundOf(boundary.phase) !== null) ids.add(boundary.runId);
+  }
+  return ids;
+}
+
+/**
+ * The newest build run that named the issue and task it built: the pull request's Built from run,
+ * never a fix round of the same task. Null until a build run records them (t04), since no other run
+ * knows the board a pull request belongs to.
+ */
+function builtFromRun(state: StatusState): StatusRun | null {
+  const rounds = fixRoundRunIds(state);
+  return (
+    state.runs.findLast(
+      (run) =>
+        run.agent === "build" && run.issue !== null && run.task !== null && !rounds.has(run.runId),
+    ) ?? null
+  );
+}
+
+/**
+ * The Built from section's line: the issue and task the pull request was built from, the task's
+ * brief on that repository's board page, and the build run's page. No line until a build run
+ * recorded the issue and the task.
+ */
+function builtFromLines(input: StatusSectionInput): string[] {
+  const run = builtFromRun(input.state);
+  if (run === null || run.issue === null || run.task === null) return [];
+  const brief = websiteLink(input.website, briefPath(input.owner.repo, run.issue, run.task));
+  const task = brief === null ? inlineCode(run.task) : `[${inlineCode(run.task)}](${brief})`;
+  return [
+    `- Built from #${run.issue} ${task}, ${runLink(input, "build", run.runId, "build run")}.`,
+  ];
+}
+
+/**
+ * The Reviews section's lines, newest first: one per review run that posted a verdict, with its run
+ * page, the verdict, and the pull request review it posted — which stays a review, its findings
+ * inline.
+ */
+function reviewLines(input: StatusSectionInput): string[] {
+  return input.state.runs
+    .filter((run) => run.agent === "review" && run.verdict !== null)
+    .toReversed()
+    .map((run) => {
+      const page = pageLink(run.review);
+      const review = page === null ? "" : ` ([review](${page}))`;
+      const verdict = neutralize(run.verdict ?? "", { comment: true });
+      return `- ${runLink(input, "review", run.runId, "review run")}: ${verdict}${review}.`;
+    });
+}
+
+/**
+ * The Rebuilds section's lines, newest first: one per fix round, naming the round's build run and
+ * why the round ran, as the issue's Rebuilds line does. A round is read from the boundaries, not
+ * from the run's latest one: a round that ended is still a round the pull request was rebuilt by.
+ */
+function rebuildLines(input: StatusSectionInput): string[] {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const boundary of input.state.history.toReversed()) {
+    const round = fixRoundOf(boundary.phase);
+    if (round === null || seen.has(boundary.runId)) continue;
+    seen.add(boundary.runId);
+    const link = runLink(input, "build", boundary.runId, `Fix round ${round}`);
+    lines.push(
+      boundary.why === null
+        ? `- ${link}.`
+        : `- ${link}: ${neutralize(boundary.why, { comment: true })}.`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The Rebase and merge section's lines, newest first: one per rebase run, with its page and its
+ * result, and one per merge step a review run made, with its page and what GitHub reported.
+ */
+function rebaseLines(input: StatusSectionInput): string[] {
+  const lines: string[] = [];
+  for (const run of input.state.runs.toReversed()) {
+    if (run.agent === "rebase") {
+      const result = run.result === null ? null : neutralize(run.result, { comment: true });
+      const link = runLink(input, "rebase", run.runId, "rebase run");
+      lines.push(result === null ? `- ${link}.` : `- ${link}: ${result}.`);
+    } else if (run.agent === "review" && run.merge !== null) {
+      const link = runLink(input, "review", run.runId, "review run");
+      lines.push(`- Merge (${link}): ${neutralize(run.merge, { comment: true })}.`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The owner's sections, in the order the room is given to them. An issue's comment shows the
+ * Planning section (what each plan, answer or tasks run did), the Plan changes the board's last
+ * re-plan made, each task's latest run, then the newest history; a pull request's shows what it
+ * was built from, its reviews, its fix rounds and its rebase and merge runs, and no board. Each
+ * section holds at most `MAX_SHOWN_SECTION_LINES` of its lines (`fitSections()`), and counts the
+ * rest in a line of its own.
  */
 function statusSections(input: StatusSectionInput): StatusSection[] {
+  if (input.owner.kind === "pull-request") {
+    return [
+      { heading: "#### Built from", noun: "lines", lines: builtFromLines(input) },
+      { heading: "#### Reviews", noun: "reviews", lines: reviewLines(input) },
+      { heading: "#### Rebuilds", noun: "rebuilds", lines: rebuildLines(input) },
+      { heading: "#### Rebase and merge", noun: "lines", lines: rebaseLines(input) },
+    ];
+  }
   const changes = input.changes ?? null;
   return [
     {

@@ -19,6 +19,23 @@ export const MAX_STATUS_RUNS = 40;
 /** The boundaries the state keeps, newest last; the comment shows at most five of them. */
 export const MAX_STATUS_HISTORY = 20;
 
+/** The phase a review waits in for a free slot, before its run starts (`enqueue()`). */
+export const REVIEW_QUEUED = "Review queued";
+
+/** The phase a review run records while it waits for the checks that gate its merge. */
+export const WAITING_FOR_CHECKS = "Waiting for checks to merge";
+
+/** The phase a build run records for the fix round it runs: `fix round 1`. */
+export function fixRoundPhase(round: number): string {
+  return `fix round ${round}`;
+}
+
+/** The fix round a phase names, or null: a build run's `fix round 1` (`fixRoundPhase()`). */
+export function fixRoundOf(phase: string): number | null {
+  const found = /^fix round (\d{1,2})$/.exec(phase);
+  return found === null ? null : Number(found[1]);
+}
+
 /** One run boundary, as another agent tells the owner about it. */
 export interface StatusEvent {
   /** The run it is about: the same run's later event replaces the earlier one. */
@@ -37,10 +54,35 @@ export interface StatusEvent {
    */
   revision?: string | null;
   /**
-   * What the run did, in one short line, for a plan, answer or tasks run's Planning line: the
-   * factory's own words, recorded by the run that ended.
+   * What the run did, in one short line, for a plan, answer or tasks run's Planning line, and for
+   * a rebase run's line: the factory's own words, recorded by the run that ended.
    */
   result?: string | null;
+  /**
+   * The issue a build run works on, beside its `task`: the pull request's Built from line links
+   * that task's brief on that board. Absent on every other run, and on one that names no board.
+   */
+  issue?: number | null;
+  /**
+   * The verdict a review run posted (`approved`, `changes requested`, ...), which its Reviews line
+   * shows. Absent on every other run, and on a review run that posted none.
+   */
+  verdict?: string | null;
+  /**
+   * The page a run wrote that its line links, as a URL: the pull request review a review run
+   * posted. Absent when the run wrote none.
+   */
+  review?: string | null;
+  /**
+   * Why a fix round ran, in one short line: the review's findings, a writer's `/fix`, a conflict
+   * or a retry. The Rebuilds line shows it, as the issue's does. Absent on every other run.
+   */
+  why?: string | null;
+  /**
+   * The merge step's result (`merged`, or why it merged nothing), for the Rebase and merge line.
+   * Absent until a run decides, and on every run that merges nothing.
+   */
+  merge?: string | null;
   /** When the boundary happened, an ISO 8601 time. */
   at: string;
 }
@@ -57,6 +99,16 @@ export interface StatusBoundary {
   revision: string | null;
   /** What the run did in one line, or null. */
   result: string | null;
+  /** The issue a build run works on, or null. */
+  issue: number | null;
+  /** The verdict a review run posted, or null. */
+  verdict: string | null;
+  /** The page a run wrote that its line links, or null. */
+  review: string | null;
+  /** Why a fix round ran, or null. */
+  why: string | null;
+  /** The merge step's result, or null. */
+  merge: string | null;
   at: string;
 }
 
@@ -72,6 +124,16 @@ export interface StatusRun {
   revision: string | null;
   /** What the run did in one line, or null. */
   result: string | null;
+  /** The issue a build run works on, or null: the Built from line's board. */
+  issue: number | null;
+  /** The verdict a review run posted, or null. */
+  verdict: string | null;
+  /** The page a run wrote that its line links, or null. */
+  review: string | null;
+  /** Why a fix round ran, or null. */
+  why: string | null;
+  /** The merge step's result, or null. */
+  merge: string | null;
   /** When the owner first saw the run, or when it started. */
   startedAt: string;
   /** When its latest boundary happened. */
@@ -94,6 +156,11 @@ function field(value: string | null | undefined): string | null {
   return text.length > MAX_EVENT_CHARS ? text.slice(0, MAX_EVENT_CHARS) : text;
 }
 
+/** An issue number the event names, or null when it names none or names no positive integer. */
+function issueNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
 /**
  * The boundary `event` names, or null when it names none: no run, no agent, or a time that does
  * not parse. A boundary with no time would change a line to say when it happened with nothing, so
@@ -114,6 +181,11 @@ function boundaryOf(event: StatusEvent): StatusBoundary | null {
     phase,
     revision: field(event.revision),
     result: field(event.result),
+    issue: issueNumber(event.issue),
+    verdict: field(event.verdict),
+    review: field(event.review),
+    why: field(event.why),
+    merge: field(event.merge),
     at,
   };
 }
@@ -139,7 +211,12 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
       previous.ended === ended &&
       previous.phase === boundary.phase &&
       previous.revision === boundary.revision &&
-      previous.result === boundary.result
+      previous.result === boundary.result &&
+      previous.issue === boundary.issue &&
+      previous.verdict === boundary.verdict &&
+      previous.review === boundary.review &&
+      previous.why === boundary.why &&
+      previous.merge === boundary.merge
     ) {
       return current;
     }
@@ -152,6 +229,11 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
     ended: boundary.kind === "ended",
     revision: boundary.revision,
     result: boundary.result,
+    issue: boundary.issue,
+    verdict: boundary.verdict,
+    review: boundary.review,
+    why: boundary.why,
+    merge: boundary.merge,
     startedAt: previous?.startedAt ?? boundary.at,
     at: boundary.at,
   };
@@ -172,10 +254,34 @@ export function applyEvent(state: StatusState | null | undefined, event: StatusE
 export function stateVersion(state: StatusState): string {
   const last = state.history.at(-1);
   return JSON.stringify([
-    state.runs.map((run) => [run.runId, run.task, run.phase, run.revision, run.result, run.at]),
+    state.runs.map((run) => [
+      run.runId,
+      run.task,
+      run.phase,
+      run.revision,
+      run.result,
+      run.issue,
+      run.verdict,
+      run.review,
+      run.why,
+      run.merge,
+      run.at,
+    ]),
     last === undefined
       ? null
-      : [last.runId, last.kind, last.phase, last.revision, last.result, last.at],
+      : [
+          last.runId,
+          last.kind,
+          last.phase,
+          last.revision,
+          last.result,
+          last.issue,
+          last.verdict,
+          last.review,
+          last.why,
+          last.merge,
+          last.at,
+        ],
   ]);
 }
 
