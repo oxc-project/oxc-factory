@@ -8,7 +8,7 @@ const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as 
 /**
  * The Worker the Workers-runtime tests in this directory load in workerd: the production Worker
  * (`cloudflare.config.ts`) under the same name, with the same export, binding and trigger names,
- * but three differences.
+ * but four differences.
  *
  * - The six sandbox agent Durable Objects are declared without containers: the plugin runs a
  *   container-backed Durable Object only with a local Docker engine, and these tests run without
@@ -17,6 +17,8 @@ const RETENTION = { successRetention: "30 days", errorRetention: "30 days" } as 
  * - The six secrets are fake text bindings, so no Cloudflare account and no secret is needed.
  * - Observability is left out: the tests call the entrypoint themselves. The two cron triggers
  *   are production's, so the config names both crons as the deployed Worker does.
+ * - The Analytics SQL binding is left out: it reads a real account's logs over a remote proxy, so
+ *   a test that needs a query fakes it, as the fake sandbox stands in for the containers.
  */
 export default defineConfig({
   worker: {
@@ -114,6 +116,12 @@ export default defineConfig({
         namespace: "1001",
         simple: { limit: 300, period: 60 },
       }),
+      /**
+       * The deployed version's metadata, as in production: workerd runs this binding locally, so
+       * the code that reads it runs here too. Nothing is deployed, so it names no tag, and a
+       * reader must add no field for one.
+       */
+      VERSION_METADATA: bindings.versionMetadata(),
       TRIAGE_WORKFLOW: bindings.workflow({
         name: "triage",
         worker: WORKER,
