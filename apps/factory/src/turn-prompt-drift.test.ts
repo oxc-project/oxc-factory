@@ -4,10 +4,16 @@
  * instance to sleep. A direct `step.prompt()` is the drift this catches, in a new workflow or in
  * an old one.
  *
+ * A Workflow's turn goes through `promptTurn()` itself, or through the helper that runs a turn and
+ * asks for its report again (`promptReportAgain()`, `report-again.ts`), which goes through
+ * `promptTurn()` too: a Workflow that asks for a report again calls that helper alone, so either
+ * call is a turn on the helper. The second check reads every source without a list, so it covers
+ * the new module as well: the helper is no place for a `step.prompt()` either.
+ *
  * The sources are read as text when the test's bundle is built, through `import.meta.glob`, as
  * `factory-skills.ts` reads the bundled skills: a new file is checked without being listed here.
- * Tests, the Workers-runtime tests, the eval and the helper itself are left out — the helper is
- * the one place a step's `prompt` may be called, and the others drive or stub it on purpose.
+ * Tests, the Workers-runtime tests, the eval and `turn-prompt.ts` itself are left out — that file
+ * is the one place a step's `prompt` may be called, and the others drive or stub it on purpose.
  *
  * Comments are left out of the search: several of them name `step.prompt` in prose (for instance
  * `sandbox-agent.ts`'s note on the structured-output tool), and prose is no call.
@@ -23,6 +29,9 @@ const sources: Record<string, string> = import.meta.glob("./**/*.ts", {
 
 /** The paths the check leaves out: tests, the Workers-runtime tests, the eval, and the helper. */
 const SKIPPED = [/\.test\.ts$/, /^\.\/workers-test\//, /^\.\/eval\//, /^\.\/turn-prompt\.ts$/];
+
+/** The calls that are a turn on the helper: `promptTurn()`, or the helper that runs one. */
+const TURN_CALLS = ["promptTurn(", "promptReportAgain("] as const;
 
 /** The six workflows, whose every turn must go through the helper. */
 const WORKFLOWS = [
@@ -46,6 +55,12 @@ const EXPRESSION_START = "(,=:[!&|?{};+-*%<>~^";
 /** The source files the check reads, by path. */
 function checked(): [string, string][] {
   return Object.entries(sources).filter(([path]) => !SKIPPED.some((skip) => skip.test(path)));
+}
+
+/** Whether `source`'s turns go through the helper: a call of `promptTurn()` or of the new one. */
+function usesTurnHelper(source: string): boolean {
+  const text = code(source);
+  return TURN_CALLS.some((call) => text.includes(call));
 }
 
 /** The step `prompt` calls `source` makes, its comments left out. */
@@ -137,7 +152,20 @@ describe("the turn helper's drift guard", () => {
   });
 
   it("has every workflow's turns go through the helper", () => {
-    for (const path of WORKFLOWS) expect(code(sources[path] ?? ""), path).toContain("promptTurn(");
+    for (const path of WORKFLOWS) expect(usesTurnHelper(sources[path] ?? ""), path).toBe(true);
+  });
+
+  it("accepts a workflow that calls only the report-again helper, and no direct prompt", () => {
+    // A turn the new helper runs: `promptTurn()` is inside the helper, so the call is enough.
+    const again =
+      'const report = await promptReportAgain(step, this.agent, runId, "plan", options, asks);';
+    expect(usesTurnHelper(again)).toBe(true);
+    expect(directPrompts(again)).toEqual([]);
+    // A turn the helper does not run, and a direct call, are still refused.
+    const direct = 'const report = await step.prompt("plan", options);';
+    expect(usesTurnHelper(direct)).toBe(false);
+    expect(directPrompts(direct)).toEqual(["step.prompt("]);
+    expect(usesTurnHelper('const report = await promptSomethingElse(step, "plan");')).toBe(false);
   });
 
   it("finds no step prompt call outside the helper", () => {
