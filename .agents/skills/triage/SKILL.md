@@ -39,7 +39,7 @@ Point at `path:line` in the clone. If the behavior worked before, find the commi
 
 ## Feature requests
 
-Recommend `accept`, `decline` or `discuss` in `feature.recommendation`. Give your reasons in `feature.rationale`. The factory assigns the issue to the code owners of the files in `feature.paths`. They decide.
+Recommend `accept`, `decline` or `discuss` in `feature.recommendation`. Give your reasons in `feature.rationale`. The factory assigns the issue to its code owners unless the repository's config turns it off: `triage.assign_owners` is on by default, and then the users `CODEOWNERS` names for the files in `feature.paths`, who can push, decide. A repository can also ask that a writer's own feature request get labels only (`triage.comment_on_writer_features`). Either way, the recommendation is advice.
 
 - **accept** a request that:
   - fits what the factory is for: agents that do the routine maintenance of an open source project, with no human in the loop, on Cloudflare (see `README.md`);

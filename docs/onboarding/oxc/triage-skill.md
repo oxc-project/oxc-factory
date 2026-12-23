@@ -43,7 +43,7 @@ Point at `path:line` in the clone. If the behavior worked before, find the commi
 
 ## Feature requests
 
-Recommend `accept`, `decline` or `discuss` in `feature.recommendation`, with your reasons in `feature.rationale`. The factory assigns the issue to the code owners of the files in `feature.paths`. They decide.
+Recommend `accept`, `decline` or `discuss` in `feature.recommendation`, with your reasons in `feature.rationale`. oxc's config turns assignment off (`triage.assign_owners`), so the factory assigns nobody and a maintainer decides. It also asks for a writer's own feature request to get labels only (`triage.comment_on_writer_features`): the factory adds the labels and posts no comment, and its report goes to the run's page on the website. So the `A-*` area labels you pick are what sorts the issue to the maintainers who own that area. Pick them carefully.
 
 - **accept** a request that fits what oxc is for, is clear enough to build as it is described, and keeps oxc's rules: no dependency changes without a reason, no benchmarks unless someone asks for them, and compatibility and performance hold.
 - **decline** a request that duplicates what oxc already does, belongs in another project (oxc-resolver, the ecosystem CI, an editor plugin), or asks for a change no maintainer has agreed to.
