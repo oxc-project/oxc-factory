@@ -24,6 +24,8 @@ import {
   lastReportAt,
   nextStep,
   noHandOffReason,
+  shownSummary,
+  MAX_SUMMARY_WORDS,
   noHandOffRule,
   renderComment,
   renderHandOff,
@@ -219,8 +221,8 @@ describe("renderHandOff", () => {
 
   it("says the repository's opt-in approved the board, not a person", () => {
     const text = renderHandOff({ status: "handed-off", approved: true });
-    expect(text).toContain("This repository's config builds such a bug");
-    expect(text).toContain("the hand-off approves the board it writes");
+    expect(text).toContain("this repository's config approves that board");
+    expect(text).toContain("the build agent builds it");
     expect(text).toContain("a person still merges it");
     expect(text).not.toContain("adding `plan: approved`");
   });
@@ -657,32 +659,109 @@ describe("failureComment", () => {
   });
 });
 
+/** The comment's visible part, and what its one folded section holds. */
+function splitFolded(body: string): { visible: string; folded: string } {
+  const start = body.indexOf("<details>");
+  if (start === -1) return { visible: body, folded: "" };
+  const end = body.indexOf("</details>", start);
+  return {
+    visible: body.slice(0, start),
+    folded: body.slice(start, end === -1 ? body.length : end),
+  };
+}
+
+/** A comment on the confirmed bug `investigation()` reports, unless a test says otherwise. */
+function rendered(overrides: Partial<Parameters<typeof renderComment>[0]> = {}): string {
+  return renderComment({
+    runId: "triage-7-abc",
+    repo: "o/r",
+    headSha: "0123456789abcdef",
+    state: "confirmed",
+    investigation: investigation(),
+    handOff: { status: "handed-off" },
+    duplicateOf: null,
+    owners: null,
+    ...overrides,
+  });
+}
+
+/** The visible lines after the status line: what the factory did, and the next step. */
+function briefLines(body: string): string[] {
+  const parts = splitFolded(body).visible.split("\n\n");
+  const status = parts.findIndex((part) => part.startsWith("**Kind:**"));
+  return parts.slice(status + 1).filter((part) => part !== "" && !part.startsWith("####"));
+}
+
+/** How many sentences `text` holds, by the rule the summary's cut uses. */
+function sentenceCount(text: string): number {
+  return (text.match(/\.(?:\s|$)/g) ?? []).length;
+}
+
+/** A sentence of `words` words, ending with a full stop. */
+function sentenceOf(name: string, words: number): string {
+  const rest = Array.from({ length: words - 2 }, (_, index) => `word${index}`).join(" ");
+  return `${name} ${rest} end.`;
+}
+
+describe("shownSummary", () => {
+  it("shows a summary of at most 60 words whole", () => {
+    expect(shownSummary("One sentence.")).toEqual({ text: "One sentence.", cut: false });
+    const sixty = Array.from({ length: MAX_SUMMARY_WORDS }, (_, index) => `word${index}`).join(" ");
+    expect(shownSummary(sixty)).toEqual({ text: sixty, cut: false });
+  });
+
+  it("cuts after the last whole sentence that fits", () => {
+    const first = sentenceOf("First", 25);
+    const second = sentenceOf("Second", 25);
+    const third = sentenceOf("Third", 25);
+    const shown = shownSummary([first, second, third].join(" "));
+    expect(shown.text).toBe(`${first} ${second}`);
+    expect(shown.cut).toBe(true);
+  });
+
+  it("cuts at a word with an ellipsis when the first sentence alone is too long", () => {
+    const words = Array.from({ length: 80 }, (_, index) => `word${index}`);
+    const shown = shownSummary(words.join(" "));
+    expect(shown.text).toBe(`${words.slice(0, MAX_SUMMARY_WORDS).join(" ")}…`);
+    expect(shown.cut).toBe(true);
+  });
+
+  it("ends no sentence at a full stop inside a name or a version", () => {
+    const filler = Array.from({ length: 70 }, (_, index) => `word${index}`).join(" ");
+    // A cut at `file.rs` or `v1.2` would drop the rest of the sentence that names them.
+    expect(shownSummary(`file.rs:12 and v1.2 are broken. ${filler}`).text).toBe(
+      "file.rs:12 and v1.2 are broken.",
+    );
+    expect(shownSummary(`Good first. Then file.rs:12 and v1.2 ${filler}`).text).toBe("Good first.");
+  });
+
+  it("ends no sentence at a list number or an abbreviation", () => {
+    const words = Array.from({ length: 70 }, (_, index) => `word${index}`);
+    const filler = words.join(" ");
+    for (const lead of ["1.", "It fails for e.g.", "It fails, i.e.", "Rolldown vs.", "See cf."]) {
+      const shown = shownSummary(`${lead} ${filler}`);
+      const fit = MAX_SUMMARY_WORDS - lead.split(" ").length;
+      expect(shown.text).toBe(`${lead} ${words.slice(0, fit).join(" ")}…`);
+    }
+    expect(shownSummary(`1. First step.\n2. ${filler}`).text).toBe("1. First step.");
+  });
+});
+
 describe("renderComment", () => {
   it("carries the run marker and no live mentions from the agent", () => {
-    const body = renderComment({
-      runId: "triage-7-abc",
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      state: "confirmed",
+    const body = rendered({
       investigation: investigation({ summary: "Ping @maintainer <!-- fake -->" }),
-      handOff: { status: "handed-off" },
-      duplicateOf: null,
-      owners: null,
     });
     expect(body.startsWith(commentMarker("triage-7-abc"))).toBe(true);
     expect(body.split("<!--")).toHaveLength(2);
     expect(body).not.toContain("@maintainer");
     expect(body).toContain("`triage: confirmed`");
-    expect(body).toContain("#### Hand-off");
+    expect(body).toContain("I handed it to the factory's plan agent");
     expect(body).not.toContain("#### Fix");
   });
 
   it("shows the agent's output as written, but for markers", () => {
-    const comment = renderComment({
-      runId: "triage-7-abc",
-      repo: "o/r",
-      headSha: "0123456789abcdef",
-      state: "confirmed",
+    const body = rendered({
       investigation: investigation({
         reproduction: {
           status: "reproduced",
@@ -690,19 +769,13 @@ describe("renderComment", () => {
           evidence: "at resolve (@scope/x) fixes #3 <!-- fake -->",
         },
       }),
-      handOff: { status: "handed-off" },
-      duplicateOf: null,
-      owners: null,
     });
-    expect(comment).toContain("```text\nat resolve (@scope/x) fixes #3 <\u200b!-- fake -->\n```");
+    expect(body).toContain("```text\nat resolve (@scope/x) fixes #3 <\u200b!-- fake -->\n```");
   });
 
   it("makes the agent's relative repository links absolute", () => {
-    const body = renderComment({
-      runId: "triage-12-x",
+    const body = rendered({
       repo: "oxc-project/oxc-factory",
-      headSha: "0123456789abcdef",
-      state: "confirmed",
       investigation: investigation({
         rootCause:
           "The `if` in [Run an agent workflow](.github/workflows/run.yml) runs on every issue event.",
@@ -711,8 +784,6 @@ describe("renderComment", () => {
         status: "not-handed-off",
         reason: "the factory's plan agent serves another repository",
       },
-      duplicateOf: null,
-      owners: null,
     });
     expect(body).toContain(
       "[Run an agent workflow](https://github.com/oxc-project/oxc-factory/blob/0123456789abcdef/.github/workflows/run.yml)",
@@ -720,76 +791,242 @@ describe("renderComment", () => {
     expect(body).not.toContain("](.github/");
   });
 
-  it("asks the reporter's questions when it needs info", () => {
-    const body = renderComment({
-      runId: "r",
-      repo: "o/r",
-      headSha: "0123456",
+  it("keeps prose that starts with a type as prose, beside a closed fence", () => {
+    const code = "```rust\nlet x: Vec<u8> = y;\n```";
+    for (const line of ["<T> is wrong here:", "- <T> is wrong here:"]) {
+      const { folded } = splitFolded(
+        rendered({ investigation: investigation({ rootCause: `The type\n${line}\n\n${code}` }) }),
+      );
+      expect(folded).toContain(`The type\n${line.replace("<", "&lt;")}\n\n${code}`);
+    }
+  });
+
+  it("asks the reporter's questions in full, in the visible part", () => {
+    const questions = ["Which version?", "What did you run, `vpx repro.ts` or `node repro.js`?"];
+    const body = rendered({
       state: "needsInfo",
       investigation: investigation({
         reproduction: { status: "needs-info", steps: "", evidence: "" },
-        questions: ["Which version?"],
+        questions,
       }),
       handOff: { status: "not-handed-off", reason: "the bug was not reproduced" },
       duplicateOf: 3,
-      owners: null,
     });
-    expect(body).toContain("- Which version?");
-    expect(body).toContain("#3");
+    const { visible, folded } = splitFolded(body);
+    expect(visible).toContain("### Triage: more information needed");
+    expect(visible).toContain("#### What I need");
+    for (const question of questions) expect(visible).toContain(question);
+    expect(visible).toContain("Reply on this issue and I'll try again.");
+    expect(folded).not.toContain("Which version?");
   });
 });
 
-describe("renderComment for feature requests", () => {
-  const render = (owners: Parameters<typeof renderComment>[0]["owners"]) =>
-    renderComment({
-      runId: "triage-23-x",
-      repo: "o/r",
-      headSha: "0123456789abcdef",
+describe("renderComment: the visible part", () => {
+  it("renders a confirmed bug, with the evidence folded away", () => {
+    const body = rendered();
+    const { visible, folded } = splitFolded(body);
+    expect(visible).toContain("### Triage: bug confirmed");
+    expect(visible).toContain("truncateTail drops the last line.");
+    expect(visible).toContain(
+      "**Kind:** bug · **Reproduction:** reproduced · **Confidence:** high · **Label:** `triage: confirmed`",
+    );
+    expect(visible).toContain("I handed it to the factory's plan agent");
+    // The steps, the evidence and the cause are one click away.
+    expect(visible).not.toContain("Run `vpx repro.ts`.");
+    expect(visible).not.toContain("got: ''");
+    expect(visible).not.toContain("slices one character too many");
+    expect(folded).toContain("#### Reproduction");
+    expect(folded).toContain("Run `vpx repro.ts`.");
+    expect(folded).toContain("#### Output");
+    expect(folded).toContain("got: ''");
+    expect(folded).toContain("#### Root cause");
+    expect(folded).toContain("slices one character too many");
+  });
+
+  it("renders a bug it could not reproduce, and says why there is no hand-off", () => {
+    const body = rendered({
+      state: "notReproduced",
+      investigation: investigation({
+        reproduction: { status: "not-reproduced", steps: "", evidence: "" },
+      }),
+      handOff: { status: "not-handed-off", reason: "the bug was not reproduced" },
+    });
+    const { visible } = splitFolded(body);
+    expect(visible).toContain("### Triage: could not reproduce");
+    expect(visible).toContain("**Reproduction:** not-reproduced");
+    expect(visible).toContain("I did not hand it to the plan agent: the bug was not reproduced.");
+  });
+
+  it("keeps the open pull request's number in the hand-off line", () => {
+    const body = rendered({
+      handOff: { status: "not-handed-off", reason: closingPullReason(90) },
+    });
+    expect(splitFolded(body).visible).toContain(
+      "I did not hand it to the plan agent: pull request `#90` already closes it.",
+    );
+  });
+
+  it("renders a feature accepted: the recommendation, its owner and the next step", () => {
+    const body = rendered({
       state: "accept",
       investigation: featureRequest("accept"),
       handOff: null,
-      duplicateOf: null,
-      owners,
+      owners: { status: "assigned", owners: ["Boshen", "alice"] },
     });
-
-  it("gives the recommendation and its reasons instead of a fix", () => {
-    const body = render({ status: "assigned", owners: ["Boshen"] });
-    expect(body).toContain("### Triage: feature request, recommended");
-    expect(body).toContain("**Recommendation:** accept");
-    expect(body).toContain("`triage: accept`");
-    expect(body).toContain("It fits the mission");
-    expect(body).not.toContain("#### Fix");
-    expect(body).not.toContain("**Reproduction:**");
-  });
-
-  it("names the assigned owners without mentioning them, and neutralizes the agent", () => {
-    const body = render({ status: "assigned", owners: ["Boshen", "alice"] });
-    expect(body).toContain("I assigned it to `Boshen`, `alice`, the code owners");
+    const { visible, folded } = splitFolded(body);
+    expect(visible).toContain("### Triage: feature request, recommended");
+    expect(visible).toContain("**Recommendation:** accept");
+    expect(visible).toContain("`triage: accept`");
+    expect(visible).toContain(
+      "I assigned it to `Boshen`, `alice`, the code owners of what it would change, to decide whether to take it.",
+    );
+    // Owners are logins from CODEOWNERS, never mentions, and the agent's text mentions no one.
     expect(body).not.toMatch(/@[A-Za-z0-9]/);
     expect(body.split("<!--")).toHaveLength(2);
+    expect(visible).toContain("a writer adds `implement: run` to this issue");
+    expect(visible).toContain("only a writer can add it");
+    expect(visible).toContain("never add a `plan:` or `implement:` label myself");
+    // A feature request has no reproduction status.
+    expect(visible).not.toContain("**Reproduction:**");
+    // The reasons and the reason for the label are one click away.
+    expect(visible).not.toContain("It fits the mission");
+    expect(visible).not.toContain("It is one agent in one area.");
+    expect(folded).toContain("#### Reasons");
+    expect(folded).toContain("It fits the mission");
+    expect(folded).toContain("#### Why this label");
+    expect(folded).toContain("It is one agent in one area.");
+  });
+
+  it("renders a feature declined and one that needs a decision: no next step", () => {
+    const cases = [
+      ["decline", "### Triage: feature request, not recommended", "decline"],
+      ["discuss", "### Triage: feature request, needs a decision", "discuss"],
+    ] as const;
+    for (const [state, headline, recommendation] of cases) {
+      const body = rendered({
+        state,
+        investigation: featureRequest(recommendation),
+        handOff: null,
+        owners: { status: "no-owner" },
+      });
+      const { visible, folded } = splitFolded(body);
+      expect(visible).toContain(headline);
+      expect(visible).toContain(`**Recommendation:** ${recommendation}`);
+      expect(visible).toContain("so a maintainer decides");
+      expect(visible).not.toContain("a writer adds");
+      expect(visible).not.toContain("It fits the mission");
+      expect(folded).toContain("It fits the mission");
+    }
+  });
+
+  it("says a maintainer decides when the repository turned assignment off", () => {
+    const body = rendered({
+      state: "accept",
+      investigation: featureRequest("accept"),
+      handOff: null,
+      owners: { status: "assignment-off" },
+    });
+    expect(splitFolded(body).visible).toContain(
+      "This repository's config turns assignment off, so a maintainer decides.",
+    );
   });
 
   it("says when it assigned no one", () => {
-    expect(render({ status: "already-assigned" })).toContain("already has an assignee");
-    expect(render({ status: "no-owner" })).toContain("so a maintainer decides");
+    const withOwners = (owners: Parameters<typeof renderComment>[0]["owners"]) =>
+      splitFolded(
+        rendered({
+          state: "accept",
+          investigation: featureRequest("accept"),
+          handOff: null,
+          owners,
+        }),
+      ).visible;
+    expect(withOwners({ status: "already-assigned" })).toContain(
+      "It already has an assignee, so I left its assignees alone.",
+    );
+    expect(withOwners({ status: "no-owner" })).toContain("so a maintainer decides");
   });
 
-  it("ends with the label a writer can add, why, and that only a writer can add it", () => {
-    const body = render({ status: "assigned", owners: ["Boshen"] });
-    expect(body).toContain("#### Next step");
-    expect(body).toContain("It is one agent in one area.");
-    expect(body).toContain("a writer adds `implement: run` to this issue");
-    expect(body).toContain("Only a writer can add it");
-    expect(body).toContain("never add a `plan:` or `implement:` label myself");
-    expect(body.indexOf("#### Next step")).toBeGreaterThan(body.indexOf("#### Owner"));
-    expect(body.indexOf("#### Next step")).toBeLessThan(body.indexOf("<sub>Automated triage"));
+  it("names a possible duplicate's number in one sentence", () => {
+    const visible = splitFolded(rendered({ duplicateOf: 12 })).visible;
+    expect(visible).toContain("This may duplicate #12.");
+    expect(visible).not.toContain("#### Possible duplicate");
+  });
+
+  it("renders a duplicate report", () => {
+    const body = rendered({
+      state: "done",
+      investigation: investigation({ kind: "duplicate" }),
+      handOff: { status: "not-handed-off", reason: "this looks like a duplicate" },
+      duplicateOf: 12,
+    });
+    const { visible } = splitFolded(body);
+    expect(visible).toContain("### Triage: triaged");
+    expect(visible).toContain("**Kind:** duplicate");
+    expect(visible).toContain("I did not hand it to the plan agent: this looks like a duplicate.");
+    expect(visible).toContain("This may duplicate #12.");
+  });
+
+  it("keeps the hand-off, the owner, the duplicate and the next step to one sentence each", () => {
+    for (const line of [
+      renderHandOff({ status: "handed-off" }),
+      renderHandOff({ status: "handed-off", approved: true }),
+      renderHandOff({ status: "not-handed-off", reason: closingPullReason(90) }),
+      renderHandOff({ status: "not-handed-off", reason: assignedReason(["bob", "carol"]) }),
+    ]) {
+      expect(sentenceCount(line)).toBe(1);
+    }
+    const owners: Parameters<typeof renderComment>[0]["owners"][] = [
+      { status: "assigned", owners: ["Boshen", "alice"] },
+      { status: "already-assigned" },
+      { status: "assignment-off" },
+      { status: "no-owner" },
+    ];
+    for (const outcome of owners) {
+      const lines = briefLines(
+        rendered({
+          state: "accept",
+          investigation: featureRequest("accept"),
+          handOff: null,
+          owners: outcome,
+        }),
+      );
+      expect(lines).toHaveLength(2);
+      for (const line of lines) expect(sentenceCount(line)).toBe(1);
+    }
+    const bug = briefLines(rendered({ duplicateOf: 12 }));
+    expect(bug).toHaveLength(2);
+    for (const line of bug) expect(sentenceCount(line)).toBe(1);
+  });
+
+  it("folds the whole summary away when it was cut", () => {
+    const summary = [
+      sentenceOf("First", 25),
+      sentenceOf("Second", 25),
+      sentenceOf("Third", 25),
+    ].join(" ");
+    const { visible, folded } = splitFolded(
+      rendered({ investigation: investigation({ summary }) }),
+    );
+    expect(visible).toContain(sentenceOf("Second", 25));
+    expect(visible).not.toContain("Third");
+    expect(folded).toContain("#### Full summary");
+    expect(folded).toContain(summary);
+  });
+
+  it("keeps a shadow run's report visible in full", () => {
+    const record = {
+      handOff: { status: "handed-off", approved: false, rule: "author-can-push" },
+      plan: true,
+      build: false,
+    } as const;
+    const visible = splitFolded(rendered({ handOff: null, shadow: record })).visible;
+    expect(visible).toContain(renderShadow(record));
+    expect(visible).not.toContain("I handed it to the factory's plan agent");
   });
 
   it("suggests a plan for a request that reaches several areas", () => {
-    const body = renderComment({
-      runId: "r",
-      repo: "o/r",
-      headSha: "0123456",
+    const body = rendered({
       state: "accept",
       investigation: featureRequest("accept", {
         feature: {
@@ -801,36 +1038,90 @@ describe("renderComment for feature requests", () => {
         },
       }),
       handOff: null,
-      duplicateOf: null,
       owners: { status: "no-owner" },
     });
-    expect(body).toContain("a writer adds `plan: run` to this issue");
-    expect(body).toContain("It needs a plan across the factory and the website.");
-    expect(body).not.toContain("implement: run");
+    const { visible, folded } = splitFolded(body);
+    expect(visible).toContain("a writer adds `plan: run` to this issue");
+    expect(visible).not.toContain("implement: run");
+    expect(folded).toContain("It needs a plan across the factory and the website.");
   });
 
   it("suggests nothing for a decline, a discussion, or a non-feature issue", () => {
-    const comment = (state: Parameters<typeof renderComment>[0]["state"], inv: Investigation) =>
-      renderComment({
-        runId: "r",
-        repo: "o/r",
-        headSha: "0123456",
+    const forState = (state: Parameters<typeof renderComment>[0]["state"], inv: Investigation) =>
+      rendered({
         state,
         investigation: inv,
         handOff: null,
-        duplicateOf: null,
         owners: { status: "no-owner" },
       });
     for (const body of [
-      comment("decline", featureRequest("decline")),
-      comment("discuss", featureRequest("discuss")),
-      comment("done", investigation({ kind: "docs" })),
+      forState("decline", featureRequest("decline")),
+      forState("discuss", featureRequest("discuss")),
+      forState("done", investigation({ kind: "docs" })),
     ]) {
-      expect(body).not.toContain("#### Next step");
+      expect(body).not.toContain("a writer adds");
       expect(body).not.toContain("implement: run");
       expect(body).not.toContain("plan: run");
-      expect(body).not.toContain("Only a writer can add it");
+      expect(body).not.toContain("only a writer can add it");
     }
+  });
+});
+
+describe("renderComment: escaping agent text", () => {
+  it("cannot close the folded section with a root cause holding </details>", () => {
+    const body = rendered({
+      investigation: investigation({
+        rootCause: "The guard in `src/a.ts` ignores </details> and </summary>.",
+      }),
+    });
+    expect(body.match(/<\/details>/g)).toHaveLength(1);
+    expect(body).toContain("&lt;/details>");
+    expect(body).toContain("&lt;/summary>");
+    expect(body.indexOf("</details>")).toBeLessThan(body.indexOf("<sub>Automated triage"));
+  });
+
+  it("turns a root cause holding an unclosed code fence into one block that closes", () => {
+    const body = rendered({
+      investigation: investigation({ rootCause: "The guard:\n\n```rust\nlet x = 1;" }),
+    });
+    expect(body.match(/<\/details>/g)).toHaveLength(1);
+    expect(body.indexOf("</details>")).toBeLessThan(body.indexOf("<sub>Automated triage"));
+    // A longer fence around it, so the block ends where the factory ends it.
+    expect(body).toContain("````\nThe guard:\n\n```rust\nlet x = 1;\n````");
+  });
+
+  it("keeps a closed rust block's text as written, blank line and all", () => {
+    const rootCause = "```rust\nlet bytes: Vec<u8> = read();\n\nlet more = Vec<u8>::new();\n```";
+    const body = rendered({ investigation: investigation({ rootCause }) });
+    expect(body).toContain("let bytes: Vec<u8> = read();");
+    expect(body).toContain("let more = Vec<u8>::new();");
+    expect(body).not.toContain("Vec&lt;u8&gt;");
+  });
+
+  it("escapes a < in prose around a fence, and keeps the fence as written", () => {
+    const body = rendered({
+      investigation: investigation({
+        rootCause: "A <b> tag:\n\n```rust\nlet bytes: Vec<u8>;\n```",
+      }),
+    });
+    expect(body).toContain("A &lt;b> tag:");
+    expect(body).toContain("Vec<u8>;");
+  });
+
+  it("shows a summary cut inside a fence as one block, swallowing nothing below it", () => {
+    const lines = Array.from({ length: 40 }, (_, index) => `line ${index}.`).join(" ");
+    const summary = `\`\`\`text\n${lines}\n\`\`\``;
+    const body = rendered({ investigation: investigation({ summary }) });
+    const { visible, folded } = splitFolded(body);
+    // The cut left the fence open, so the visible summary is a block of its own.
+    const shown = visible.split("\n\n")[2]!;
+    expect(shown.startsWith("````")).toBe(true);
+    expect(shown.endsWith("````")).toBe(true);
+    expect(visible).toContain("**Kind:** bug · **Reproduction:** reproduced");
+    expect(body.match(/<\/details>/g)).toHaveLength(1);
+    expect(body).toContain("<sub>Automated triage");
+    expect(folded).toContain("#### Full summary");
+    expect(folded).toContain("line 39.");
   });
 });
 

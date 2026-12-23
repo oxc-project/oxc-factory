@@ -94,13 +94,18 @@ export interface RecordedApproval {
  * GitHub shows a code span's text as written (an entity there would show as `&lt;`, #176): once
  * every `<` outside the spans is escaped, no HTML tag or autolink can form to outrank one.
  *
- * Spans are kept only where they are certain: in a paragraph (lines between blank lines) with no
- * `[` or `]`, which could start a link whose destination holds a backtick, and whose every
- * backtick run closes on its own line. A span can run across lines in Markdown, and a line
- * that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
- * makes the pairing on later lines depend on where Markdown's paragraph starts; such a paragraph
- * keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`: the entity, or
- * nothing where the text must not grow (`cutShown()`).
+ * Spans are kept only where they are certain, in a paragraph (lines between blank lines) with:
+ *
+ * - no `[` or `]`, which could start a link whose destination holds a backtick;
+ * - no table, where a `|` ends the cell even inside backticks;
+ * - no bare `\r`, which Markdown reads as a line break;
+ * - no backtick inside a bare address (`https://`, `www.`), which GitHub links up to a space;
+ * - every backtick run closed on its own line. A span can run across lines in Markdown, and a line
+ *   that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
+ *   makes the pairing on later lines depend on where Markdown's paragraph starts.
+ *
+ * Any other paragraph keeps no span, and every `<` in it is escaped. `lt` replaces an escaped `<`:
+ * the entity, or nothing where the text must not grow (`cutShown()`).
  */
 export function noHtml(text: string, lt = "&lt;"): string {
   return text
@@ -109,13 +114,20 @@ export function noHtml(text: string, lt = "&lt;"): string {
     .join("");
 }
 
+/** A line that may be the `|---|---|` under a table's header, in a quote or a list item too. */
+const TABLE_RULE = /^[\s>|:*+\d.)]*-[\s>|:*+\d.)-]*$/;
+
 /** `noHtml()` of one paragraph. */
 function paragraphNoHtml(paragraph: string, lt: string): string {
   const lines = paragraph.split("\n");
   const spans = lines.map(lineSpans);
   // A bracket may start a link whose destination or title holds a backtick, which then opens no
   // span (`[x](y\`z)`), so a paragraph with one keeps no span either.
-  const certain = !/[[\]]/.test(paragraph) && spans.every((line) => line !== null);
+  const certain =
+    !/[[\]]/.test(paragraph) &&
+    !/\r(?!\n)/.test(paragraph) &&
+    !(paragraph.includes("|") && lines.some((line) => TABLE_RULE.test(line))) &&
+    spans.every((line) => line !== null);
   return lines
     .map((line, index) => {
       const kept = certain ? spans[index]! : [];
@@ -131,7 +143,7 @@ function paragraphNoHtml(paragraph: string, lt: string): string {
 
 /**
  * The inline code spans of one line, as `[opening run's start, closing run's end)`, or null when
- * a backtick run on it closes nothing there or a backslash escapes one. A span opens at a run and
+ * a backtick run on it closes nothing there, a backslash escapes one, or a bare address holds one. A span opens at a run and
  * closes at the next run of the same length.
  */
 function lineSpans(line: string): [number, number][] | null {
@@ -144,6 +156,12 @@ function lineSpans(line: string): [number, number][] | null {
     }
     // An escaped backtick is text, and what follows it is left uncertain.
     if (escapedAt(line, i)) return null;
+    // GitHub links a bare address up to the next space, and a backtick in it opens no span.
+    const word = line
+      .slice(spans.at(-1)?.[1] ?? 0, i)
+      .split(/[ \t\r\n\f\v]/)
+      .at(-1)!;
+    if (/:\/\/|www\./i.test(word)) return null;
     let ticks = 0;
     while (line[i + ticks] === "`") ticks++;
     let close = -1;
