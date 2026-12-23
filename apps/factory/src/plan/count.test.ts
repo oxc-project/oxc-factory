@@ -152,17 +152,33 @@ describe("the plan run's counting steps", () => {
   }
 
   /**
-   * The helper's call for the turn `name`: every turn of the plan's Workflow goes through
-   * `promptTurn()` (`../turn-prompt.ts`), which the formatter may break over several lines
-   * between the arguments, so the expression reads them across a line break.
+   * One turn of `PLAN_TURNS`: its prompt's step, and the steps that count and check its plan. The
+   * formatter may break the row over several lines, so the expression reads it across them.
    */
-  function turn(name: string): RegExp {
-    return new RegExp(`promptTurn\\(\\s*step,\\s*this\\.agent,\\s*"${name}",`);
+  function row(turn: string, count: string, validate: string): RegExp {
+    return new RegExp(`turn:\\s*"${turn}",\\s*count:\\s*"${count}",\\s*validate:\\s*"${validate}"`);
   }
 
-  it("counts the plan's areas in its own step, between the prompt and the check", () => {
-    expect(at('step.do("count-files"')).toBeGreaterThan(at(turn("plan")));
-    expect(at('step.do("count-files"')).toBeLessThan(at('step.do("validate-plan"'));
+  /**
+   * The plan's turns, in order: the base turn, then the fix turns beside it. The first fix turn
+   * keeps the names the run had with one, and each later one adds its number, so no step name a
+   * run in progress may replay changes.
+   */
+  const TURNS: readonly [string, string, string][] = [
+    ["plan", "count-files", "validate-plan"],
+    ["fix-plan", "count-fixed-files", "validate-fixed-plan"],
+    ["fix-plan-2", "count-fixed-files-2", "validate-fixed-plan-2"],
+    ["fix-plan-3", "count-fixed-files-3", "validate-fixed-plan-3"],
+  ];
+
+  it("counts every turn's plan in its own step, between the turn and its check", () => {
+    for (const [turn, count, validate] of TURNS) {
+      expect(WORKFLOW).toMatch(row(turn, count, validate));
+    }
+    // Each turn's plan goes through one loop: the turn's prompt first, the fix turns' prompts
+    // inside it, then the count, then the check that reads the counts.
+    expect(at("await promptReportAgain(")).toBeLessThan(at("step.do(names.count"));
+    expect(at("step.do(names.count")).toBeLessThan(at("step.do(names.validate"));
     // At the commit the planner read: the step returns every file's path beside the counts, and
     // both reach the check that refuses a task. The check's other arguments (the carry and the
     // previous board) may change; what the counting step returns may not.
@@ -172,13 +188,10 @@ describe("the plan run's counting steps", () => {
     );
   });
 
-  it("counts the fix round's plan again", () => {
-    expect(at('step.do("count-fixed-files"')).toBeGreaterThan(at(turn("fix-plan")));
-    expect(at('step.do("count-fixed-files"')).toBeLessThan(at('step.do("validate-fixed-plan"'));
-    expect(WORKFLOW).toContain("countFilesAt(github, this.#repo, headSha, fixed.tasks)");
-    expect(WORKFLOW).toMatch(
-      /checkPlan\(\s*fixed,\s*policy\.policy,\s*root,\s*fixedTree\.counts,\s*fixedTree\.paths,/,
-    );
+  it("counts the fix turns' plans again, in the loop the base turn's plan goes through", () => {
+    expect(WORKFLOW).toContain("for (const [index, names] of PLAN_TURNS.entries())");
+    expect(WORKFLOW).toContain("step.do(names.count, GITHUB_RETRY");
+    expect(WORKFLOW).toContain("step.do(names.validate");
   });
 
   it("is listed among the plan run's steps in AGENTS.md", () => {
