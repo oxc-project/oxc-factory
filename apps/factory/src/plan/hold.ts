@@ -120,9 +120,9 @@ export interface HoldRead {
 /**
  * The `held` record each task of `read.tasks` has after this advance, keyed by task id:
  * - a live comment that names the task, or one it depends on, holds it: the newest such comment,
- *   with `outcome` null, unless this task's record already names that comment with a lift: a
- *   `/fix`, a `/plan edit`, a re-plan or a merge that lifted it stays lifted while the comment is
- *   still there;
+ *   with `outcome` null, unless this task's record names that comment, or a newer one, with a
+ *   lift: a `/fix`, a `/plan edit`, a re-plan or a merge that lifted it stays lifted while the
+ *   comments are still there, and only a newer comment holds the task again;
  * - a task with no such comment keeps the record it had, `outcome` and all, so a lift stays
  *   recorded; a record whose comment the issue no longer has is lifted, `outcome: "deleted"`,
  *   since the deletion of the comment that held it holds nothing any more. A record whose comment
@@ -134,7 +134,14 @@ export function holdRecords(read: HoldRead): Map<string, HoldStatus> {
   for (const comment of read.comments) {
     for (const id of heldTasks(comment.tasks, read.tasks)) {
       const before = read.previous.find((status) => status.id === id)?.held;
-      if (before !== undefined && before.comment === comment.id && before.outcome !== null)
+      // A lift other than a deletion covers the comment it names and every older one, so only a
+      // newer comment holds the task again.
+      if (
+        before !== undefined &&
+        before.outcome !== null &&
+        before.outcome !== "deleted" &&
+        comment.id <= before.comment
+      )
         continue;
       const holding = now.get(id);
       if (holding !== undefined && holding.comment > comment.id) continue;

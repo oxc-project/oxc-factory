@@ -229,6 +229,21 @@ describe("holdRecords", () => {
     expect(records.get("t01")).toEqual({ comment: 11, author: "alice", outcome: "fix" });
   });
 
+  it("keeps a recorded lift against an older comment that names the task too", () => {
+    const before = status([
+      task("t02", { held: { comment: 12, author: "bob", outcome: "fix" } }),
+      task("t03", { held: { comment: 12, author: "bob", outcome: "fix" } }),
+    ]);
+    const records = holdRecords({
+      tasks: [boardTask("t01"), boardTask("t02"), boardTask("t03", ["t02"])],
+      comments: [holdComment(11, ["t02"], "alice"), holdComment(12, ["t02"], "bob")],
+      previous: before.tasks,
+      live: new Set([11, 12]),
+    });
+    expect(records.get("t02")).toEqual({ comment: 12, author: "bob", outcome: "fix" });
+    expect(records.get("t03")).toEqual({ comment: 12, author: "bob", outcome: "fix" });
+  });
+
   it("lets a newer comment hold a task again after a lift", () => {
     const before = status([
       task("t01", { held: { comment: 11, author: "alice", outcome: "fix" } }),
