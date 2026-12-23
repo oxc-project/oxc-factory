@@ -52,7 +52,7 @@
       "state": "merged"
     },
     {
-      "attempt": 0,
+      "attempt": 1,
       "conflict_rounds": 0,
       "conflict_rounds_given_back": 0,
       "failures": 0,
@@ -64,7 +64,7 @@
       "pr": null,
       "reason": null,
       "run_key": "c05880a90d7a0a1749b96eae0dcd858f0b62b69c",
-      "state": "waiting"
+      "state": "building"
     },
     {
       "attempt": 0,
