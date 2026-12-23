@@ -25,7 +25,7 @@ The mention is `@oxc-captain`, the App's own login. It is the comment's first wo
 
 ## The writes
 
-The list is in code (`captain/actions.ts`), and the report's `actions` schema is closed: an action outside the list, or one over a cap, fails the report, and the turn continues once with the schema error. A skill can neither add an action nor change its tier. One report holds at most one `open_issue`, one `triage`, three `cross_reference` and one approving action.
+The list is in code (`captain/actions.ts`), and the report's `actions` schema is closed: an action outside the list, or one over a cap, fails the report, and the turn continues with a prompt that names the fields that failed, at most twice (see [Limits](#limits)). A skill can neither add an action nor change its tier. One report holds at most one `open_issue`, one `triage`, three `cross_reference` and one approving action.
 
 Every write needs `maintain` or `admin`, read live again after the turn: a member of the organization without it keeps the answer and gets none of the writes. Each write runs in a step of its own, in the repository the request is on, and writes nothing twice: `open_issue` and the label record their attempt in the run's writes before the API call and find their own issue or label on a retry, `triage`'s delivery id is fixed by the run and the action, and `cross_reference` updates its own comment by the run's marker.
 
@@ -59,7 +59,7 @@ A proof never approves a board: `plan: approved` stays a writer's own, and an ap
 
 ## Limits
 
-One answer turn has 60 tool steps and 30 minutes. A request gets at most three sandbox or history steps, and at most two other continuations (a turn that ended without its report, with arguments the report schema refused, or out of time). After the last sandbox or history step, the turn answers with what it has and says in one line what it could not check. A turn that still returns no usable report ends the run with no reply. There are no per-person or per-day caps, because only maintainers and organization members can ask, and only a maintainer's request writes. The models are chosen like every agent's, with `captain` as the agent's name in [`.agents/models.json`](models.md).
+One answer turn has 60 tool steps and 30 minutes. A request gets at most three sandbox or history steps, and at most two other continuations (a turn that ended without its report, with arguments the report schema refused, whose continuation names the failing fields, or out of time). After the last sandbox or history step, the turn answers with what it has and says in one line what it could not check. A turn that still returns no usable report ends the run with no reply. There are no per-person or per-day caps, because only maintainers and organization members can ask, and only a maintainer's request writes. The models are chosen like every agent's, with `captain` as the agent's name in [`.agents/models.json`](models.md).
 
 ## What it does not do
 
