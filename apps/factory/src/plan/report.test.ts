@@ -586,6 +586,17 @@ describe("noHtml", () => {
     expect(noHtml("`a`<b>`c`")).toBe("`a`&lt;b>`c`");
   });
 
+  it("keeps no span at a backtick inside a bare address", () => {
+    for (const address of ["https://x.example/a", "www.x.example/a", "HTTP://x.example/<a"]) {
+      expect(noHtml(`See ${address}\`</details>\` b`)).toBe(
+        `See ${address.replace("<", "&lt;")}\`&lt;/details>\` b`,
+      );
+    }
+    expect(noHtml("See https://x.example/a `Vec<u8>` b")).toBe(
+      "See https://x.example/a `Vec<u8>` b",
+    );
+  });
+
   it("keeps no span in a table, where `|` ends the cell, or around a bare `\\r`", () => {
     for (const rule of ["|---|---|", "--- | ---", ":-: | -"]) {
       expect(noHtml(`| a | b |\n${rule}\n| \`x | </details> y\` |`)).toBe(

@@ -99,6 +99,7 @@ export interface RecordedApproval {
  * - no `[` or `]`, which could start a link whose destination holds a backtick;
  * - no table, where a `|` ends the cell even inside backticks;
  * - no bare `\r`, which Markdown reads as a line break;
+ * - no backtick inside a bare address (`https://`, `www.`), which GitHub links up to a space;
  * - every backtick run closed on its own line. A span can run across lines in Markdown, and a line
  *   that starts a block (`> `, `- `) can end a paragraph early, so a run left open on one line
  *   makes the pairing on later lines depend on where Markdown's paragraph starts.
@@ -142,7 +143,7 @@ function paragraphNoHtml(paragraph: string, lt: string): string {
 
 /**
  * The inline code spans of one line, as `[opening run's start, closing run's end)`, or null when
- * a backtick run on it closes nothing there or a backslash escapes one. A span opens at a run and
+ * a backtick run on it closes nothing there, a backslash escapes one, or a bare address holds one. A span opens at a run and
  * closes at the next run of the same length.
  */
 function lineSpans(line: string): [number, number][] | null {
@@ -155,6 +156,12 @@ function lineSpans(line: string): [number, number][] | null {
     }
     // An escaped backtick is text, and what follows it is left uncertain.
     if (escapedAt(line, i)) return null;
+    // GitHub links a bare address up to the next space, and a backtick in it opens no span.
+    const word = line
+      .slice(spans.at(-1)?.[1] ?? 0, i)
+      .split(/[ \t\r\n\f\v]/)
+      .at(-1)!;
+    if (/:\/\/|www\./i.test(word)) return null;
     let ticks = 0;
     while (line[i + ticks] === "`") ticks++;
     let close = -1;
