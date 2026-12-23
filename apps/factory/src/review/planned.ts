@@ -132,7 +132,9 @@ const OPEN_PR_STATES: readonly TaskState[] = ["in-review", "fixing", "ready"];
  * refuses unless the entry names this pull request in a state that has one, which keeps a pull
  * request built from an earlier revision from merging under the new one's `files`. A review that
  * finishes before the build's advance records the pull request is refused too; the task waits for
- * a person or another review. Pure, so it is unit-tested.
+ * a person or another review. A task a writer's comment holds (`TaskStatus.held`, with no lift
+ * yet) is refused: the factory merges no held task's pull request, and a person merges it, which
+ * ends the hold (#256 Part C item 4). Pure, so it is unit-tested.
  */
 export function plannedTaskOf(
   checked: ReturnType<typeof checkApprovedBoard>,
@@ -159,6 +161,12 @@ export function plannedTaskOf(
     return {
       ok: false,
       reason: `the plan board of issue #${planned.issue} does not record this pull request for ${task.id} (its ${STATUS_FILE})`,
+    };
+  }
+  if (status.held !== undefined && status.held.outcome === null) {
+    return {
+      ok: false,
+      reason: `${task.id} is held by a writer's comment, so a person merges its pull request`,
     };
   }
   return { ok: true, files: [...task.files], source: checked.board.source ?? null };

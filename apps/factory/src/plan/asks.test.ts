@@ -108,6 +108,29 @@ describe("openAsks", () => {
     ]);
   });
 
+  it("asks once for the tasks a writer's comment holds, and stops once the hold lifts", () => {
+    expect(
+      openAsks(
+        status([
+          task("t01", { held: { comment: 900, author: "bob", outcome: null } }),
+          task("t02", {
+            state: "in-review",
+            pr: 7,
+            held: { comment: 900, author: "bob", outcome: null },
+          }),
+          // A lift a writer's `/fix` or the comment's deletion recorded asks nothing.
+          task("t03", { held: { comment: 901, author: "bob", outcome: "deleted" } }),
+          task("t04", { state: "ready", pr: 8 }),
+        ]),
+      ),
+    ).toEqual([
+      { kind: "held", tasks: ["t01", "t02"] },
+      { kind: "ready", task: "t04", pr: 8 },
+    ]);
+    // A board with no hold asks nothing about one.
+    expect(openAsks(status([task("t01", { state: "merged" })]))).toEqual([]);
+  });
+
   it("says when the board stopped, and asks nothing of a done one", () => {
     expect(openAsks(status([], { state: "stopped", stopped: "budget" }))).toEqual([
       { kind: "stopped", reason: "budget" },

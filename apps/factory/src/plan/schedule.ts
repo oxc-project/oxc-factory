@@ -283,6 +283,11 @@ export type Notice =
    * one notice for them all, never one per task. `pr` is null when the compare cannot tell.
    */
   | { kind: "stale"; tasks: string[]; pr: number | null }
+  /**
+   * The tasks a writer's comment holds (`TaskStatus.held`): one notice for them all, posted while
+   * a hold still holds (`openAsks()` in `asks.ts`), and it names what lifts it.
+   */
+  | { kind: "held"; tasks: string[] }
   | { kind: "stopped"; reason: StopReason }
   | { kind: "done" };
 
@@ -335,6 +340,53 @@ const NO_FACTS: TaskFacts = { run: { kind: "none" }, pr: null, review: "none" };
 function unblocked(board: Board, status: BuildStatus, id: string): boolean {
   const task = board.tasks.find((t) => t.id === id)!;
   return task.depends_on.every((dep) => status.tasks.find((t) => t.id === dep)?.state === "merged");
+}
+
+/**
+ * Whether `task`'s `status.json` entry carries a hold that still holds: a writer's comment holds it
+ * (t07's advance records it in `TaskStatus.held`), and no lift (`/fix`, `/plan edit`, a re-plan, a
+ * merge or the comment's deletion) has cleared it yet. It is not the red base's hold
+ * (`BoardFacts.hold`), which holds every task of every board while the default branch is red.
+ */
+function isHeld(task: TaskStatus): boolean {
+  return task.held !== undefined && task.held.outcome === null;
+}
+
+/**
+ * Whether a writer's `/fix` comment `comment` answers `task`'s hold, so the hold lifts and the
+ * round it asks for runs (#256 Part C item 4). The status comment links the comment that holds the
+ * task, and GitHub numbers comments in the order they are written, so a `/fix` written after that
+ * comment is the writer answering the hold it links. A request written before the hold, which
+ * waited for a free slot (`TaskStatus.fix_request`), answers nothing, and is refused `held`.
+ */
+function answersHold(task: TaskStatus, comment: number): boolean {
+  return isHeld(task) && comment > task.held!.comment;
+}
+
+/**
+ * The tasks a hold binds on this advance: every task whose entry carries a hold that still holds,
+ * and every task that depends on one, directly or not, so a hold on a task that already merged
+ * holds the tasks built on it (q4's answer). `lifted` names the tasks whose hold a writer's `/fix`
+ * answers on this advance (`answersHold()`): their hold lifts, and it no longer holds their
+ * dependants either. Pure, so it is unit-tested.
+ */
+export function heldTaskIds(
+  board: Board,
+  status: BuildStatus,
+  lifted: ReadonlySet<string> = new Set(),
+): Set<string> {
+  const held = new Set(
+    status.tasks.filter((task) => isHeld(task) && !lifted.has(task.id)).map((task) => task.id),
+  );
+  for (let grew = held.size > 0; grew;) {
+    grew = false;
+    for (const task of board.tasks) {
+      if (held.has(task.id) || !task.depends_on.some((dep) => held.has(dep))) continue;
+      held.add(task.id);
+      grew = true;
+    }
+  }
+  return held;
 }
 
 /** The number of the task's current fix round: each round raises exactly one counter. */
@@ -460,7 +512,9 @@ function observePull(
  * round), or when it needs a person and its pull request is still open with only the App's
  * commits (a round that failed, or a cause past its rounds, hands a task to a person). Anything
  * else starts nothing: `refuse` is the answer to post on the pull request, and `ignore` means none
- * (the round it asked for runs anyway, or the task is past fixing).
+ * (the round it asked for runs anyway, or the task is past fixing). A task a writer's comment holds
+ * (`isHeld()`) refuses `held` unless the request answers the comment that holds it, and then the
+ * hold lifts and the round runs.
  */
 function writerFix(
   board: Board,
@@ -476,6 +530,11 @@ function writerFix(
   const built = board.tasks.find((t) => t.id === task.id)?.build;
   if (built === "draft") return { kind: "refuse", reason: "draft" };
   if (built === "person") return { kind: "refuse", reason: "person" };
+  // A writer's comment holds the task: a request that does not answer it starts nothing, and the
+  // one that does lifts the hold, so its round runs.
+  if (isHeld(task) && !answersHold(task, request.comment)) {
+    return { kind: "refuse", reason: "held" };
+  }
   if (task.state === "fixing") return { kind: "refuse", reason: "running" };
   if (task.state === "needs-person") {
     // The rounds spent, minus the ones given back: a round given back is not spent.
@@ -584,7 +643,11 @@ function reviewsOf(
  * Only then, while the board builds, are fix rounds and builds started, in board order, up to
  * `MAX_RUNNING_TASKS` running; while `facts.hold` says the default branch is red, nothing new
  * starts: a lost run's trigger is still sent again, running runs finish, and a writer's granted
- * `/fix` waits in the task's status for the release;
+ * `/fix` waits in the task's status for the release; a hold a writer's comment puts on a task
+ * (`TaskStatus.held`) holds it and every task that depends on it the same way, but it starts no
+ * lost run again, and a `/fix` written after the comment that holds the task lifts the hold, so
+ * its round runs; the red base's hold and a task's hold are checked beside each other, and neither
+ * lifts the other;
  * a task starts once every task it depends on is merged. A writer's `/fix` (`facts.fixRequest`)
  * takes a round on the task whose status names its pull request; one that starts nothing is
  * answered on the pull request, or ignored when a round it asked for runs anyway. A granted one
@@ -878,6 +941,9 @@ export function nextActions(
     // loop below starts it in board order, like any other round, with the comment it must read
     // again; with every slot taken it waits in the task's status for a later advance.
     const granted = new Map<string, FixRequestStatus>();
+    // The tasks whose hold a writer's `/fix` answers on this advance (`answersHold()`): the hold
+    // lifts, so the round the request asks for starts.
+    const lifted = new Set<string>();
     for (const { task, request } of waiting) {
       const answer = waitingFix(board, s, task, request, wantsFix, factsOf);
       if (answer.kind === "refuse") {
@@ -885,6 +951,7 @@ export function nextActions(
       } else if (answer.kind === "grant") {
         wantsFix.set(task.id, "writer");
         granted.set(task.id, request);
+        if (answersHold(task, request.comment)) lifted.add(task.id);
       }
     }
     if (requested) {
@@ -896,11 +963,27 @@ export function nextActions(
         // `writerFix()` granted it on an open pull request, read live.
         const head = factsOf(answer.id).pr!.head;
         granted.set(answer.id, { ...requested, head });
+        const task = s.tasks.find((candidate) => candidate.id === answer.id);
+        if (task && answersHold(task, requested.comment)) lifted.add(task.id);
       }
     }
+    // The tasks a hold binds now: a writer's `/fix` that answers a hold lifts it here.
+    const held = heldTaskIds(board, s, lifted);
     for (const task of s.tasks) {
       const run = factsOf(task.id).run;
       if (RUNNING_STATES.includes(task.state) && run.kind === "none") {
+        if (held.has(task.id)) {
+          // A held task starts nothing, so a run the scheduler cannot find is not sent again: a
+          // build waits again, and a fix round gives its round back, as one on a red base does.
+          if (task.state === "fixing") {
+            giveBack(task, task.fix_cause);
+            Object.assign(task, { state: "in-review", fix_cause: null });
+            delete task.fix_comment;
+          } else {
+            task.state = "waiting";
+          }
+          continue;
+        }
         // A run the scheduler started but cannot find: send its trigger again. The trigger is named
         // by its board revision, attempt and round, so a repeat of one that did arrive starts
         // nothing new.
@@ -908,10 +991,12 @@ export function nextActions(
         continue;
       }
       const cause = wantsFix.get(task.id);
-      if (facts.hold) {
-        // The default branch is red: nothing new starts. A writer's granted `/fix` waits for the
-        // release in the task's status, as one with no free slot does, and every other round is
-        // decided again on a later advance.
+      if (facts.hold || held.has(task.id)) {
+        // The default branch is red (`facts.hold`), or a writer's comment holds the task or one it
+        // depends on (`held`): nothing new starts. A writer's granted `/fix` waits for the release
+        // in the task's status, as one with no free slot does, and every other round is decided
+        // again on a later advance. The two holds are checked beside each other: neither lifts the
+        // other, and a red base holds a held task's dependants too.
         const request = granted.get(task.id);
         if (cause === "writer" && request) stillWaiting.set(task.id, request);
         continue;

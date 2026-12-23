@@ -1036,6 +1036,38 @@ describe("renderStatus with a build status", () => {
     expect(render(status)).not.toContain("/plan confirm");
   });
 
+  it("shows a task's hold where its state would be, linking the comment that holds it", () => {
+    const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
+    Object.assign(status.tasks[0]!, {
+      state: "in-review",
+      attempt: 2,
+      pr: 7,
+      head: TIP,
+      reason: "the review still blocks it",
+      held: { comment: 900, author: "bob", outcome: null },
+    });
+    const body = render(status);
+    expect(body).toContain(
+      `| held by \`bob\` until [comment](#issuecomment-900) is applied [#7](https://github.com/${REPO}/pull/7) |`,
+    );
+    // Never the board-level hold's words, and never a state the held task is not in.
+    expect(body).not.toContain("on hold");
+    expect(body).not.toContain("in-review");
+    // A task that merged shows that, since it starts nothing; its dependants show its hold.
+    Object.assign(status.tasks[0]!, { state: "merged", attempt: 1, pr: null, reason: null });
+    expect(render(status)).toContain("| merged |");
+    // A lift a writer's `/fix` recorded shows the state the task is in again.
+    Object.assign(status.tasks[0]!, {
+      state: "in-review",
+      attempt: 2,
+      pr: 7,
+      held: { comment: 900, author: "bob", outcome: "fix" },
+    });
+    expect(render(status)).toContain(
+      `| in-review (attempt 2) [#7](https://github.com/${REPO}/pull/7)`,
+    );
+  });
+
   it("cuts a long reason in the state cell, never through an escape", () => {
     const status = initialStatus(board(), SHA, BOARD_BUDGET_MS);
     Object.assign(status.tasks[0]!, {
@@ -1318,6 +1350,28 @@ describe("renderProblem and renderNotices", () => {
       "files in their area changed on the default branch since this board was planned",
     );
     expect(cut).not.toContain("/pull/");
+  });
+
+  it("names the tasks a writer's comment holds, and the ways the hold lifts", () => {
+    const body = renderNotices(
+      runMarker("advance-42-x-advance"),
+      REPO,
+      [{ kind: "held", tasks: ["t01", "t02"] }],
+      "https://example.com/status",
+    );
+    expect(body).toContain("`t01`, `t02` held by a writer's comment");
+    expect(body).toContain("a re-plan, a `/plan edit`, a writer's `/fix`");
+    // The board-level hold owns the words `on hold`: a task's hold never uses them.
+    expect(body).not.toContain("on hold");
+    // One held task reads as one.
+    expect(
+      renderNotices(
+        runMarker("advance-42-x"),
+        REPO,
+        [{ kind: "held", tasks: ["t01"] }],
+        "https://s",
+      ),
+    ).toContain("starts no build and no fix round for it");
   });
 
   it("names tasks and pull requests, and neutralizes reasons", () => {

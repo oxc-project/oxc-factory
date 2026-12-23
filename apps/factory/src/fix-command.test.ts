@@ -144,4 +144,15 @@ describe("refusals' phrases", () => {
     );
     expect(fixRefusalReason("no-task")).toBe("no task's status names this pull request");
   });
+
+  it("answers a held task's /fix with its own phrase, and names what lifts the hold", () => {
+    const body = fixRefusalBody("held");
+    expect(body).toContain(`The factory did not start a fix round for this ${FIX_COMMAND}`);
+    // The task's hold is the writer's to lift: the phrase says so, and never names a login.
+    expect(body).toContain("a writer's comment holds the task");
+    expect(body).toContain(`a ${FIX_COMMAND} written after it answers the hold`);
+    expect(fixRefusalReason("held")).toBe(
+      "a writer's comment holds the task, and this request does not answer it",
+    );
+  });
 });

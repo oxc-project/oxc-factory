@@ -22,7 +22,13 @@ import {
 
 type Checked = Parameters<typeof plannedTaskOf>[0];
 
-type Entry = { id: string; state: string; pr: number | null };
+type Entry = {
+  id: string;
+  state: string;
+  pr: number | null;
+  /** The hold `status.json` records for the task (`TaskStatus.held`), when it has one. */
+  held?: { comment: number; author: string; outcome: "fix" | null };
+};
 
 function board(
   tasks: { id: string; files: string[]; build: "factory" | "person" | "draft" }[],
@@ -146,6 +152,28 @@ describe("plannedTaskOf", () => {
       plannedTaskOf(board([t01], [{ id: "t02", state: "in-review", pr: 7 }]), planned),
     ).toEqual(unrecorded);
     expect(plannedTaskOf(board([t01], null), planned)).toEqual(unrecorded);
+  });
+
+  it("refuses a task a writer's comment holds, and takes it again once the hold lifts", () => {
+    const held = [
+      {
+        id: "t01",
+        state: "in-review",
+        pr: 7,
+        held: { comment: 900, author: "bob", outcome: null },
+      },
+    ];
+    expect(plannedTaskOf(board([t01], held), planned)).toEqual({
+      ok: false,
+      reason: "t01 is held by a writer's comment, so a person merges its pull request",
+    });
+    // A lift a writer's `/fix` or the comment's deletion recorded merges as it did.
+    expect(
+      plannedTaskOf(
+        board([t01], [{ ...held[0]!, held: { comment: 900, author: "bob", outcome: "fix" } }]),
+        planned,
+      ),
+    ).toEqual({ ok: true, files: ["docs/"], source: null });
   });
 });
 
