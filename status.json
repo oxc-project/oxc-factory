@@ -5,8 +5,8 @@
   "measures": {
     "findings": {
       "blocking": 0,
-      "question": 0,
-      "reviews": 1,
+      "question": 1,
+      "reviews": 2,
       "suggestion": 0,
       "unknown": 0
     },
@@ -50,7 +50,8 @@
       "id": "t02",
       "pr": 415,
       "reason": null,
-      "state": "in-review"
+      "review_counted": "dc843fd0952de655c05ab5f041b3190e163d1764",
+      "state": "ready"
     },
     {
       "attempt": 0,
@@ -66,8 +67,7 @@
       "reason": null,
       "stale": {
         "paths": [
-          "apps/factory/src/triage/workflow.ts",
-          "apps/factory/src/workers-test/workflows/triage.test.ts"
+          "apps/factory/src/triage/workflow.ts"
         ],
         "pr": null
       },
