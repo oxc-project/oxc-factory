@@ -470,7 +470,8 @@ function sentenceEnds(text: string): number[] {
     if (text[i] !== ".") continue;
     const after = text[i + 1];
     if (after !== undefined && !/\s/.test(after)) continue;
-    if (!NOT_SENTENCE_END.test(text.slice(0, i + 1))) ends.push(i + 1);
+    // The last characters are enough for the test, and keep a long text linear.
+    if (!NOT_SENTENCE_END.test(text.slice(Math.max(0, i - 40), i + 1))) ends.push(i + 1);
   }
   return ends;
 }
@@ -488,9 +489,9 @@ const FENCE_LINE = /^[ \t]*(?:```|~~~)/m;
  */
 function escapedProse(text: string): string {
   if (!FENCE_LINE.test(text)) return noHtml(text);
-  // `noHtml()` escapes every `<` outside a fence, so none can start an HTML block there. Hiding
-  // them keeps `fencedBlocks()` from calling the fences uncertain over prose such as `<T> is
-  // wrong`. One character replaces one, so the offsets still fit `text`.
+  // Outside a fence `noHtml()` keeps a `<` only inside a code span on one line, so none can start
+  // an HTML block there. Hiding them keeps `fencedBlocks()` from calling the fences uncertain over
+  // prose such as `<T> is wrong`. One character replaces one, so the offsets still fit `text`.
   const blocks = fencedBlocks(text.replaceAll("<", "x"), true);
   if (blocks === null) return fence(text);
   let out = "";
