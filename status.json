@@ -176,16 +176,8 @@
       "id": "t10",
       "pr": null,
       "reason": null,
-      "stale": {
-        "paths": [
-          ".agents/skills/plan/SKILL.md",
-          "AGENTS.md",
-          "apps/factory/skills/plan/SKILL.md",
-          "docs/agents/plan.md"
-        ],
-        "pr": null
-      },
-      "state": "waiting"
+      "run_key": "e497dcefc55287ea56607ad88f96e57fd3dd6d90",
+      "state": "needs-confirm"
     }
   ],
   "version": 1

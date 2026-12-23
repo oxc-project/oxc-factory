@@ -334,7 +334,7 @@
     },
     {
       "id": "t10",
-      "title": "Docs: code map, rules, skills",
+      "title": "Docs: rules, agent docs, skills",
       "depends_on": [
         "t01",
         "t02",
@@ -347,30 +347,36 @@
         "t09"
       ],
       "files": [
-        "AGENTS.md",
+        "apps/factory/src/plan/AGENTS.md",
+        "apps/factory/src/review/AGENTS.md",
+        "apps/factory/src/build/AGENTS.md",
         "docs/agents/plan.md",
         ".agents/skills/plan/SKILL.md",
         "apps/factory/skills/plan/SKILL.md"
       ],
       "changes": [
-        "AGENTS.md",
+        "apps/factory/src/plan/AGENTS.md",
+        "apps/factory/src/review/AGENTS.md",
+        "apps/factory/src/build/AGENTS.md",
         "docs/agents/plan.md",
         ".agents/skills/plan/SKILL.md",
         "apps/factory/skills/plan/SKILL.md"
       ],
-      "brief": "The code map and the agent docs still describe the old behavior: comments cut and capped, feedback dropped after approval, no hold. This task builds after t01-t09 merged, so its clone holds their code.\n\nRead AGENTS.md's `src/plan/` code-map section (line 121) and the plan rules (`Task feedback`, line 422: `nothing after approval`), `docs/agents/plan.md`, and both plan skills: `.agents/skills/plan/SKILL.md` and `apps/factory/skills/plan/SKILL.md`.\n\nBring them up to date: whole comments and the over-limit refusal in `direction.ts`; `comments_read_through` and `comments` in `board.ts`, `checkBoard()`, `checkPlan()` and `mergeCarry()`; the outcomes and `not read yet` in the status comment (`report.ts`); the hold records in `status.ts`; the `Hold:` line, the hold route and `plan/hold.ts` in `webhook.ts`; the bound holds in `schedule.ts`, `fix-command.ts`, `review/planned.ts` and `asks.ts`; the re-plan and `/plan edit` lifts in `advance.ts` and the amend run. Replace `nothing after approval` with the outcomes and the hold: after approval a writer's comment holds tasks, and the next re-plan records what happened to each comment. Both skills tell the planner to return an outcome for each writer comment.\n\nA maintainer also updates issue #256's own line \"Only the quote-reply format holds a task\" on GitHub when this lands; no file here holds that.",
+      "brief": "The folder guides and the plan page still describe the old behavior: comments cut and capped, feedback dropped after approval, no hold. Since the guides were split by folder, the root `AGENTS.md` holds no plan rules and no code map: each folder's rules are in its own `AGENTS.md`, and how a run works step by step is in `docs/agents/`. This task builds after t01–t09 merged, so its clone holds their code.\n\nRead first the root `AGENTS.md`'s Repository section, which this task must keep: a rule goes in the one guide of the folder it covers, how something works goes in `docs/agents/`, and each `AGENTS.md` stays under 32 KB (`MAX_GUIDE_BYTES` in `src/guides.ts:28`, which `src/guides.test.ts` checks). Then the files it edits:\n\n- `apps/factory/src/plan/AGENTS.md`, 28,378 bytes today: the `**Task feedback**` rule (:63, which says `nothing after approval`), the `**Untrusted text.**` rule (:28; :31 says a later comment \"neither blocks an approval nor changes an approved board\"), and the header note that sends `schedule.ts` and `status.ts` fix-round rules to the build guide.\n- `apps/factory/src/review/AGENTS.md`: the planned-task bullet of `**What merges**` (:15, `plannedTaskRefusal()`).\n- `apps/factory/src/build/AGENTS.md`: `**Fix rounds**` (:20) and the build rules, where the scheduler's rules for `schedule.ts` live.\n- `docs/agents/plan.md`: the first run step's comment sub-bullet (:9), `The status comment` (:119), `Changing a task` (:181, its skip list ends \"feedback after approval\", :193), `Approving` (:234), `Building an approved board` (:255) and `Changing an approved board` (:271).\n- Both plan skills: `.agents/skills/plan/SKILL.md` and `apps/factory/skills/plan/SKILL.md`.\n\nWrite the rules from what t01–t09 built — `direction.ts` (whole comments, `MAX_COMMENT_TOTAL_CHARS`, the refusal that names each comment), `board.ts` (`comments_read_through`, `comments`, an outcome per comment), `report.ts` (the outcome lines, `not read yet`), `status.ts` and `plan/hold.ts` (the hold records), `webhook.ts` (the hold route), `schedule.ts`, `fix-command.ts`, `review/planned.ts` and `asks.ts` (holds bind), `advance.ts` and `amend-command.ts` (the lifts):\n\n- The plan guide gets the rules for the comment records and the holds: whole comments and the one limit; `comments_read_through` and `comments`, with `applied`, `declined` and `not read`, and `checkPlan()` refusing a comment after the mark with no outcome; the hold — a `Task tNN:` quote-reply or an exact `Hold:` line, on an approved board, created after the approval by someone who can push, holding the task and every task that depends on it (a merged task's dependants too), lifted by a re-plan's outcome, a `/plan edit`, a `/fix`, a merge or a deletion. Replace `nothing after approval` in the `Task feedback` rule with the outcomes and the hold, and give `**Untrusted text.**`'s line :31 the hold too: a comment still blocks no approval and changes no brief, but it holds tasks.\n- The review guide: no held task's pull request is merged.\n- The build guide: no build and no fix round for a held task or a task that depends on one; running attempts finish.\n- `docs/agents/plan.md` gets how it works, step by step: whole comments and the refusal in the first run step; the outcome lines and `not read yet` under `The status comment`; the hold where \"feedback after approval\" was skipped, in `Changing a task`; a plain unread comment blocking no approval, in `Approving`; the `Hold:` line, the dependants, `held by <login> until [comment] is applied` and the lifts, in `Building an approved board`; the `/plan edit` lift, in `Changing an approved board`.\n- Both skills tell the planner to return an outcome for each writer comment, as the output schema asks.\n\nThe plan guide is 28 KB of the 32 the cap allows, so keep what it gains to rules and move step detail into `docs/agents/plan.md` instead of adding it there. A maintainer also updates issue #256's own line \"Only the quote-reply format holds a task\" on GitHub when this lands; no file here holds that.",
       "done": [
         "`vp run ready` passes.",
-        "AGENTS.md's `src/plan/` code map names the helpers t01-t09 added, and the plan rules replace `nothing after approval` (line 422) with the outcomes and the hold.",
-        "`docs/agents/plan.md` describes whole comments, the per-comment outcomes in the status comment, and the `Hold:` line.",
-        "Both `.agents/skills/plan/SKILL.md` and `apps/factory/skills/plan/SKILL.md` tell the planner to return an outcome for each writer comment."
+        "`apps/factory/src/plan/AGENTS.md`'s `Task feedback` rule replaces `nothing after approval` with the outcomes and the hold: a quote-reply after approval holds the task, and the next re-plan records the comment's outcome.",
+        "The plan guide holds the rules for the comment records (whole comments, the 120,000-character limit, `comments_read_through`, an outcome per comment) and for the holds (the `Hold:` line, comments after the approval only, dependants held, the lifts).",
+        "`apps/factory/src/review/AGENTS.md` says no held task's pull request is merged, and `apps/factory/src/build/AGENTS.md` says no build or fix round starts for a held task or a task that depends on one.",
+        "`docs/agents/plan.md` describes how it works: whole comments and the refusal, the outcome lines and `not read yet` in the status comment, the `Hold:` line, the holds and their lifts, and that a plain unread comment blocks no approval.",
+        "Both `.agents/skills/plan/SKILL.md` and `apps/factory/skills/plan/SKILL.md` tell the planner to return an outcome for each writer comment.",
+        "Each `AGENTS.md` the task touches stays under 32 KB, which `apps/factory/src/guides.test.ts` checks; the plan guide, 28 KB today, moves step detail to `docs/agents/plan.md` rather than growing."
       ],
       "size": "M",
       "build": "factory",
       "merge": "person"
     }
   ],
-  "questions_round": 2,
   "answers": [],
   "settled": [
     {
@@ -397,6 +403,23 @@
   ],
   "replan": false,
   "answers_read_through": 7839885257,
+  "questions_round": 2,
+  "amend": [
+    {
+      "comment": 7985510601,
+      "by": "Dunqing",
+      "run": "amend-270-actions-51286847241",
+      "record": {
+        "named": [
+          "t10"
+        ],
+        "follow_ons": [],
+        "adds": [],
+        "drops": []
+      }
+    }
+  ],
+  "plans_read_through": 7985510601,
   "what_changed": {
     "previous_sha": "5e90bec7accd0c9e9b2e3312a36ec09ed0c8e4b0",
     "summary": true,
