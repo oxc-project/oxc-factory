@@ -10,7 +10,12 @@ import {
 
 /** A captain's report, near enough: a tagged union of two actions, each with a shared `note`. */
 const action = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("open_issue"), title: z.string(), note: z.string() }),
+  z.object({
+    action: z.literal("open_issue"),
+    title: z.string(),
+    related: z.array(z.number()).optional(),
+    note: z.string(),
+  }),
   z.object({ action: z.literal("triage"), issue: z.number(), note: z.string() }),
 ]);
 
@@ -34,12 +39,13 @@ describe("maskedPath", () => {
     expect(maskedPath([], schema)).toBe("(the whole output)");
   });
 
-  it("walks a discriminated union, and names the keys its options share", () => {
+  it("walks a discriminated union, and names the keys its options declare", () => {
     // Without walking the union, a wrong discriminator would show as `actions[0].?`.
     expect(maskedPath(["actions", 0, "action"], schema)).toBe("actions[0].action");
     expect(maskedPath(["actions", 0, "note"], schema)).toBe("actions[0].note");
-    // A key only one option declares says nothing about the option the output chose.
-    expect(maskedPath(["actions", 0, "issue"], schema)).toBe("actions[0].?");
+    // A key only one option declares is still the schema's own word.
+    expect(maskedPath(["actions", 0, "issue"], schema)).toBe("actions[0].issue");
+    expect(maskedPath(["actions", 0, "related", 0], schema)).toBe("actions[0].related[0]");
     expect(maskedPath(["actions", 0, "invented"], schema)).toBe("actions[0].?");
   });
 
@@ -88,6 +94,21 @@ describe("readSchemaIssues", () => {
       more: 0,
     });
     expect(renderSchemaIssues(read)).toBe("actions[0].action: one of open_issue, triage");
+  });
+
+  it("says when the limit itself is refused too", () => {
+    const limits = z.object({ history: z.number().positive(), share: z.number().lt(1) });
+    const parsed = limits.safeParse({ history: 0, share: 1 });
+    if (parsed.success) throw new Error("the report should not have parsed");
+    const read = readSchemaIssues(parsed.error, limits, SCHEMA_ISSUES_NAMED);
+    expect(read).toEqual({
+      named: [
+        { path: "history", code: "too_small", minimum: 0, exclusive: true },
+        { path: "share", code: "too_big", maximum: 1, exclusive: true },
+      ],
+      more: 0,
+    });
+    expect(renderSchemaIssues(read)).toBe("history: more than 0\nshare: less than 1");
   });
 
   it("names as many issues as it is told to, and counts the rest", () => {

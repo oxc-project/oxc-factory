@@ -5,7 +5,12 @@
 import { z } from "zod";
 import { isOwnLogin, type OwnLogins } from "../app-logins.ts";
 import { fence, inlineCode, neutralize } from "../markdown.ts";
-import { NOTICE_SCHEMA_ISSUES, readSchemaIssues, type SchemaIssue } from "../schema-issues.ts";
+import {
+  NOTICE_SCHEMA_ISSUES,
+  limitText,
+  readSchemaIssues,
+  type SchemaIssue,
+} from "../schema-issues.ts";
 import { PLAN_COMMAND, amendRefusalBody, type AmendRefusal } from "./amend-command.ts";
 import { pickLine, planBoxLine, questionLine, revisionMarker, taskLine } from "./answers.ts";
 import {
@@ -1754,8 +1759,7 @@ function schemaIssueText(issue: SchemaIssue): string {
   if (issue.values !== undefined) {
     details.push(`one of ${issue.values.map((value) => inlineCode(value)).join(", ")}`);
   }
-  if (issue.maximum !== undefined) details.push(`at most ${issue.maximum}`);
-  if (issue.minimum !== undefined) details.push(`at least ${issue.minimum}`);
+  details.push(...limitText(issue));
   const detail = details.length === 0 ? "" : `: ${details.join("; ")}`;
   return `${inlineCode(issue.path)}${detail}, ${inlineCode(issue.code)}`;
 }

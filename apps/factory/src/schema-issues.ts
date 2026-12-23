@@ -38,6 +38,8 @@ export interface SchemaIssue {
   maximum?: number;
   /** The least the value needed, from a `too_small` issue. */
   minimum?: number;
+  /** True when the limit itself is refused too (`z.number().positive()` refuses 0). */
+  exclusive?: true;
 }
 
 /** The failing fields a Zod error names: those to show (`named`), and how many more there are. */
@@ -75,7 +77,7 @@ export function readSchemaIssues(
 /** One Zod issue as the factory names it, or null when it is not issue-shaped. */
 function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue | null {
   if (typeof issue !== "object" || issue === null) return null;
-  const { path, code, expected, values, options, maximum, minimum } = issue as {
+  const { path, code, expected, values, options, maximum, minimum, inclusive } = issue as {
     path?: unknown;
     code?: unknown;
     expected?: unknown;
@@ -83,6 +85,7 @@ function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue 
     options?: unknown;
     maximum?: unknown;
     minimum?: unknown;
+    inclusive?: unknown;
   };
   if (typeof code !== "string") return null;
   const read: SchemaIssue = { path: maskedPath(Array.isArray(path) ? path : [], schema), code };
@@ -91,6 +94,9 @@ function readSchemaIssue(issue: unknown, schema: z.ZodType | null): SchemaIssue 
   if (allowed !== undefined) read.values = allowed;
   if (code === "too_big" && typeof maximum === "number") read.maximum = maximum;
   if (code === "too_small" && typeof minimum === "number") read.minimum = minimum;
+  if (inclusive === false && (read.maximum !== undefined || read.minimum !== undefined)) {
+    read.exclusive = true;
+  }
   return read;
 }
 
@@ -121,10 +127,21 @@ export function schemaIssueLine(issue: SchemaIssue): string {
   const details: string[] = [];
   if (issue.expected !== undefined) details.push(`expected ${issue.expected}`);
   if (issue.values !== undefined) details.push(`one of ${issue.values.join(", ")}`);
-  if (issue.maximum !== undefined) details.push(`at most ${issue.maximum}`);
-  if (issue.minimum !== undefined) details.push(`at least ${issue.minimum}`);
+  details.push(...limitText(issue));
   if (details.length === 0) details.push(issue.code);
   return `${issue.path}: ${details.join("; ")}`;
+}
+
+/** The limit an issue names, in words: an exclusive one refuses the number itself too. */
+export function limitText(issue: SchemaIssue): string[] {
+  const text: string[] = [];
+  if (issue.maximum !== undefined) {
+    text.push(`${issue.exclusive ? "less than" : "at most"} ${issue.maximum}`);
+  }
+  if (issue.minimum !== undefined) {
+    text.push(`${issue.exclusive ? "more than" : "at least"} ${issue.minimum}`);
+  }
+  return text;
 }
 
 /**
@@ -172,31 +189,25 @@ function declaredKey(schema: Walked | null, segment: string): { key: string; nex
 }
 
 /**
- * A key of a discriminated union: its discriminator, or a key every option declares with the
- * same schema, which that schema then walks. A key the options disagree on is named but not
- * walked, since the path does not say which option the output chose; a key only some options
- * declare is `?`.
+ * A key of a discriminated union: its discriminator, or a key at least one option declares, which
+ * is the schema's own word whichever option the output chose. The path does not say which one that
+ * was, so the key is walked only when every option that declares it holds the same schema there. A
+ * key no option declares is `?`.
  */
 function unionKey(
   union: z.ZodDiscriminatedUnion,
   segment: string,
 ): { key: string; next: Walked | null } {
   if (segment === union.def.discriminator) return { key: segment, next: null };
-  const options = union.options.filter((option) => option instanceof z.ZodObject);
-  if (options.length === 0) return { key: "?", next: null };
-  let next: Walked | null = null;
-  let first = true;
-  for (const option of options) {
-    if (!Object.hasOwn(option.shape, segment)) return { key: "?", next: null };
-    const shape = walkable(option.shape[segment]);
-    if (first) {
-      next = shape;
-      first = false;
-    } else if (shape !== next) {
-      next = null;
+  const declared: (Walked | null)[] = [];
+  for (const option of union.options) {
+    if (option instanceof z.ZodObject && Object.hasOwn(option.shape, segment)) {
+      declared.push(walkable(option.shape[segment]));
     }
   }
-  return { key: segment, next };
+  if (declared.length === 0) return { key: "?", next: null };
+  const [next = null] = declared;
+  return { key: segment, next: declared.every((shape) => shape === next) ? next : null };
 }
 
 /** A schema whose declared keys a path can name. */
