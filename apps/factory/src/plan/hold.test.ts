@@ -92,6 +92,13 @@ describe("heldBy", () => {
     expect(heldBy("Hold: t03 t01\n\n> Task t01: One\n\nHold: t03")).toEqual(["t01", "t03"]);
   });
 
+  it("holds nothing for a quote of one done item", () => {
+    expect(heldBy("> Task t02 done 1: It parses\n\nThis one looks wrong.")).toEqual([]);
+    expect(heldBy("> Task t02 done 1: It parses\n\nWrong.\n\n> Task t03: Three\n\nB")).toEqual([
+      "t03",
+    ]);
+  });
+
   it("knows the difference between a Hold line and a quote-reply of a task", () => {
     expect(hasHoldLine("Hold: t02")).toBe(true);
     expect(hasHoldLine("> Task t02: Add it\n\nSplit it.")).toBe(false);
@@ -207,6 +214,32 @@ describe("holdRecords", () => {
     });
     expect(records.get("t01")).toEqual({ comment: 11, author: "alice", outcome: null });
     expect(records.get("t02")).toEqual({ comment: 12, author: "bob", outcome: "merge" });
+  });
+
+  it("keeps a recorded lift while the comment that held the task is still there", () => {
+    const before = status([
+      task("t01", { held: { comment: 11, author: "alice", outcome: "fix" } }),
+    ]);
+    const records = holdRecords({
+      tasks,
+      comments: [holdComment(11, ["t01"])],
+      previous: before.tasks,
+      live: new Set([11]),
+    });
+    expect(records.get("t01")).toEqual({ comment: 11, author: "alice", outcome: "fix" });
+  });
+
+  it("lets a newer comment hold a task again after a lift", () => {
+    const before = status([
+      task("t01", { held: { comment: 11, author: "alice", outcome: "fix" } }),
+    ]);
+    const records = holdRecords({
+      tasks,
+      comments: [holdComment(11, ["t01"]), holdComment(12, ["t01"], "bob")],
+      previous: before.tasks,
+      live: new Set([11, 12]),
+    });
+    expect(records.get("t01")).toEqual({ comment: 12, author: "bob", outcome: null });
   });
 });
 

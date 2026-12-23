@@ -69,7 +69,9 @@ export function hasHoldLine(body: string): boolean {
  */
 export function heldBy(body: string): string[] {
   const ids = new Set<string>(holdLineTasks(body));
-  for (const feedback of quoteFeedback(body)) ids.add(feedback.task);
+  // A quote of one done item (`> Task tNN done M: …`) is feedback on that item, not a hold.
+  for (const feedback of quoteFeedback(body))
+    if (feedback.item === undefined) ids.add(feedback.task);
   return [...ids].sort();
 }
 
@@ -118,7 +120,9 @@ export interface HoldRead {
 /**
  * The `held` record each task of `read.tasks` has after this advance, keyed by task id:
  * - a live comment that names the task, or one it depends on, holds it: the newest such comment,
- *   with `outcome` null;
+ *   with `outcome` null, unless this task's record already names that comment with a lift: a
+ *   `/fix`, a `/plan edit`, a re-plan or a merge that lifted it stays lifted while the comment is
+ *   still there;
  * - a task with no such comment keeps the record it had, `outcome` and all, so a lift stays
  *   recorded; a record whose comment the issue no longer has is lifted, `outcome: "deleted"`,
  *   since the deletion of the comment that held it holds nothing any more. A record whose comment
@@ -129,6 +133,9 @@ export function holdRecords(read: HoldRead): Map<string, HoldStatus> {
   const now = new Map<string, HoldStatus>();
   for (const comment of read.comments) {
     for (const id of heldTasks(comment.tasks, read.tasks)) {
+      const before = read.previous.find((status) => status.id === id)?.held;
+      if (before !== undefined && before.comment === comment.id && before.outcome !== null)
+        continue;
       const holding = now.get(id);
       if (holding !== undefined && holding.comment > comment.id) continue;
       now.set(id, { comment: comment.id, author: comment.author, outcome: null });
