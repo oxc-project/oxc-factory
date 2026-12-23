@@ -28,6 +28,12 @@ import {
 import type { OwnLogins } from "../app-logins.ts";
 import { readRepositoryConfig } from "../environment.ts";
 import { describeError, log } from "../log.ts";
+import {
+  SCHEMA_ISSUES_NAMED,
+  readSchemaIssues,
+  renderSchemaIssues,
+  type SchemaIssues,
+} from "../schema-issues.ts";
 import { planBranch } from "../plan/branch.ts";
 import { readEditTimes } from "../plan/direction.ts";
 import { editedSinceLabel } from "../plan/implement.ts";
@@ -87,10 +93,13 @@ import {
   answerContinuePrompt,
   answerPrompt,
   budgetSection,
+  unusablePrompt,
   type CaptainRequest,
   type CaptainThread,
+  type Check,
   type LinkedItem,
   type RecordEntry,
+  type TurnShortfall,
 } from "./prompt.ts";
 import { attemptWrite, recordEntryOf, writtenWrite, writtenWrites } from "./record.ts";
 import {
@@ -118,7 +127,6 @@ import {
   type CaptainLabelRefusal,
   type CaptainNeeds,
   type CaptainSafeAction,
-  type ReportProblem,
 } from "./report.ts";
 import { selectClassificationLabels } from "../triage/labels.ts";
 import { labelNames } from "../webhook.ts";
@@ -186,15 +194,17 @@ interface LoadedRequest {
   text: string;
 }
 
-/** Why a turn ended without a report: as the factory reads its end, not as the turn tells it. */
-type TurnShortfall = "no-output" | "invalid" | "out-of-time";
-
 /** A turn's end: the report it returned, or why it returned none. */
 interface TurnEnd {
   /** The report the turn returned, or null when it returned none. */
   report: AnswerReport | null;
   /** Why it returned none, when it did not. */
   shortfall?: TurnShortfall;
+  /**
+   * The failing fields `answerReportSchema` named, when the shortfall is `invalid`
+   * (`readSchemaIssues()`): the schema's own words, never the report's.
+   */
+  issues?: SchemaIssues;
 }
 
 /** What one safe write step wrote: the number it wrote on, and where. */
@@ -216,29 +226,6 @@ interface CheckedActions {
   /** The one approving action the report may hold, which the label step then checks live. */
   approving: { index: number; action: CaptainApprovingAction; issue: number } | null;
 }
-
-/** Whether a report can be posted, or what the turn must return instead. */
-type Check =
-  | { ok: true }
-  | { ok: false; why: "no-report"; shortfall: TurnShortfall }
-  | { ok: false; why: "problem"; problem: ReportProblem }
-  | { ok: false; why: "needs"; needs: CaptainNeeds };
-
-/** What a report the factory cannot use says, in one fixed line each. */
-const PROBLEMS: Readonly<Record<ReportProblem, string>> = {
-  "no-answer": "your report had neither an `answer` nor a `needs`",
-  both: "your report had an `answer` and a `needs` at once: return one, not both",
-  "empty-needs":
-    "your report's `needs` asked for nothing: say `{ sandbox: true }` or `{ history: <commits> }`, or answer",
-};
-
-/** What a turn that returned no report says, in one fixed line each. */
-const SHORTFALLS: Readonly<Record<TurnShortfall, string>> = {
-  "no-output":
-    "your last response did not return the answer report: it ended without the report tool",
-  invalid: "the arguments your last response sent to the report tool did not match the schema",
-  "out-of-time": `your last turn ran out of its ${CAPTAIN_STEP_MS} before it returned a report`,
-};
 
 /** The write entry the label step records before it calls `addLabels`, so a retry adds no second label. */
 const LABEL_REQUEST = "label requested";
@@ -270,22 +257,6 @@ function approvingOf(actions: readonly CaptainAction[]): CheckedActions["approvi
 function busyPlanLabel(name: string): boolean {
   const one = name.trim().toLowerCase();
   return one === PLAN_LABELS.building.name || one === PLAN_LABELS.planning.name;
-}
-
-/** The continuation prompt after a report the factory cannot use. */
-function unusablePrompt(check: Check): string {
-  const why =
-    check.ok || check.why === "needs"
-      ? ""
-      : check.why === "no-report"
-        ? SHORTFALLS[check.shortfall]
-        : PROBLEMS[check.problem];
-  return [
-    `The factory cannot post your last report: ${why}.`,
-    "",
-    ...budgetSection(CAPTAIN_STEP_BUDGET),
-    "Return the answer report again, with `answer` and `findings`, or with `needs`.",
-  ].join("\n");
 }
 
 /**
@@ -710,7 +681,15 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
           // the turn, and the Durable Object holds none between the run's steps.
           await this.agent.endTurn();
           if (turn.report === null) {
-            return { ok: false, why: "no-report", shortfall: turn.shortfall ?? "no-output" };
+            const shortfall = turn.shortfall ?? "no-output";
+            return {
+              ok: false,
+              why: "no-report",
+              shortfall,
+              ...(shortfall === "invalid" && turn.issues !== undefined
+                ? { issues: turn.issues }
+                : {}),
+            };
           }
           const problem = reportProblem(turn.report);
           if (problem !== null) return { ok: false, why: "problem", problem };
@@ -1510,15 +1489,28 @@ export class CaptainWorkflow extends ThinkWorkflow<CaptainAgent, Trigger> {
       });
       return { report };
     } catch (error) {
-      const { name: errorName, submissionId } = (error ?? {}) as {
+      const {
+        name: errorName,
+        submissionId,
+        cause,
+      } = (error ?? {}) as {
         name?: unknown;
         submissionId?: unknown;
+        cause?: unknown;
       };
       if (errorName === "ThinkPromptValidationError") {
+        // The failing fields, from the Zod error Think carries as the error's `cause`: the
+        // schema's own paths, codes, values and limits, never the report's. The log names the
+        // same fields the continuation prompt does.
+        const issues = readSchemaIssues(cause, answerReportSchema, SCHEMA_ISSUES_NAMED);
         await step.do(`${name}-invalid`, async () => {
-          log("captain-report-invalid", { runId, step: name, ...describeError(error) }, "warn");
+          log(
+            "captain-report-invalid",
+            { runId, step: name, fields: renderSchemaIssues(issues) },
+            "warn",
+          );
         });
-        return { report: null, shortfall: "invalid" };
+        return { report: null, shortfall: "invalid", issues };
       }
       // The turn outgrew its time: the factory continues the conversation with a fresh turn
       // rather than failing the run, as it does for one that returned no report.

@@ -2,13 +2,17 @@ import { describe, expect, it } from "vite-plus/test";
 import { PERSON_TEXTS, personTextsFor, renderCommands } from "../commands.ts";
 import { WRAPPED_TAGS } from "../compaction.ts";
 import { SKILL_RULES } from "../skills.ts";
+import { SCHEMA_ISSUES_NAMED, readSchemaIssues, type SchemaIssues } from "../schema-issues.ts";
 import {
   CAPTAIN_ACTION_NAMES,
   CAPTAIN_ACTION_TIERS,
+  captainActionProblemReason,
   renderCaptainActionCaps,
   renderCaptainActions,
   renderCaptainVerbs,
 } from "./actions.ts";
+import { CAPTAIN_STEP_BUDGET } from "./limits.ts";
+import { answerReportSchema } from "./report.ts";
 import {
   CAPTAIN_DATA_TAGS,
   CAPTAIN_WRAPPED_TAGS,
@@ -18,7 +22,9 @@ import {
   answerPrompt,
   escapeWrapperTags,
   renderThread,
+  unusablePrompt,
   type AnswerInput,
+  type Check,
 } from "./prompt.ts";
 
 const HEAD = "c".repeat(40);
@@ -355,6 +361,62 @@ describe("SYSTEM_PROMPT", () => {
     expect(SYSTEM_PROMPT).toContain("not a new permission");
     expect(SYSTEM_PROMPT).toContain("the actions list above decides what you may propose");
     expect(SYSTEM_PROMPT).toContain("never claim the asker can");
+  });
+});
+
+describe("unusablePrompt", () => {
+  /** The fields `answerReportSchema` refused for `value`, as the Workflow reads its Zod `cause`. */
+  function refused(value: unknown): SchemaIssues {
+    const parsed = answerReportSchema.safeParse(value);
+    if (parsed.success) throw new Error("the report should not have parsed");
+    return readSchemaIssues(parsed.error, answerReportSchema, SCHEMA_ISSUES_NAMED);
+  }
+
+  /** The check a turn whose report the schema refused leaves, with the fields it named. */
+  function invalid(issues: SchemaIssues): Check {
+    return { ok: false, why: "no-report", shortfall: "invalid", issues };
+  }
+
+  it("names the failing fields, a wrong enum's allowed values and a limit's number", () => {
+    const issues = refused({
+      answer: "",
+      findings: [],
+      needs: { history: 0 },
+      actions: [{ action: "close" }],
+    });
+    const prompt = unusablePrompt(invalid(issues));
+    expect(prompt).toContain("The fields that failed, as the schema names them:");
+    expect(prompt).toContain(
+      "actions[0].action: one of open_issue, triage, cross_reference, implement_run, plan_run",
+    );
+    expect(prompt).toContain("needs.history: more than 0");
+    // The schema's own words: the value the report sent is nowhere in the prompt.
+    expect(prompt).not.toContain("close");
+  });
+
+  it("names a custom issue from the caps by its path and code, never its message", () => {
+    const issue = { action: "open_issue", title: "A note", body: "Add the note." };
+    const prompt = unusablePrompt(
+      invalid(refused({ answer: "Done.", findings: [], actions: [issue, issue] })),
+    );
+    expect(prompt).toContain("actions: custom");
+    expect(prompt).not.toContain(captainActionProblemReason("too-many-open-issues"));
+  });
+
+  it("keeps its other lines, and names no field for a shortfall that named none", () => {
+    const prompt = unusablePrompt({ ok: false, why: "no-report", shortfall: "no-output" });
+    expect(prompt).toContain(
+      "The factory cannot post your last report: your last response did not return the answer report",
+    );
+    expect(prompt).toContain(`You have ${CAPTAIN_STEP_BUDGET} tool steps`);
+    expect(prompt).toContain(
+      "Return the answer report again, with `answer` and `findings`, or with `needs`.",
+    );
+    expect(prompt).not.toContain("The fields that failed");
+    // A report the factory read but cannot use keeps its own fixed line.
+    expect(unusablePrompt({ ok: false, why: "problem", problem: "both" })).toContain(
+      "your report had an `answer` and a `needs` at once",
+    );
   });
 });
 

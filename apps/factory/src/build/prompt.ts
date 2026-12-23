@@ -12,6 +12,7 @@ import {
 import { SKILL_PATH as REVIEW_SKILL_PATH } from "../review/prompt.ts";
 import type { Judgement, RecordedFinding, ReReview } from "../review/report.ts";
 import { GUIDE_RULES } from "../guides.ts";
+import { renderSchemaIssues, type SchemaIssues } from "../schema-issues.ts";
 import { SKILL_RULES } from "../skills.ts";
 import type { SiblingMark, TaskBaseDiff } from "./base-diff.ts";
 import type { TurnShortfall } from "./budget.ts";
@@ -661,14 +662,26 @@ export function buildPrompt({
 }
 
 /**
+ * The failing fields a report's schema named, as a continuation prompt lists them: the lines
+ * `renderSchemaIssues()` gives, under one fixed sentence. Empty when the error named no field, so
+ * a prompt whose cause the reader cannot read keeps its own line alone.
+ */
+export function schemaFieldsSection(issues: SchemaIssues | undefined): string[] {
+  const fields = issues === undefined ? "" : renderSchemaIssues(issues);
+  return fields === "" ? [] : ["The fields that failed, as the schema names them:", "", fields, ""];
+}
+
+/**
  * The prompt of continuation `index` of `max`, after the implementer's turn ran out of steps, in
- * the same conversation and sandbox.
+ * the same conversation and sandbox. `invalid` is what the shared reader named for a report the
+ * schema refused, when `why` is `invalid`: the schema's own words, never the report's.
  */
 export function continuePrompt(
   index: number,
   max: number,
   steps: number,
   why: TurnShortfall,
+  invalid?: SchemaIssues,
 ): string {
   const previous = {
     steps:
@@ -681,6 +694,7 @@ export function continuePrompt(
   return [
     `${previous} This is continuation ${index} of at most ${max}. The workspace still holds everything you changed, and the conversation what you read; carry on with the task from where you stopped, without starting over.`,
     "",
+    ...(why === "invalid" ? schemaFieldsSection(invalid) : []),
     ...budgetSection(steps),
     index === max
       ? "This is the last continuation: if it falls short too, the factory discards the change."

@@ -490,7 +490,11 @@ describe("the build agent's run", () => {
     }
   }, 60_000);
 
-  it("continues a fix round's turn whose report does not match the schema, as one with no report", async () => {
+  it("continues a fix round's turn whose report does not match the schema, naming the fields", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    vi.spyOn(console, "warn").mockImplementation((entry?: unknown) => {
+      warnings.push(entry as Record<string, unknown>);
+    });
     fakeSandbox().scriptPrepare({
       headSha: head,
       revisions: { [`refs/remotes/origin/pull/${PR}`]: PR_HEAD, [PR_HEAD]: PR_HEAD },
@@ -541,6 +545,15 @@ describe("the build agent's run", () => {
       expect(await run.step("implement-continue-1-sandbox")).toBe(false);
       expect(await run.step("implement-turn-2")).toMatchObject({ kind: "done" });
       expect(fakeModel().requests).toHaveLength(2);
+      // The continuation's prompt names the field the schema refused, and the warning the turn
+      // logged names the same field: the schema's words, never the report's.
+      const continuation = fakeModel().requests[1]?.lastUserText ?? "";
+      expect(continuation).toContain("tests: expected array");
+      expect(continuation).not.toContain("none");
+      const [warning] = logged(warnings, "build-report-invalid");
+      expect(warning).toMatchObject({ runId: "build-124-t05-a1-f1", step: "implement" });
+      expect(String(warning?.fields)).toBe("tests: expected array");
+      expect(continuation).toContain(String(warning?.fields));
       // The rest of the round (verify, the push) is not what this test is about.
       await run.terminate();
     } finally {

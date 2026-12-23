@@ -7,12 +7,14 @@
  * (`docs/design/captain-agent.md` §5, §6). The repository's skill says how to answer; it is data
  * too, and it cannot widen what the turn may do.
  */
-import { REPORT_TOOL } from "../build/prompt.ts";
+import { REPORT_TOOL, schemaFieldsSection } from "../build/prompt.ts";
 import { renderCommands } from "../commands.ts";
 import { CAPTAIN_GUIDE_RULES } from "../guides.ts";
 import { SKILL_RULES } from "../skills.ts";
 import { renderCaptainActionCaps, renderCaptainActions, renderCaptainVerbs } from "./actions.ts";
-import type { CaptainNeeds } from "./report.ts";
+import type { SchemaIssues } from "../schema-issues.ts";
+import { CAPTAIN_STEP_BUDGET, CAPTAIN_STEP_MS } from "./limits.ts";
+import type { CaptainNeeds, ReportProblem } from "./report.ts";
 
 /**
  * The skill the repository commits to tell the captain how to answer, in the Agent Skills format
@@ -419,5 +421,65 @@ export function answerContinuePrompt(input: ContinueInput): string {
     "",
     ...budgetSection(input.steps),
     "Carry on from what you already read, and return the answer report.",
+  ].join("\n");
+}
+
+/** Why a turn ended without a report: as the factory reads its end, not as the turn tells it. */
+export type TurnShortfall = "no-output" | "invalid" | "out-of-time";
+
+/** Whether a report can be posted, or what the turn must return instead. */
+export type Check =
+  | { ok: true }
+  | {
+      ok: false;
+      why: "no-report";
+      shortfall: TurnShortfall;
+      /**
+       * The failing fields a report the schema refused named (`readSchemaIssues()`), when the
+       * shortfall is `invalid`: the schema's own words, never the report's.
+       */
+      issues?: SchemaIssues;
+    }
+  | { ok: false; why: "problem"; problem: ReportProblem }
+  | { ok: false; why: "needs"; needs: CaptainNeeds };
+
+/** What a report the factory cannot use says, in one fixed line each. */
+export const PROBLEMS: Readonly<Record<ReportProblem, string>> = {
+  "no-answer": "your report had neither an `answer` nor a `needs`",
+  both: "your report had an `answer` and a `needs` at once: return one, not both",
+  "empty-needs":
+    "your report's `needs` asked for nothing: say `{ sandbox: true }` or `{ history: <commits> }`, or answer",
+};
+
+/** What a turn that returned no report says, in one fixed line each. */
+export const SHORTFALLS: Readonly<Record<TurnShortfall, string>> = {
+  "no-output":
+    "your last response did not return the answer report: it ended without the report tool",
+  invalid: "the arguments your last response sent to the report tool did not match the schema",
+  "out-of-time": `your last turn ran out of its ${CAPTAIN_STEP_MS} before it returned a report`,
+};
+
+/**
+ * The continuation prompt after a report the factory cannot use: what was wrong with it, in one
+ * fixed line, the failing fields the schema named when it refused the report (`readSchemaIssues()`),
+ * and the budget. It carries no value from the report.
+ */
+export function unusablePrompt(check: Check): string {
+  const why =
+    check.ok || check.why === "needs"
+      ? ""
+      : check.why === "no-report"
+        ? SHORTFALLS[check.shortfall]
+        : PROBLEMS[check.problem];
+  const fields =
+    !check.ok && check.why === "no-report" && check.shortfall === "invalid"
+      ? schemaFieldsSection(check.issues)
+      : [];
+  return [
+    `The factory cannot post your last report: ${why}.`,
+    "",
+    ...fields,
+    ...budgetSection(CAPTAIN_STEP_BUDGET),
+    "Return the answer report again, with `answer` and `findings`, or with `needs`.",
   ].join("\n");
 }
