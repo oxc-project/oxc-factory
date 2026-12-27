@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "repo": "oxc-project/oxc-factory",
+  "issue": 434,
+  "direction": {
+    "title": "Upgrade dependencies: week of 2026-12-27",
+    "sha256": "d18e1f514bd8c179592219fbfccda7e19111aac257e00bc36e049633a4b82896",
+    "updated_at": "2026-12-27T02:01:38Z"
+  },
+  "base_sha": "edd0d7db742b450ec0bdd3f6f7bda87ac9a0fd5a",
+  "plan_run": "bump-434-2026-12-27",
+  "planned_at": "2026-12-27T02:01:43.438Z",
+  "summary": "The factory's weekly dependency upgrade, filed as issue #434: one task, built without a planner run and approved as the hand-off's own.",
+  "questions": [],
+  "out_of_scope": [],
+  "tasks": [
+    {
+      "id": "t01",
+      "title": "Upgrade dependencies: week of 2026-12-27",
+      "depends_on": [],
+      "files": [
+        "**"
+      ],
+      "brief": "The factory's weekly dependency upgrade, filed as issue #434: follow `.agents/skills/bump-deps/SKILL.md`, which says where this repository holds a version and how to move it.\n\nMove every version the skill lists to its newest allowed version: the npm packages (prerelease tracks included), pnpm, the minimum Node.js version, and the SHA-pinned GitHub Actions. Keep the skill's rules: its release-age floor, its manifest rules and its action re-pins, and `vp run ready` passes on the final state.",
+      "done": [
+        "Every version `.agents/skills/bump-deps/SKILL.md` lists is at its newest allowed version, or the pull request says why it is left alone.",
+        "Each re-pinned action is the commit its `# vX.Y.Z` comment names, and no other file under `.github/` changed.",
+        "`vp run ready` passes on the final state."
+      ],
+      "size": "M",
+      "build": "factory",
+      "merge": "person"
+    }
+  ],
+  "answers": [],
+  "replan": false,
+  "answers_read_through": 0,
+  "source": "bump"
+}
