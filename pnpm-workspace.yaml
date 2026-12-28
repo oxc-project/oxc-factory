@@ -1,0 +1,12 @@
+packages:
+  - .
+overrides:
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.5000
+allowBuilds:
+  "@mongodb-js/zstd": false
+  node-liblzma: false
+  core-js-pure: false
+  esbuild: true
+  workerd: true
+  ai: false
+  skills: false

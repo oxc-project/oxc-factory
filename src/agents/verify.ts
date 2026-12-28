@@ -1,0 +1,114 @@
+/**
+ * The judge. Before the build it writes acceptance checks from the task alone; the builder never
+ * sees them. After the build it runs them on the change, and only asks a model about the ones that
+ * fail: is the change wrong, or the check?
+ */
+import { defineAgent, type Context } from "../core/agent.ts";
+import { tail } from "../core/sandbox.ts";
+import { verifySchema, type Check } from "../core/types.ts";
+import skill from "../../skills/verify.md?raw";
+import { taskText } from "./shared.ts";
+
+interface Failure {
+  id: string;
+  out: string;
+}
+
+/** Runs each check on a clean checkout of what is there now, so one cannot help the next. */
+async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<Failure[]> {
+  const failures: Failure[] = [];
+  const clean = async () => {
+    await sandbox.must(["git", "reset", "--quiet", "--hard"]);
+    await sandbox.must(["git", "clean", "-fdq"]);
+  };
+  await clean();
+  for (const { id, script } of checks) {
+    const { code, out } = await sandbox.bash(script, { seconds: 900 });
+    if (code !== 0) failures.push({ id, out: `exit ${code}\n${tail(out, 3000)}` });
+    await clean();
+  }
+  return failures;
+}
+
+/** What is wrong with checks that should tell the old code from the new. */
+async function useless(ctx: Context, checks: readonly Check[]): Promise<string | null> {
+  const kind = ctx.params.item!.data.task!.kind;
+  for (const { id, script } of checks) {
+    const { code, out } = await ctx.sandbox.exec(["bash", "-n", "-c", script]);
+    if (code !== 0) return `Check ${id} is not valid bash: ${tail(out, 500)}`;
+  }
+  if (kind === "chore") return null;
+  if (checks.length === 0) return "Write at least one check.";
+  const failures = await failing(ctx, checks);
+  if (failures.length > 0) return null;
+  return "Every check already passes on the code as it is, so none shows whether the task is done. At least one must fail now and pass once the task is done.";
+}
+
+export const verify = defineAgent({
+  name: "verify",
+  skill,
+  tools: ["run_command", "write_file"],
+  minutes: 40,
+  output: verifySchema,
+  // Never the builder's model: it would share the builder's blind spots.
+  model: (settings) => settings.reviewModel,
+  gate: async (ctx) => {
+    if (ctx.params.mode !== "judge") return null;
+    const failures = await failing(ctx, ctx.params.item!.data.checks ?? []);
+    ctx.keep("failures", failures);
+    return failures.length === 0 ? { checks: [], verdicts: [] } : null;
+  },
+  prompt: async (ctx) => {
+    const { item, mode, base } = ctx.params;
+    const { task, checks = [] } = item!.data;
+    if (mode === "write") {
+      return `Write the acceptance checks for this task, which nobody has started. The checkout is the code as it is now. Leave \`verdicts\` empty.\n\n${taskText(task!)}`;
+    }
+    const failures = ctx.kept<Failure[]>("failures") ?? [];
+    return [
+      `A change for this task is checked out. Its base is ${base}; read it with \`git diff ${base}...HEAD\`. These checks fail on it. For each, give a verdict: is the change wrong, or the check?`,
+      taskText(task!),
+      ...failures.map(({ id, out }) => {
+        const { behavior, script } = checks.find((check) => check.id === id)!;
+        return `## ${id}: ${behavior}\n\n${script}\n\nIt printed:\n${out}`;
+      }),
+      "If a check is wrong, put its corrected version in `checks` under the same id. It must still test the same behavior, fail on the base and pass on this change. Leave correct checks out.",
+    ].join("\n\n");
+  },
+  check: async (ctx, report) => {
+    if (ctx.params.mode === "write") {
+      const ids = new Set(report.checks.map((check) => check.id));
+      if (ids.size !== report.checks.length) return "Each check needs its own id.";
+      return useless(ctx, report.checks);
+    }
+    const failures = ctx.kept<Failure[]>("failures") ?? [];
+    const missing = failures.find(({ id }) => !report.verdicts.some((v) => v.id === id));
+    if (missing) return `Give a verdict on ${missing.id}.`;
+    const wrong = report.verdicts.filter((v) => v.fault === "check").map((v) => v.id);
+    const fixed = report.checks.filter((check) => wrong.includes(check.id));
+    if (fixed.length < wrong.length)
+      return "Give a corrected version of every check you found wrong.";
+    if (fixed.length === 0) return null;
+    const [still] = await failing(ctx, fixed);
+    if (still) return `The corrected check ${still.id} still fails on this change:\n${still.out}`;
+    const { sandbox, params } = ctx;
+    await sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", params.base]);
+    const problem = await useless(ctx, fixed);
+    await sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", params.head]);
+    return problem;
+  },
+  act: async ({ params }, report) => {
+    if (params.mode === "write") return { agent: "verify", mode: "write", checks: report.checks };
+    const old = params.item!.data.checks ?? [];
+    const blamed = report.verdicts.filter((verdict) => verdict.fault === "change");
+    const wrong = new Set(report.verdicts.filter((v) => v.fault === "check").map((v) => v.id));
+    return {
+      agent: "verify",
+      mode: "judge",
+      head: params.head,
+      checks: old.map((c) => (wrong.has(c.id) ? report.checks.find((n) => n.id === c.id)! : c)),
+      // The builder learns which behavior is wrong, never how it is tested.
+      failed: blamed.map(({ id }) => old.find((check) => check.id === id)?.behavior ?? id),
+    };
+  },
+});
