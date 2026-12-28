@@ -74,16 +74,19 @@ export class Runner extends Think<Env> {
       ? ("context_overflow" as const)
       : undefined;
   }
-  override onStepFinish(step: Parameters<Think<Env>["onStepFinish"]>[0]) {
+  override async onStepFinish(step: Parameters<Think<Env>["onStepFinish"]>[0]) {
     const { inputTokens = 0, outputTokens = 0, inputTokenDetails } = step.usage;
     const cached = inputTokenDetails?.cacheReadTokens ?? 0;
     const model = this.#def.model(this.#params.settings);
     const kv = this.ctx.storage.kv;
     const used = kv.get<{ costUsd: number; tokens: number }>("used") ?? { costUsd: 0, tokens: 0 };
-    kv.put("used", {
+    const next = {
       costUsd: used.costUsd + costUsd(model, { input: inputTokens, cached, output: outputTokens }),
       tokens: used.tokens + inputTokens + outputTokens,
-    });
+    };
+    kv.put("used", next);
+    // Reported as it grows, so a run that is cancelled still counts against the budget.
+    await this.#repo.spent(this.#params.id, next).catch(() => {});
   }
 
   override getTools(): ToolSet {

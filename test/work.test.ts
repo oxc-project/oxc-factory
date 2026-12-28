@@ -226,6 +226,23 @@ describe("after the merge", () => {
     expect(end.settings.level).toBe(4);
     expect(end.items.some((i) => i.id.startsWith("revert-"))).toBe(false);
   });
+  it("does not revert because a check was cancelled", async () => {
+    const f = await factory();
+    const number = f.github.issue("It crashes");
+    f.github.ci.set(`merged-${number + 1}`, "cancelled");
+    const end = await f.settle();
+    expect(find(end, `task-${number}-1`).state).toBe("watching");
+    expect(end.settings.level).toBe(4);
+  });
+  it("waits for a required check that has not started", async () => {
+    const f = await factory();
+    f.github.required = ["ci", "slow"];
+    const number = f.github.issue("It crashes");
+    expect(find(await f.settle(), `task-${number}-1`)).toMatchObject({
+      state: "verifying",
+      note: "Waiting for CI.",
+    });
+  });
   it("goes through a merge queue when there is one", async () => {
     const f = await factory();
     f.github.queue = true;

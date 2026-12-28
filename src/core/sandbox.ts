@@ -128,6 +128,11 @@ export class Sandbox {
     if (pull !== null) refs.push(`+refs/pull/${pull}/head:refs/factory/pull`);
     else if (sha !== base) refs.push(sha);
     await this.must(["git", "fetch", "--quiet", "--no-tags", "origin", ...refs], { seconds: 900 });
+    // GitHub can move a pull request's ref a little after its head.
+    const { code } = await this.exec(["git", "cat-file", "-e", `${sha}^{commit}`]);
+    if (code !== 0) {
+      await this.must(["git", "fetch", "--quiet", "--no-tags", "origin", sha], { seconds: 900 });
+    }
     await this.must(["git", "checkout", "--quiet", "--force", "--detach", sha]);
     await this.must(["git", "clean", "-fdq"]);
     if (refresh) await this.must(["bash", "-o", "pipefail", "-ec", refresh], { seconds: 1200 });
@@ -139,18 +144,20 @@ export class Sandbox {
     return code === 0 ? out : "";
   }
 
-  /** Every file that differs from `from`, new ones included, ready to commit through the API. */
-  async changes(from: string): Promise<FileChange[]> {
-    await this.must(["git", "add", "--all"]);
+  /**
+   * Every file that differs between two trees, ready to commit through the API. It reads recorded
+   * trees, never the working directory, so nothing written after a check can slip in.
+   */
+  async changes(from: string, to: string): Promise<FileChange[]> {
     const raw = await this.must([
       "git",
       "diff",
-      "--cached",
       "--raw",
       "-z",
       "--no-renames",
       "--no-abbrev",
       from,
+      to,
     ]);
     const entries = parseRaw(raw);
     if (entries.length > MAX_FILES)
@@ -174,14 +181,31 @@ export class Sandbox {
     );
   }
 
-  /** How many lines differ from `from`. */
-  async lines(from: string): Promise<number> {
-    await this.must(["git", "add", "--all"]);
-    const text = await this.must(["git", "diff", "--cached", "--numstat", from]);
+  /** The paths that differ between two trees. */
+  async names(from: string, to: string): Promise<string[]> {
+    const text = await this.must(["git", "diff", "--name-only", "-z", "--no-renames", from, to]);
+    return text.split("\0").filter(Boolean);
+  }
+
+  /** How many lines differ between two trees. */
+  async lines(from: string, to: string): Promise<number> {
+    const text = await this.must(["git", "diff", "--numstat", from, to]);
     return text.split("\n").reduce((sum, row) => {
       const [added, removed] = row.split("\t").map(Number);
       return sum + (added || 0) + (removed || 0);
     }, 0);
+  }
+
+  /** Records everything in the working directory as a tree. */
+  async record(): Promise<string> {
+    await this.must(["git", "add", "--all"]);
+    return (await this.must(["git", "write-tree"])).trim();
+  }
+
+  /** Makes the working directory exactly a recorded tree or commit. */
+  async restore(tree: string): Promise<void> {
+    await this.must(["git", "read-tree", "--reset", "-u", tree]);
+    await this.must(["git", "clean", "-fdq"]);
   }
 
   async snapshot(name: string): Promise<string> {

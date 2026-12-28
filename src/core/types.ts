@@ -132,23 +132,17 @@ export const scoutSchema = z.object({
     .max(5),
 });
 
-export const ACTIONS = [
-  "triage",
-  "approve",
-  "stop",
-  "retry",
-  "review",
-  "fix",
-  "merge",
-  "open-issue",
-] as const;
+/**
+ * What the captain may do, and only in the thread it was asked in. It reads text from strangers, so
+ * what starts or merges work is missing here: a maintainer writes `/approve` and `/merge` alone.
+ */
+export const ACTIONS = ["triage", "stop", "retry", "review", "fix", "open-issue"] as const;
 export const captainSchema = z.object({
   reply: short(5000),
   actions: z
     .array(
       z.object({
         action: z.enum(ACTIONS),
-        number: z.number().int().positive().nullable().describe("Issue or pull request; null here"),
         title: z.string().max(120).describe("For open-issue; else empty"),
         text: z.string().max(4000).describe("The fix request or the issue body; else empty"),
       }),
@@ -178,6 +172,11 @@ export interface ItemData {
   pr?: number;
   /** The commit the factory last pushed or accepted on the pull request. */
   head?: string;
+  /** When the factory first saw `head`, and the head before its own last push. */
+  headAt?: number;
+  previous?: string;
+  /** Its pull request was closed without merging. */
+  closed?: boolean;
   /** Someone else pushed to the factory's pull request, so a person merges it. */
   foreign?: boolean;
   round?: number;

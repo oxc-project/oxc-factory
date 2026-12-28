@@ -62,15 +62,39 @@ describe("a task", () => {
     const merged = facts({ pull: pull({ state: "merged" }), mainCi: "failed" });
     expect(nextStep(at("needs-human", { ...proven, mergeSha: "m" }), merged).do).toBe("wait");
   });
-  it("follows a person who merged or closed it", () => {
+  it("follows a person who merged it", () => {
     const merged = facts({ pull: pull({ state: "merged", mergeSha: "m" }) });
     expect(nextStep(at("needs-human", proven), merged)).toMatchObject({
       state: "watching",
       data: { mergeSha: "m" },
     });
-    expect(
-      nextStep(at("merging", proven), facts({ pull: pull({ state: "closed" }) })),
-    ).toMatchObject({ state: "done" });
+  });
+  it("is not finished when a person closes its pull request", () => {
+    const closed = facts({ pull: pull({ state: "closed" }) });
+    expect(nextStep(at("merging", proven), closed)).toMatchObject({ state: "needs-human" });
+  });
+  it("does not take its own push for someone else's while GitHub lags", () => {
+    const data = { ...proven, head: "h2", previous: "h1", headAt: 900 };
+    expect(nextStep(at("verifying", data), facts({ pull: pull() })).do).toBe("wait");
+    const later = facts({ pull: pull(), now: 10_000_000 });
+    expect(nextStep(at("verifying", data), later)).toMatchObject({ data: { foreign: true } });
+  });
+  it("is left alone when it targets another branch", () => {
+    const moved = facts({ pull: pull({ base: "release" }) });
+    expect(nextStep(at("merging", proven), moved)).toMatchObject({ do: "wait" });
+  });
+  it("goes back for checks it missed", () => {
+    const step = nextStep(at("merging", { ...proven, verified: "h0" }), facts({ pull: pull() }));
+    expect(step).toMatchObject({ state: "verifying" });
+  });
+  it("never builds a revert", () => {
+    const red = facts({ pull: pull({ ci: "failed" }) });
+    const revert = { ...proven, task: undefined, reverts: "x" };
+    expect(nextStep(at("verifying", revert), red)).toMatchObject({ state: "needs-human" });
+  });
+  it("goes to a person when it is unclear who broke the default branch", () => {
+    const unclear = facts({ pull: pull({ state: "merged" }), mainCi: "unclear" });
+    expect(nextStep(at("watching", proven), unclear)).toMatchObject({ state: "needs-human" });
   });
   it("goes to a person after three failed runs", () => {
     expect(nextStep(at("building", {}, 3), facts())).toMatchObject({ state: "needs-human" });
@@ -174,6 +198,13 @@ describe("reports", () => {
     );
     expect(change.state).toBe("building");
     expect(change.data?.approved).toBeUndefined();
+  });
+  it("carry a /merge across a merge commit only if it was for the commit before it", () => {
+    const rebased = { agent: "rebase" as const, head: "h2", files: ["a"], lines: 1 };
+    const asked = (head: string) =>
+      applyReport(at("reviewing", { ...proven, mergeRequest: { by: "ann", head } }), rebased, 0);
+    expect(asked("h1").data?.mergeRequest).toEqual({ by: "ann", head: "h2" });
+    expect(asked("h0").data).not.toHaveProperty("mergeRequest");
   });
   it("carry a bug's proof across a merge commit, but not the other gates", () => {
     const change = applyReport(

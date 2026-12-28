@@ -91,11 +91,19 @@ export const verify = defineAgent({
     if (fixed.length === 0) return null;
     const [still] = await failing(ctx, fixed);
     if (still) return `The corrected check ${still.id} still fails on this change:\n${still.out}`;
+    // A corrected check must still tell the old code from the new, if the original did.
     const { sandbox, params } = ctx;
-    await sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", params.base]);
-    const problem = await useless(ctx, fixed);
-    await sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", params.head]);
-    return problem;
+    const old = (params.item!.data.checks ?? []).filter((check) => wrong.includes(check.id));
+    const go = (sha: string) =>
+      sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", sha]);
+    await go(params.base);
+    const told = await failing(ctx, old);
+    const tells = await failing(ctx, fixed);
+    await go(params.head);
+    const lost = told.find(({ id }) => !tells.some((failure) => failure.id === id));
+    if (lost)
+      return `The corrected check ${lost.id} passes on the old code too, so it tests less than before.`;
+    return null;
   },
   act: async ({ params }, report) => {
     if (params.mode === "write") return { agent: "verify", mode: "write", checks: report.checks };

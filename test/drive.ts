@@ -79,11 +79,10 @@ export async function factory(settings: Partial<Settings> = {}) {
     .on(/^git write-tree/, { out: "tree-1\n" })
     .on(/^git merge-base/, { out: "main-1\n" })
     .on(/^git diff --name-only/, { out: "src/a.ts\0test/a.test.ts\0" })
-    .on(/^git diff --cached --name-only/, { out: "src/a.ts\0" })
-    .on(/^git diff --cached --raw/, {
+    .on(/^git diff --raw/, {
       out: `:100644 100644 ${"a".repeat(40)} ${"b".repeat(40)} M\0src/a.ts\0`,
     })
-    .on(/^git diff --cached --numstat/, { out: "3\t1\tsrc/a.ts\n" })
+    .on(/^git diff --numstat/, { out: "3\t1\tsrc/a.ts\n" })
     .on(/git cat-file blob/, { out: btoa("fixed") })
     .on(/run-the-test/, () => ({
       code: tests[0] === 0 ? (tests.push(tests.shift()!), 0) : (tests.push(tests.shift()!), 1),

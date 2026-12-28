@@ -66,6 +66,7 @@ export const proven: ItemData = {
 export const pull = (change: Partial<Pull> = {}): Pull => ({
   state: "open",
   head: "h1",
+  base: "main",
   draft: false,
   mergeable: true,
   ci: "passed",
@@ -80,6 +81,7 @@ export const facts = (change: Partial<Facts> = {}): Facts => ({
   pull: null,
   children: [],
   dependencies: [],
+  branch: "main",
   mainCi: "none",
   ...change,
 });

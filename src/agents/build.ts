@@ -22,20 +22,17 @@ async function measure(ctx: Context, report: BuildReport): Promise<Measured | st
   const mergeBase = (
     await sandbox.must(["git", "merge-base", "refs/factory/base", params.head])
   ).trim();
-  await sandbox.must(["git", "add", "--all"]);
-  const tree = (await sandbox.must(["git", "write-tree"])).trim();
-  const changed = async (from: string) =>
-    (await sandbox.must(["git", "diff", "--name-only", "-z", "--no-renames", from, tree]))
-      .split("\0")
-      .filter(Boolean);
-  if ((await changed(params.head)).length === 0) return "You changed nothing.";
-  const files = await changed(mergeBase);
-  const lines = await sandbox.lines(mergeBase);
+  const tree = await sandbox.record();
+  if ((await sandbox.names(params.head, tree)).length === 0) return "You changed nothing.";
+  const files = await sandbox.names(mergeBase, tree);
+  const lines = await sandbox.lines(mergeBase, tree);
   if (!report.testCommand) return { tree, mergeBase, files, lines, proven: false };
 
   const after = await sandbox.bash(report.testCommand, { seconds: 1200 });
   if (after.code !== 0) return `Your testCommand fails with your change:\n${tail(after.out, 4000)}`;
-  // Take the change away but keep the tests: they must fail now, or they prove nothing.
+  // Take the change away but keep the tests: they must fail now, or they prove nothing. A step
+  // that dies here is repeated, so what to put back is written down first.
+  ctx.keep("whole", tree);
   const source = files.filter((file) => !report.testFiles.includes(file));
   for (const file of source) {
     const { code } = await sandbox.exec(["git", "cat-file", "-e", `${mergeBase}:${file}`]);
@@ -44,8 +41,8 @@ async function measure(ctx: Context, report: BuildReport): Promise<Measured | st
     );
   }
   const before = await sandbox.bash(report.testCommand, { seconds: 1200 });
-  await sandbox.must(["git", "read-tree", "--reset", "-u", tree]);
-  await sandbox.must(["git", "clean", "-fdq"]);
+  await sandbox.restore(tree);
+  ctx.keep("whole", "");
   const proven = source.length > 0 && before.code !== 0 && before.code !== 124;
   return { tree, mergeBase, files, lines, proven };
 }
@@ -77,6 +74,8 @@ export const build = defineAgent({
     const { params, sandbox } = ctx;
     const { config } = params;
     const task = params.item!.data.task!;
+    const whole = ctx.kept<string>("whole");
+    if (whole) await sandbox.restore(whole);
     const full = await sandbox.bash(config.check, { seconds: config.checkMinutes * 60 });
     if (full.code !== 0) {
       return `The repository's own check fails (\`${config.check}\`, exit ${full.code}):\n${tail(full.out, 6000)}`;
@@ -110,8 +109,7 @@ export const build = defineAgent({
     const branch = data.branch ?? `factory/${id}`;
     let head = ctx.kept<string>("pushed");
     if (head === undefined) {
-      await sandbox.must(["git", "read-tree", "--reset", "-u", measured.tree]);
-      const files = await sandbox.changes(parent);
+      const files = await sandbox.changes(parent, measured.tree);
       const message = `${title(report.title)}\n\n${neutralize(report.summary)}`;
       const pushed = await hub.commit({ branch, parents: [parent], files, message });
       if (pushed === null) throw new Error("The repository's level no longer allows a push.");

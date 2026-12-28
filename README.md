@@ -25,7 +25,7 @@ An admin sets one per repository on the website. New repositories start at 0.
 | 3 Merge low risk | Also merge changes inside the low-risk paths.         |
 | 4 Autonomous     | Also merge everything it wrote that passes the proof. |
 
-At every level, a person merges changes to `.github/`, `.agents/` and the paths a repository protects, and the factory never publishes a release.
+At every level, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects, and the factory never publishes a release.
 
 ## Commands
 
@@ -41,7 +41,9 @@ Write one at the start of a comment. All need write access to the repository.
 | `/fix <what>` | Change the factory's pull request                   |
 | `/merge`      | Merge this commit once it is reviewed and CI passes |
 
-`@oxc-factory <anything>` asks the captain.
+`/merge` covers the commit the factory had already seen when you wrote it. If someone pushed since, it asks you to name the commit: `/merge <sha>`.
+
+`@oxc-factory <anything>` asks the captain. It can stop, repeat or change work in that thread, but never approve or merge.
 
 ## Add a repository
 

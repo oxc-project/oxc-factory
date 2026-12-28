@@ -9,6 +9,7 @@ import type { CaptainAction, Request, RunParams } from "./agent.ts";
 import { parseCommand, type Command } from "./commands.ts";
 import { CONFIG_PATH, GOALS_PATH, parseConfig, type RepoConfig } from "./config.ts";
 import { Hub } from "./github.ts";
+import { title as safeTitle } from "./markdown.ts";
 import { mayWrite } from "./policy.ts";
 import { applyReport, nextStep, start, type Change, type Outcome, type Pull } from "./reconcile.ts";
 import { issueStatus, OWN, ownIssue, questions, revertBody } from "./render.ts";
@@ -118,16 +119,18 @@ export class Repo extends DurableObject<Env> {
 
   async #tick(): Promise<void> {
     try {
-      const hub = await this.github(this.settings().level);
+      const { level, paused } = this.settings();
+      const hub = await this.github(paused ? 0 : level);
       const main = await this.#refresh(hub);
       const touched = await this.#ingest(hub);
-      await this.#act(hub);
+      if (paused) await this.#withdraw(hub);
+      else await this.#act(hub);
       await this.#expire();
       if (main.config && !this.settings().paused) {
         await this.#advance(hub, main, main.config, touched);
         await this.#recurring(main, main.config);
       }
-      await this.#publish(hub);
+      if (!paused) await this.#publish(hub);
       this.#kv.put("problem", main.problem);
       this.#prune();
     } catch (error) {
@@ -199,7 +202,7 @@ export class Repo extends DurableObject<Env> {
       const own = author === hub.login;
       if (isPull) {
         const skip = own || (issue.user?.type === "Bot" && !this.settings().reviewBots);
-        if (!skip) await this.#addPull(hub, issue.number);
+        if (!skip) await this.#addPull(hub, issue.number).catch(gone);
       } else if (own ? (issue.body ?? "").startsWith(OWN) : issue.user?.type !== "Bot") {
         this.#addIssue(issue.number, issue.title, author, issue.body ?? "", own);
       }
@@ -210,7 +213,10 @@ export class Repo extends DurableObject<Env> {
       if (this.#sql.exec("SELECT 1 FROM seen WHERE id = ?", comment.id).toArray().length > 0)
         continue;
       if (Date.parse(comment.created_at) >= joined && comment.user?.type !== "Bot") {
-        await this.#comment(hub, number, comment.user?.login ?? "ghost", comment.body ?? "");
+        const author = comment.user?.login ?? "ghost";
+        const at = Date.parse(comment.created_at);
+        // One deleted issue must not keep every later comment from being read.
+        await this.#comment(hub, number, author, comment.body ?? "", at).catch(gone);
       }
       this.#sql.exec("INSERT OR IGNORE INTO seen VALUES (?, ?)", comment.id, now);
     }
@@ -218,13 +224,19 @@ export class Repo extends DurableObject<Env> {
     return touched;
   }
 
-  async #comment(hub: Hub, number: number, author: string, body: string): Promise<void> {
+  async #comment(
+    hub: Hub,
+    number: number,
+    author: string,
+    body: string,
+    at: number,
+  ): Promise<void> {
     const command = parseCommand(body, hub.slug);
     const item = this.#byNumber(number);
     if (!command && item?.kind !== "issue") return;
     const writer = await hub.canPush(author);
     if (command) {
-      if (writer) await this.#command(hub, command, number, author);
+      if (writer) await this.#command(hub, command, number, author, at);
       else
         this.#log(item?.id ?? null, `Ignored /${command.action} from ${author}, who cannot push.`);
       return;
@@ -249,17 +261,24 @@ export class Repo extends DurableObject<Env> {
     for (const row of rows) {
       this.#sql.exec("DELETE FROM actions WHERE id = ?", row.id);
       const { action, number, title, text, by } = JSON.parse(row.action) as CaptainAction;
-      if (!(await hub.canPush(by))) continue;
-      if (action === "open-issue") {
-        const opened = await hub.openIssue(title, ownIssue(`${text}\n\nAsked for by ${by}.`));
-        if (opened) this.#addIssue(opened, title, by, text, true, by);
-      } else {
-        await this.#command(hub, { action, text }, number, by);
+      try {
+        if (!(await hub.canPush(by))) continue;
+        if (action !== "open-issue") await this.#command(hub, { action, text }, number, by);
+        // It is triaged like any other: a request that passed through a model is no approval.
+        else await hub.openIssue(safeTitle(title), ownIssue(`${text}\n\nAsked for by ${by}.`));
+      } catch (error) {
+        this.#log(null, `Could not ${action} for ${by}: ${(error as Error).message.slice(0, 300)}`);
       }
     }
   }
 
-  async #command(hub: Hub, { action, text }: Command, number: number, by: string): Promise<void> {
+  async #command(
+    hub: Hub,
+    { action, text }: Command,
+    number: number,
+    by: string,
+    at = 0,
+  ): Promise<void> {
     let item = this.#byNumber(number);
     this.#log(
       item?.id ?? null,
@@ -267,7 +286,7 @@ export class Repo extends DurableObject<Env> {
     );
     if (action === "ask") {
       const main = this.#kv.get<Main>("main");
-      if (main?.config) {
+      if (main?.config && !this.settings().paused) {
         await this.#start(main, main.config, "captain", "", item, { number, by, text });
       }
       return;
@@ -313,27 +332,36 @@ export class Repo extends DurableObject<Env> {
         for (const each of [item, ...children]) {
           if (each.state === "done") continue;
           await this.#cancel(each);
+          await this.#dequeue(hub, each);
           this.#update(each, { state: "needs-human", note: `Stopped by ${by}.` });
         }
         return;
       case "retry":
         for (const each of [item, ...children]) {
           if (each.state !== "needs-human") continue;
-          // A merged change that was reverted cannot be resumed, so the task starts over.
-          const fresh = each.data.mergeSha
+          // A revert is never built anew: watch the branch again, or look at its checks again.
+          const { reverts, mergeSha, closed } = each.data;
+          // A change that was reverted or closed cannot be resumed, so the task starts over.
+          const over = !reverts && (mergeSha !== undefined || closed === true);
+          const fresh = over
             ? {
                 pr: undefined,
                 branch: undefined,
                 head: undefined,
                 mergeSha: undefined,
+                closed: undefined,
                 foreign: false,
               }
             : {};
           this.#update(each, {
-            state: each.data.mergeSha ? "ready" : resume(each, children.length > 0),
+            state: over
+              ? "ready"
+              : reverts && mergeSha
+                ? "watching"
+                : resume(each, children.length > 0),
             note: "",
             attempts: 0,
-            data: { round: 0, queued: false, ...fresh },
+            data: { round: 0, queued: false, mergedAt: this.now(), ...fresh },
           });
         }
         return;
@@ -341,15 +369,16 @@ export class Repo extends DurableObject<Env> {
         if (item.kind === "issue") return;
         await this.#cancel(item);
         this.#update(item, {
-          state: "reviewing",
+          state: item.kind === "task" ? "verifying" : "reviewing",
           note: "",
           attempts: 0,
           data: { reviewed: undefined, approved: undefined },
         });
         return;
       case "fix":
-        if (item.kind !== "task" || !text) return;
+        if (!data.task || data.pr === undefined || !text) return;
         await this.#cancel(item);
+        await this.#dequeue(hub, item);
         this.#update(item, {
           state: "building",
           note: "Changing what a maintainer asked for.",
@@ -364,12 +393,40 @@ export class Repo extends DurableObject<Env> {
       case "merge": {
         if (item.kind === "issue") return;
         const { head } = await hub.pull(number);
+        if (!this.#meant(item, head, text, at)) {
+          this.#say(
+            number,
+            `The head is now ${head}, which may be newer than what you looked at. To merge it, write \`/merge ${head.slice(0, 12)}\`.`,
+          );
+          return;
+        }
         const state =
           data.approved === head ? "merging" : item.kind === "task" ? "verifying" : "reviewing";
         this.#update(item, { state, note: "", attempts: 0, data: { mergeRequest: { by, head } } });
         return;
       }
     }
+  }
+
+  /** A pause also takes back what waits in the merge queue. */
+  async #withdraw(hub: Hub): Promise<void> {
+    for (const item of this.#items("json_extract(data, '$.queued')"))
+      await this.#dequeue(hub, item);
+  }
+  async #dequeue(hub: Hub, item: Item): Promise<void> {
+    if (!item.data.queued) return;
+    await hub.dequeue(item.data.pr!);
+    this.#update(item, { data: { queued: false } });
+  }
+
+  /**
+   * The commit `/merge` is about: the one named, or the one the factory had already seen when the
+   * comment was written. A push in between must not ride along on a maintainer's word.
+   */
+  #meant(item: Item, head: string, text: string, at: number): boolean {
+    const [named = ""] = text.split(/\s/);
+    if (named) return named.length >= 7 && head.startsWith(named.toLowerCase());
+    return item.data.head === head && (item.data.headAt ?? Infinity) <= at;
   }
 
   // --- Advancing items ---
@@ -400,6 +457,7 @@ export class Repo extends DurableObject<Env> {
       now: this.now(),
       settings: this.settings(),
       config,
+      branch: main.branch,
       pull: await this.#pull(hub, first),
       mainCi: first.state === "watching" ? await this.#mainCi(hub, first) : ("none" as Ci),
     };
@@ -425,7 +483,15 @@ export class Repo extends DurableObject<Env> {
           await this.#start(main, config, step.agent, step.mode, item);
           return;
         case "merge": {
-          const result = await hub.merge(item.data.pr!, step.head, main.branch);
+          let result: Awaited<ReturnType<Hub["merge"]>>;
+          try {
+            result = await hub.merge(item.data.pr!, step.head, main.branch);
+          } catch (error) {
+            // For example a rule that wants an approval. A person must hear about it.
+            const note = `GitHub refused the merge: ${(error as Error).message.slice(0, 300)}`;
+            this.#update(item, { attempts: item.attempts + 1, note });
+            return;
+          }
           if (result === null) return;
           const autoMerged = item.data.mergeRequest?.head !== step.head;
           this.#log(
@@ -459,13 +525,16 @@ export class Repo extends DurableObject<Env> {
   }
 
   /** The default branch's result on a merge. Red only counts if the commit before it was not. */
-  async #mainCi(hub: Hub, item: Item): Promise<Ci> {
+  async #mainCi(hub: Hub, item: Item): Promise<Ci | "unclear"> {
     const sha = item.data.mergeSha;
     if (!sha) return "none";
     const { ci } = await hub.ci(sha);
     if (ci !== "failed") return ci;
     const parent = await hub.parent(sha);
-    return parent && (await hub.ci(parent)).ci === "failed" ? "none" : "failed";
+    const before = parent ? (await hub.ci(parent)).ci : "none";
+    if (before === "passed") return "failed";
+    if (before === "failed") return "none";
+    return before === "pending" ? "pending" : "unclear";
   }
 
   async #revert(hub: Hub, item: Item): Promise<void> {
@@ -620,6 +689,16 @@ export class Repo extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(this.now() + 1000);
   }
 
+  /** What a run has cost so far, so one that is cancelled still counts against the budget. */
+  spent(id: string, used: { costUsd: number; tokens: number }): void {
+    this.#sql.exec(
+      "UPDATE runs SET costUsd = ?, tokens = ? WHERE id = ?",
+      used.costUsd,
+      used.tokens,
+      id,
+    );
+  }
+
   /** The level a run may write at now: none for one that was stopped, or while paused. */
   levelFor(run: string): number {
     const { level, paused } = this.settings();
@@ -707,22 +786,45 @@ export class Repo extends DurableObject<Env> {
   // --- Publishing ---
 
   async #publish(hub: Hub): Promise<void> {
-    for (const row of this.#sql
+    const rows = this.#sql
       .exec<{ id: number; number: number; body: string }>("SELECT * FROM outbox")
-      .toArray()) {
-      await hub.comment(row.number, row.body);
-      this.#sql.exec("DELETE FROM outbox WHERE id = ?", row.id);
+      .toArray();
+    for (const row of rows) {
+      try {
+        await hub.comment(row.number, row.body).catch(gone);
+        this.#sql.exec("DELETE FROM outbox WHERE id = ?", row.id);
+      } catch (error) {
+        this.#log(
+          null,
+          `Could not comment on #${row.number}: ${(error as Error).message.slice(0, 300)}`,
+        );
+      }
     }
     // At level 0 nothing was posted, so a later rise must still find these to post.
     if (!mayWrite(hub.level, "comment")) return;
-    const dirty = new Set(this.#kv.get<string[]>("dirty") ?? []);
-    for (const id of dirty) {
+    for (const id of this.#dirty()) {
+      // Taken off first: a run that ends while this one is posted must put it back.
+      this.#kv.put(
+        "dirty",
+        this.#dirty().filter((other) => other !== id),
+      );
       const item = this.#item(id);
-      if (item)
-        await hub.upsertComment(item.number, "status", issueStatus(item, this.#children(id)));
-      dirty.delete(id);
-      this.#kv.put("dirty", [...dirty]);
+      if (!item) continue;
+      try {
+        const text = issueStatus(item, this.#children(id));
+        await hub.upsertComment(item.number, "status", text).catch(gone);
+      } catch (error) {
+        this.#touch(item);
+        this.#log(id, `Could not update its comment: ${(error as Error).message.slice(0, 300)}`);
+      }
     }
+  }
+
+  #dirty(): string[] {
+    return this.#kv.get<string[]>("dirty") ?? [];
+  }
+  #say(number: number, body: string): void {
+    this.#sql.exec("INSERT INTO outbox (number, body) VALUES (?, ?)", number, body);
   }
 
   // --- Items ---
@@ -730,11 +832,7 @@ export class Repo extends DurableObject<Env> {
   #apply(item: Item, change: Change): void {
     this.#update(item, change);
     if (change.ask?.length) {
-      this.#sql.exec(
-        "INSERT INTO outbox (number, body) VALUES (?, ?)",
-        item.number,
-        questions(change.ask),
-      );
+      this.#say(item.number, questions(change.ask));
     }
     // A second plan for the same issue must not reuse the first one's names.
     const taken = this.#children(item.id).length;
@@ -752,18 +850,10 @@ export class Repo extends DurableObject<Env> {
     });
   }
 
-  #addIssue(
-    number: number,
-    title: string,
-    author: string,
-    body: string,
-    own: boolean,
-    approvedBy?: string,
-  ): Item {
+  #addIssue(number: number, title: string, author: string, body: string, own: boolean): Item {
     const data: ItemData = {
       body: body.slice(0, 60_000),
       own,
-      ...(approvedBy ? { approvedBy } : {}),
     };
     return this.#insert({
       id: `issue-${number}`,
@@ -779,7 +869,13 @@ export class Repo extends DurableObject<Env> {
 
   async #addPull(hub: Hub, number: number): Promise<Item> {
     const { title, author, body, fork, head } = await hub.pull(number);
-    const data: ItemData = { body: body.slice(0, 20_000), pr: number, fork, head };
+    const data: ItemData = {
+      body: body.slice(0, 20_000),
+      pr: number,
+      fork,
+      head,
+      headAt: this.now(),
+    };
     return this.#insert({
       id: `pr-${number}`,
       kind: "pr",
@@ -829,6 +925,7 @@ export class Repo extends DurableObject<Env> {
   ): void {
     const old = this.#item(item.id)!;
     const next = { ...old, ...change, data: { ...old.data, ...change.data } };
+    if (next.data.head !== old.data.head) next.data.headAt = this.now();
     if (JSON.stringify(next) === JSON.stringify(old)) return;
     this.#sql.exec(
       "UPDATE items SET state = ?, note = ?, attempts = ?, title = ?, data = ?, updatedAt = ? WHERE id = ?",
@@ -851,7 +948,7 @@ export class Repo extends DurableObject<Env> {
   /** Marks the issue whose status comment shows this item. */
   #touch(item: Item): void {
     const id = item.kind === "issue" ? item.id : item.parent;
-    if (id) this.#kv.put("dirty", [...new Set([...(this.#kv.get<string[]>("dirty") ?? []), id])]);
+    if (id) this.#kv.put("dirty", [...new Set([...this.#dirty(), id])]);
   }
 
   async #close(item: Item, note: string): Promise<void> {
@@ -984,6 +1081,11 @@ export class Repo extends DurableObject<Env> {
   run(id: string): Run | null {
     return this.#runs("id = ?", id)[0] ?? null;
   }
+}
+
+/** Ignores what was deleted since it was read. Anything else is tried again. */
+function gone(error: unknown): void {
+  if (![404, 410].includes((error as { status?: number }).status ?? 0)) throw error;
 }
 
 /** Where `/retry` picks a stopped item up. */

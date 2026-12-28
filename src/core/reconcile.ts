@@ -28,11 +28,13 @@ const HOUR = 3_600_000;
 /** How long to wait for a CI that never starts, and for the default branch after a merge. */
 const CI_WAIT = HOUR;
 const WATCH_WAIT = 3 * HOUR;
+const LAG = HOUR / 6;
 
 /** What GitHub shows for an item's pull request now. */
 export interface Pull {
   state: "open" | "closed" | "merged";
   head: string;
+  base: string;
   draft: boolean;
   /** `null` while GitHub works it out. */
   mergeable: boolean | null;
@@ -49,8 +51,10 @@ export interface Facts {
   children: readonly Item[];
   /** The tasks this one waits for. */
   dependencies: readonly Item[];
-  /** The default branch's checks on this item's merge commit. */
-  mainCi: Ci;
+  /** The default branch, the only one the factory merges into. */
+  branch: string;
+  /** Its checks on this item's merge commit. `unclear`: red, but another change may be why. */
+  mainCi: Ci | "unclear";
 }
 
 export type Step =
@@ -72,7 +76,7 @@ export function nextStep(item: Item, facts: Facts): Step {
     return item.kind === "issue" ? wait(item.note) : (settled(item, facts) ?? wait(item.note));
   }
   if (item.attempts >= MAX_ATTEMPTS)
-    return human(`${MAX_ATTEMPTS} runs in a row failed. ${item.note}`);
+    return human(`${MAX_ATTEMPTS} tries in a row failed. ${item.note}`);
   if (item.kind === "issue") return issueStep(item, facts);
   if (item.kind === "pr") return pullStep(item, facts);
   return taskStep(item, facts);
@@ -109,10 +113,23 @@ function settled(item: Item, { pull, now }: Facts): Step | null {
       data: { mergeSha: pull.mergeSha ?? pull.head, mergedAt: now },
     };
   }
-  if (pull.state === "closed")
-    return { do: "set", state: "done", note: "Its pull request was closed." };
+  if (pull.state === "closed") {
+    const note = "Its pull request was closed without merging.";
+    if (item.kind === "pr") return { do: "set", state: "done", note };
+    // The work is not done, so its issue must not close and later tasks must not start.
+    if (item.state === "needs-human") return null;
+    return { do: "set", state: "needs-human", note, data: { closed: true } };
+  }
   return null;
 }
+
+/** GitHub can show the old head for a while after the factory's own push. */
+const lagging = ({ data }: Item, pull: Pull, now: number): boolean =>
+  pull.head === data.previous && now - (data.headAt ?? 0) < LAG;
+
+/** An author can point a pull request at another branch at any time. */
+const elsewhere = (pull: Pull, branch: string): Step | null =>
+  pull.base === branch ? null : wait(`It targets ${pull.base}, so a person merges it.`);
 
 /** Pull requests the factory did not write: review each head, and merge only on `/merge`. */
 function pullStep(item: Item, facts: Facts): Step {
@@ -120,7 +137,10 @@ function pullStep(item: Item, facts: Facts): Step {
   if (pull === null) return wait("Reading the pull request.");
   const end = settled(item, facts);
   if (end) return end;
+  const other = elsewhere(pull, facts.branch);
+  if (other) return other;
   if (pull.draft) return wait("A draft.");
+  if (lagging(item, pull, facts.now)) return wait("Waiting for GitHub to show the last push.");
   if (!mayWrite(facts.settings.level, "review") && item.data.reviewed) return wait("Reviewed.");
   if (item.data.head !== pull.head) return { do: "set", data: { head: pull.head } };
   const asked = item.data.mergeRequest?.head === pull.head;
@@ -147,6 +167,8 @@ function taskStep(item: Item, facts: Facts): Step {
       return { do: "set", state: "building", note: "" };
     }
     case "building":
+      if (!data.task) return human("There is no task to build.");
+      if (pull !== null && lagging(item, pull, now)) return wait("Waiting for GitHub.");
       if (pull !== null && data.head !== pull.head) {
         return { do: "set", data: { head: pull.head, foreign: true } };
       }
@@ -158,12 +180,18 @@ function taskStep(item: Item, facts: Facts): Step {
         return human("The default branch still fails after the revert.");
       }
       if (facts.mainCi === "failed") return { do: "revert" };
+      if (facts.mainCi === "unclear") {
+        return human("The default branch fails, and it is unclear whether this change is why.");
+      }
       if (now - (data.mergedAt ?? now) < WATCH_WAIT) return wait("Watching the default branch.");
       return { do: "set", state: "done", note: "Merged. The default branch reported no result." };
     }
   }
 
   if (pull === null) return wait("Reading the pull request.");
+  const other = elsewhere(pull, facts.branch);
+  if (other) return other;
+  if (lagging(item, pull, now)) return wait("Waiting for GitHub to show the last push.");
   if (data.head !== pull.head) {
     // Someone else pushed. Their commit is checked like ours, but a person merges it.
     return {
@@ -178,6 +206,7 @@ function taskStep(item: Item, facts: Facts): Step {
 
   switch (item.state) {
     case "verifying":
+      if (pull.ci === "failed" && data.reverts) return human("The revert fails its own checks.");
       if (pull.ci === "failed")
         return repair(item, [`CI failed on this change:\n${pull.ciLog}`], now);
       if (pull.ci !== "passed") {
@@ -205,6 +234,9 @@ function merging(item: Item, { settings, config }: Facts, pull: Pull): Step {
     return pull.mergeable === null ? wait("Merging.") : { do: "merge", head: pull.head };
   // CI can turn red here, for example on a rerun.
   if (pull.ci === "failed" && item.kind === "task") return { do: "set", state: "verifying" };
+  if (item.kind === "task" && !item.data.reverts && item.data.verified !== pull.head) {
+    return { do: "set", state: "verifying" };
+  }
   return wait(`Ready to merge by a person: ${decision.why}.`);
 }
 
@@ -298,6 +330,7 @@ export function applyReport(item: Item, outcome: Outcome, now: number): Change {
           pr,
           branch,
           head,
+          previous: item.data.head,
           files,
           lines,
           feedback: [],
@@ -338,11 +371,14 @@ export function applyReport(item: Item, outcome: Outcome, now: number): Change {
         note: "",
         data: {
           head,
+          previous: before,
           files,
           lines,
           since: now,
           ...(proven && proven === before ? { proven: head } : {}),
-          ...(mergeRequest ? { mergeRequest: { ...mergeRequest, head } } : {}),
+          ...(mergeRequest?.head === before
+            ? { mergeRequest: { by: mergeRequest!.by, head } }
+            : {}),
         },
       };
     }

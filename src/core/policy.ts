@@ -34,12 +34,11 @@ export const matchesAny = (globs: readonly string[], path: string): boolean =>
   globs.some((glob) => matches(glob, path));
 
 /** Always a person's to merge: what runs with secrets, and what tells the factory how to act. */
-const PROTECTED = [".github/**", ".agents/**"];
+const PROTECTED = [".github/**", ".agents/**", "**/agents.md", "**/claude.md"];
 export function protectedFiles(files: readonly string[], config: RepoConfig): string[] {
-  const globs = [...PROTECTED, ...config.protected];
   // Case is folded so `.GitHub/` on a case-insensitive checkout cannot slip through.
   return files.filter(
-    (file) => matchesAny(globs, file) || matchesAny(PROTECTED, file.toLowerCase()),
+    (file) => matchesAny(config.protected, file) || matchesAny(PROTECTED, file.toLowerCase()),
   );
 }
 /** Paths no agent may push at all: a workflow runs before anyone reviews it. */

@@ -1,10 +1,5 @@
 /** What a person can write in a comment. Every command needs write access, checked live. */
-import type { ACTIONS } from "./types.ts";
-
-export type Action = (typeof ACTIONS)[number];
-export type Command = { action: Exclude<Action, "open-issue"> | "ask"; text: string };
-
-export const COMMANDS: Record<Exclude<Action, "open-issue">, string> = {
+export const COMMANDS = {
   triage: "Triage this issue again",
   approve: "Go ahead with this feature or plan",
   stop: "Stop work on this",
@@ -12,7 +7,8 @@ export const COMMANDS: Record<Exclude<Action, "open-issue">, string> = {
   review: "Review this pull request",
   fix: "Change the factory's pull request: `/fix <what>`",
   merge: "Resolve conflicts, review, and merge this commit",
-};
+} as const;
+export type Command = { action: keyof typeof COMMANDS | "ask"; text: string };
 
 /** The command a comment gives, which must start it. A quoted or later mention gives none. */
 export function parseCommand(body: string, bot: string): Command | null {

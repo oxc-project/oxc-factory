@@ -21,7 +21,7 @@ interface Pull {
   mergeable: boolean | null;
   merge_commit_sha: string | null;
 }
-type Ci = "success" | "failure" | "pending";
+type Ci = "success" | "failure" | "pending" | "cancelled";
 
 export const BOT: User = { login: "factory-app[bot]", type: "Bot" };
 const person = (login: string): User => ({ login, type: "User" });
@@ -45,6 +45,12 @@ export class FakeGitHub {
   readonly writes: string[] = [];
   changed: { filename: string; changes: number; patch: string }[] = [];
   queue = false;
+  /** Checks the branch rules require. */
+  required: string[] = [];
+  /** Pull requests GitHub refuses to merge. */
+  refuse = false;
+  dequeued: number[] = [];
+  readonly deleted = new Set<number>();
   /** What CI says about a commit nobody set. */
   defaultCi: Ci = "success";
   #next = 1;
@@ -120,6 +126,7 @@ export class FakeGitHub {
   #answer(route: string, query: URLSearchParams, body: Record<string, any>): unknown {
     const at = (pattern: RegExp) => pattern.exec(route)?.slice(1);
     let m: string[] | undefined;
+    if ((m = at(/^\w+ \/issues\/(\d+)/)) && this.deleted.has(Number(m[0]))) return undefined;
     if (route === "GET /") return { default_branch: "main", allow_squash_merge: true };
     if ((m = at(/^GET \/branches\/(.+)$/))) return { commit: { sha: this.branches.get(m[0]!) } };
     if ((m = at(/^GET \/contents\/(.+)$/))) return this.files.get(m[0]!);
@@ -172,12 +179,20 @@ export class FakeGitHub {
       );
     if ((m = at(/^PUT \/pulls\/(\d+)\/merge$/))) {
       const number = Number(m[0]);
+      if (this.refuse) return Response.json({ message: "Approval required" }, { status: 405 });
       if (body.sha !== this.pulls.get(number)!.head.sha)
         return Response.json({ message: "Head changed" }, { status: 409 });
       this.merge(number, `merged-${number}`);
       return {};
     }
-    if (at(/^GET \/rules\/branches\/(.+)$/)) return this.queue ? [{ type: "merge_queue" }] : [];
+    if (at(/^GET \/rules\/branches\/(.+)$/))
+      return [
+        ...(this.queue ? [{ type: "merge_queue" }] : []),
+        {
+          type: "required_status_checks",
+          parameters: { required_status_checks: this.required.map((context) => ({ context })) },
+        },
+      ];
 
     if ((m = at(/^GET \/commits\/(.+)\/check-runs$/))) {
       const ci = this.ci.get(m[0]!) ?? this.defaultCi;
@@ -223,6 +238,10 @@ export class FakeGitHub {
       const number = Number(String(body.variables.id).slice(3));
       if (body.query.includes("isInMergeQueue"))
         return { data: { node: { isInMergeQueue: this.issues.get(number)!.state === "open" } } };
+      if (body.query.includes("dequeuePullRequest")) {
+        this.dequeued.push(number);
+        return { data: {} };
+      }
       if (body.query.includes("enqueuePullRequest")) return { data: {} };
       const made = this.#open(`Revert #${number}`, body.variables.body, BOT);
       this.#pull(made, `revert-${number}`, `revert-head-${number}`, this.repo);

@@ -38,9 +38,30 @@ describe("other people's pull requests", () => {
     const f = await factory();
     const number = f.github.pull("Improve it", "stranger");
     f.github.defaultCi = "pending";
-    f.github.comment(number, "ann", "/merge");
-    await f.settle();
+    f.github.comment(number, "ann", "/merge their-1");
+    expect(find(await f.settle(), `pr-${number}`).data.mergeRequest?.head).toBe("their-1");
     f.github.push(number, "sneaky");
+    f.github.defaultCi = "success";
+    await f.settle();
+    expect(f.github.pulls.get(number)?.merged).toBe(false);
+  });
+  it("do not merge a commit pushed between the maintainer's look and the next pass", async () => {
+    const f = await factory();
+    const number = f.github.pull("Improve it", "stranger");
+    await f.settle();
+    f.github.comment(number, "ann", "/merge");
+    f.github.push(number, "sneaky");
+    await f.settle();
+    expect(f.github.pulls.get(number)?.merged).toBe(false);
+    expect(f.github.comments.at(-1)?.body).toContain("`/merge sneaky`");
+  });
+  it("do not merge into a branch the author chose after /merge", async () => {
+    const f = await factory();
+    const number = f.github.pull("Improve it", "stranger");
+    f.github.defaultCi = "pending";
+    f.github.comment(number, "ann", "/merge their-1");
+    await f.settle();
+    f.github.pulls.get(number)!.base.ref = "release";
     f.github.defaultCi = "success";
     await f.settle();
     expect(f.github.pulls.get(number)?.merged).toBe(false);
@@ -66,8 +87,9 @@ describe("conflicts", () => {
     pull.mergeable = false;
     f.world.reports.rebase = [{ summary: "Kept both." }];
     f.sandbox
-      .on(/^git diff --name-only -z --diff-filter=U/, { out: "src/a.ts\0" })
-      .on(/^git grep/, { code: 1 });
+      .on(/^git diff --name-only -z --diff-filter=U/, { out: "src/a.ts\0test/a.test.ts\0" })
+      .on(/^git grep/, { code: 1 })
+      .on(/^git merge-tree/, { code: 1, out: `${"c".repeat(40)}\n` });
     f.github.comment(before.data.pr!, "someone", "it conflicts");
     const end = await f.settle();
     const after = find(end, `task-${number}-1`);
@@ -87,7 +109,7 @@ describe("maintainers", () => {
     f.world.reports.captain = [
       {
         reply: "Stopping it, @ann.",
-        actions: [{ action: "stop", number: null, title: "", text: "" }],
+        actions: [{ action: "stop", title: "", text: "" }],
       },
     ];
     f.github.comment(number, "stranger", "@factory-app stop this");
@@ -103,6 +125,31 @@ describe("maintainers", () => {
     });
     f.github.comment(number, "ann", "/retry");
     expect(find(await f.settle(), `task-${number}-1`).state).toBe("merging");
+  });
+  it("cannot merge or approve through the captain, and it rests while paused", async () => {
+    const f = await factory({ level: 2 });
+    const number = f.github.pull("Improve it", "stranger");
+    await f.settle();
+    const act = (action: string) => ({ reply: "Ok.", actions: [{ action, title: "", text: "" }] });
+    f.world.reports.captain = [act("merge")];
+    f.github.comment(number, "ann", "@factory-app what is this?");
+    const end = await f.settle();
+    expect(end.runs.find((run) => run.agent === "captain")?.status).toBe("failed");
+    expect(f.github.pulls.get(number)?.merged).toBe(false);
+
+    await f.stub.saveSettings({ ...end.settings, paused: true }, "test");
+    f.github.comment(number, "ann", "@factory-app and now?");
+    const paused = await f.settle();
+    expect(paused.runs.filter((run) => run.agent === "captain")).toHaveLength(1);
+  });
+  it("take a pull request out of the merge queue with /stop", async () => {
+    const f = await factory();
+    f.github.queue = true;
+    const number = f.github.issue("It crashes");
+    const { data } = find(await f.settle(), `task-${number}-1`);
+    f.github.comment(number, "ann", "/stop");
+    await f.settle();
+    expect(f.github.dequeued).toEqual([data.pr]);
   });
   it("bring in an issue from the backlog with /triage", async () => {
     const f = await factory({ level: 1 });
@@ -137,6 +184,42 @@ describe("when things fail", () => {
     const end = await f.settle();
     expect(end.runs.map((run) => run.status)).toEqual(["done", "failed", "done"]);
     expect(find(end, `issue-${number}`).state).toBe("tracking");
+  });
+  it("hands a merge GitHub refuses to a person, with the reason", async () => {
+    const f = await factory();
+    f.github.refuse = true;
+    const number = f.github.issue("It crashes");
+    const task = find(await f.settle(), `task-${number}-1`);
+    expect(task).toMatchObject({ state: "needs-human" });
+    expect(task.note).toContain("Approval required");
+  });
+  it("counts what a cancelled run cost", async () => {
+    const f = await factory({ level: 2 });
+    // The model has finished when the factory tries the checks it wrote, and that hangs.
+    f.sandbox.on(/pipefail -c run-hidden-check/, () => new Promise(() => {}));
+    const number = f.github.issue("It crashes");
+    await vi.waitFor(
+      async () => {
+        await f.stub.tick();
+        expect(f.sandbox.ran(/pipefail -c run-hidden-check/, "verify")).toHaveLength(1);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+    f.github.comment(number, "ann", "/stop");
+    await f.stub.tick();
+    const [run] = (await f.stub.overview()).runs;
+    expect(run).toMatchObject({ agent: "verify", status: "cancelled" });
+    expect(run!.costUsd).toBeGreaterThan(0);
+  });
+  it("keeps commenting when one issue was deleted", async () => {
+    const f = await factory({ level: 1 });
+    const gone = f.github.issue("Spam");
+    await f.stub.tick();
+    f.github.issues.delete(gone);
+    f.github.deleted.add(gone);
+    const number = f.github.issue("It crashes");
+    await f.settle();
+    expect(f.github.comments.some((c) => c.number === number)).toBe(true);
   });
   it("stops starting runs when the budget is spent or it is paused", async () => {
     const f = await factory({ dailyBudgetUsd: 0 });

@@ -41,7 +41,7 @@ export const captain = defineAgent({
     }
     return {
       agent: "captain",
-      actions: report.actions.map((action) => ({ ...action, number: action.number ?? number, by })),
+      actions: report.actions.map((action) => ({ ...action, number, by })),
     };
   },
 });

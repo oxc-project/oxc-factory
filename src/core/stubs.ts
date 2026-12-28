@@ -10,7 +10,7 @@ type Remote<T, K extends keyof T> = {
 };
 export type RepoStub = Remote<
   Repo,
-  "tick" | "finished" | "levelFor" | "overview" | "detail" | "run" | "saveSettings"
+  "tick" | "spent" | "finished" | "levelFor" | "overview" | "detail" | "run" | "saveSettings"
 >;
 export type RunnerStub = Remote<Runner, "begin" | "abort" | "log">;
 export type StageStub = Remote<

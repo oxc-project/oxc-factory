@@ -52,6 +52,8 @@ describe("mergeDecision", () => {
     ["unknown files", { files: [] }],
     ["a workflow", { files: ["src/a.ts", ".github/workflows/ci.yml"] }],
     ["the goals", { files: [".agents/goals.md"] }],
+    ["what every agent is told", { files: ["AGENTS.md"] }],
+    ["a nested guide", { files: ["src/a/AGENTS.md"] }],
     ["another case of a protected folder", { files: [".GitHub/workflows/ci.yml"] }],
     ["a path the repository protects", { files: ["secret/a"] }],
   ])("refuses %s", (_, data) => expect(decide(data).merge).toBe(false));

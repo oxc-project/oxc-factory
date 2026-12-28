@@ -4,7 +4,7 @@
  * not allow returns null and is recorded instead, so level 0 runs everything and changes nothing.
  */
 import { App, Octokit as OctokitCore } from "octokit";
-import { mayWrite, type Write } from "./policy.ts";
+import { mayWrite, unpushable, type Write } from "./policy.ts";
 import type { Ci, Finding } from "./types.ts";
 
 /**
@@ -183,36 +183,71 @@ export class Hub {
     return data.parents[0]?.sha ?? null;
   }
 
-  /** The combined result of a commit's checks and statuses, with the end of each failed log. */
+  /** The checks the default branch's rules require, by name. */
+  async #required(): Promise<string[]> {
+    if (!this.#requiredChecks) {
+      const { name: branch } = await this.defaultBranch();
+      const { data } = await this.octokit.rest.repos.getBranchRules({ ...this.#ref, branch });
+      this.#requiredChecks = data.flatMap((rule) =>
+        rule.type === "required_status_checks"
+          ? (rule.parameters?.required_status_checks.map((check) => check.context) ?? [])
+          : [],
+      );
+    }
+    return this.#requiredChecks;
+  }
+  #requiredChecks: string[] | null = null;
+
+  /**
+   * The combined result of a commit's checks, with the end of each failed log. Where the branch
+   * requires checks, only those count, and all must be there. Elsewhere every check counts, and
+   * they pass only once none has ended for a minute, since a later one may not have started yet.
+   */
   async ci(sha: string): Promise<{ ci: Ci; log: string }> {
-    const [runs, statuses] = await Promise.all([
+    const [required, runs, statuses] = await Promise.all([
+      this.#required(),
       this.octokit.paginate(this.octokit.rest.checks.listForRef, {
         ...this.#ref,
         ref: sha,
         filter: "latest",
         per_page: 100,
       }),
-      this.octokit.rest.repos.getCombinedStatusForRef({ ...this.#ref, ref: sha }),
+      this.octokit.rest.repos.getCombinedStatusForRef({ ...this.#ref, ref: sha, per_page: 100 }),
     ]);
-    const bad = runs.filter(
-      (run) =>
-        run.status === "completed" &&
-        !["success", "neutral", "skipped"].includes(run.conclusion ?? ""),
-    );
-    const badStatus = statuses.data.statuses.filter((s) => ["failure", "error"].includes(s.state));
-    if (bad.length + badStatus.length > 0) {
-      const logs = await Promise.all(bad.slice(0, 3).map((run) => this.#jobLog(run)));
-      return {
-        ci: "failed",
-        log: [...logs, ...badStatus.map((s) => `${s.context}: ${s.description ?? ""}`)].join(
-          "\n\n",
-        ),
-      };
+    const counts = (name: string) => required.length === 0 || required.includes(name);
+    const checks = [
+      ...runs
+        .filter((run) => counts(run.name))
+        .map((run) => ({
+          name: run.name,
+          result: run.status === "completed" ? (run.conclusion ?? "") : "pending",
+          ended: Date.parse(run.completed_at ?? "") || 0,
+          run,
+        })),
+      ...statuses.data.statuses
+        .filter((status) => counts(status.context))
+        .map((status) => ({
+          name: status.context,
+          result: status.state as string,
+          ended: Date.parse(status.updated_at) || 0,
+          run: null,
+        })),
+    ];
+    const is = (...results: string[]) => checks.filter((check) => results.includes(check.result));
+    const bad = is("failure", "error", "timed_out", "startup_failure", "action_required");
+    if (bad.length > 0) {
+      const logs = await Promise.all(
+        bad
+          .slice(0, 3)
+          .map(({ name, run }) => (run ? this.#jobLog(run) : Promise.resolve(`${name} failed.`))),
+      );
+      return { ci: "failed", log: logs.join("\n\n") };
     }
-    if (runs.length + statuses.data.statuses.length === 0) return { ci: "none", log: "" };
-    const pending =
-      runs.some((run) => run.status !== "completed") ||
-      statuses.data.statuses.some((s) => s.state === "pending");
+    // Someone or something stopped it, which says nothing about the change.
+    if (checks.length === 0 || is("cancelled", "stale").length > 0) return { ci: "none", log: "" };
+    const missing = required.some((name) => !checks.some((check) => check.name === name));
+    const settling = Date.now() - Math.max(...checks.map((check) => check.ended)) < 60_000;
+    const pending = missing || is("pending").length > 0 || (required.length === 0 && settling);
     return { ci: pending ? "pending" : "passed", log: "" };
   }
 
@@ -337,14 +372,20 @@ export class Hub {
 
   /**
    * Commits `files` on top of `parents[0]` and moves `branch` to it, creating it if needed. The
-   * move is never forced, so it fails if someone else pushed meanwhile.
+   * move is never forced, so it fails if someone else pushed meanwhile. Repeating a commit that
+   * went through returns it. `inherited` names files that match the default branch, which a merge
+   * brings along.
    */
   async commit(input: {
     branch: string;
     parents: string[];
     files: readonly FileChange[];
     message: string;
+    inherited?: ReadonlySet<string>;
   }): Promise<string | null> {
+    const own = input.files.map((file) => file.path).filter((path) => !input.inherited?.has(path));
+    const [forbidden] = unpushable(own);
+    if (forbidden) throw new Error(`The factory never pushes a change to ${forbidden}.`);
     if (!this.#may("push", `a commit to ${input.branch}`)) return null;
     const git = this.octokit.rest.git;
     const tree: { path: string; mode: FileChange["mode"]; type: "blob"; sha: string | null }[] = [];
@@ -358,14 +399,22 @@ export class Hub {
     }
     const parent = await git.getCommit({ ...this.#ref, commit_sha: input.parents[0]! });
     const created = await git.createTree({ ...this.#ref, base_tree: parent.data.tree.sha, tree });
+    const ref = `heads/${input.branch}`;
+    const existing = await git.getRef({ ...this.#ref, ref }).catch(missing);
+    if (existing && existing.data.object.sha !== input.parents[0]) {
+      const { data: last } = await git.getCommit({
+        ...this.#ref,
+        commit_sha: existing.data.object.sha,
+      });
+      const same = last.parents.map((parent) => parent.sha).join() === input.parents.join();
+      if (same && last.tree.sha === created.data.sha) return existing.data.object.sha;
+    }
     const commit = await git.createCommit({
       ...this.#ref,
       message: input.message,
       tree: created.data.sha,
       parents: input.parents,
     });
-    const ref = `heads/${input.branch}`;
-    const existing = await git.getRef({ ...this.#ref, ref }).catch(missing);
     if (existing === null) {
       await git.createRef({ ...this.#ref, ref: `refs/${ref}`, sha: commit.data.sha });
     } else {
@@ -403,6 +452,9 @@ export class Hub {
   /** Merges exactly `head`, through the merge queue when the branch has one. */
   async merge(number: number, head: string, base: string): Promise<"merged" | "queued" | null> {
     if (!this.#may("merge", `merging #${number}`)) return null;
+    // The author can point it at another branch, which leaves the head as it was.
+    const now = await this.pull(number);
+    if (now.base !== base) throw new Error(`#${number} now targets ${now.base}.`);
     const { data: rules } = await this.octokit.rest.repos.getBranchRules({
       ...this.#ref,
       branch: base,
@@ -428,6 +480,15 @@ export class Hub {
           : "rebase",
     });
     return "merged";
+  }
+
+  /** Takes a pull request out of the merge queue. Never held back: it only undoes a write. */
+  async dequeue(number: number): Promise<void> {
+    if (!(await this.inQueue(number))) return;
+    await this.octokit.graphql(
+      `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }`,
+      { id: await this.#nodeId(number) },
+    );
   }
 
   /** Whether the pull request is still in the merge queue: a failed build there removes it. */

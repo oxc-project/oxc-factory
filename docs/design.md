@@ -40,7 +40,7 @@ In code, `prepare` comes first so that `gate` can look at the checkout.
 | review      | Finds bugs and security problems                           | High risk gets a second, security-only pass                        |
 | rebase      | Resolves conflicts with a merge commit                     | No markers, no unrelated change, the check passes                  |
 | scout       | Finds work: daily problems, weekly rules                   | At most 5 issues, none while its earlier ones are open             |
-| captain     | Answers maintainers and acts for them                      | Actions come from a fixed list; write access is checked again      |
+| captain     | Answers maintainers and acts for them                      | Actions come from a fixed list without approve and merge           |
 
 Verify and review never use the builder's model. The settings refuse the same model for both.
 
@@ -56,7 +56,9 @@ Verify and review never use the builder's model. The settings refuse the same mo
 
 A maintainer's `/merge` replaces 3 to 5, never 1 and 2.
 
-After the merge, the item is watched. If the default branch fails and its previous commit did not, the factory opens a revert, merges it once CI passes, and drops to level 2.
+After the merge, the item is watched. If the default branch fails and its previous commit did not, the factory opens a revert, merges it once CI passes, and drops to level 2. A cancelled check proves nothing either way. If the commit before has no result, it is unclear who broke it, and a person looks.
+
+Only the default branch is ever merged into. Where its rules require checks, those decide what "CI passed" means, by name.
 
 ## Trust
 
@@ -66,6 +68,9 @@ Anyone can write an issue, so issue text is treated as an attack.
 - `Egress` lets it read from GitHub, npm and crates.io. The only POST it passes is the one `git fetch` makes.
 - Snapshots are built from the default branch only, so no issue or pull request can poison a later run.
 - The builder gets the task triage wrote, never the issue.
+- The captain reads what strangers wrote, so it acts only in the thread it was asked in, and cannot approve or merge.
+- `/merge` holds for one commit: the one named, or the one the factory had seen before the comment. A later push voids it.
+- What is pushed is the exact tree that was checked. A merge commit must match git's own merge outside the conflicts.
 - Commands need write access, checked live. `.github/` can never be pushed to by an agent.
 - The website checks the Access token itself, and settings also need an admin's email and a same-origin request.
 
