@@ -593,7 +593,8 @@ export class Repo extends DurableObject<Env> {
     }
     const onPull = item !== null && item.data.pr !== undefined && item.data.head !== undefined;
     const now = this.now();
-    const id = [agent, item?.id ?? "repo", now.toString(36)].join("-");
+    // Runs of every repository share one namespace, so the name must be unique across them.
+    const id = [agent, item?.id ?? "repo", crypto.randomUUID().slice(0, 13)].join("-");
     const params: RunParams = {
       id,
       repo: this.#name,

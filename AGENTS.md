@@ -21,7 +21,7 @@ An autonomous software factory: one Cloudflare Worker that maintains GitHub repo
 - Code decides, a model only judges. If code can check a report, do that instead of asking for it in a prompt.
 - No token enters the sandbox, a prompt, a step result or storage.
 - Text from a model reaches GitHub only through `render.ts`.
-- Text from people reaches a model only inside `untrusted()`.
+- Text from people reaches a model only inside `untrusted()`, or `maintainer()` for someone with write access.
 - Every stage of a run may happen twice. Make it safe.
 - Pin GitHub Actions to a full commit SHA with a `# vX.Y.Z` comment. The organization rejects tags.
 - Keep it small. Delete what a change makes unused.

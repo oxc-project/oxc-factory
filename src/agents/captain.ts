@@ -1,5 +1,5 @@
 /** Answers a maintainer who mentions the factory, and does what they ask from a fixed list. */
-import { defineAgent, untrusted } from "../core/agent.ts";
+import { defineAgent, maintainer, untrusted } from "../core/agent.ts";
 import { reply } from "../core/render.ts";
 import { captainSchema } from "../core/types.ts";
 import skill from "../../skills/captain.md?raw";
@@ -15,7 +15,7 @@ export const captain = defineAgent({
     const { number, by, text } = params.request!;
     const { item } = params;
     return [
-      `Maintainer ${by} wrote this on #${number} of ${params.repo}:\n\n${text}`,
+      `Answer this, written on #${number} of ${params.repo}:\n\n${maintainer(by, text)}`,
       item
         ? `The factory's record of it: ${JSON.stringify({ state: item.state, note: item.note, triage: item.data.triage, plan: item.data.plan, pr: item.data.pr })}`
         : "The factory has no record of it.",
