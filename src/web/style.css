@@ -1,0 +1,143 @@
+:root {
+  color-scheme: light dark;
+  --line: #8884;
+  --quiet: #777;
+  --accent: #0a7d5a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --quiet: #999;
+    --accent: #4cc9a0;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+  margin: 0 auto;
+  max-width: 70rem;
+  padding: 0 1rem 4rem;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+header > a {
+  font-weight: 600;
+}
+nav {
+  display: flex;
+  gap: 1rem;
+}
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+h1 {
+  font-size: 1.5rem;
+  margin: 1.5rem 0 1rem;
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: 1.1rem;
+  margin: 2rem 0 0.5rem;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  display: block;
+  overflow-x: auto;
+}
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.4rem 1rem 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+}
+th,
+.quiet,
+time {
+  color: var(--quiet);
+  font-weight: normal;
+}
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 1rem;
+}
+dt {
+  color: var(--quiet);
+  font-size: 0.85rem;
+}
+dd {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.state {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.state.needs-human,
+.state.failed {
+  color: #c4432b;
+}
+.state.waiting {
+  color: #a86b00;
+}
+.state.done {
+  color: var(--accent);
+}
+.events {
+  list-style: none;
+  padding: 0;
+}
+.events li {
+  padding: 0.15rem 0;
+  overflow-wrap: anywhere;
+}
+.problem {
+  border-left: 3px solid #c4432b;
+  padding-left: 0.75rem;
+  overflow-wrap: anywhere;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #8881;
+  padding: 0.75rem;
+  border-radius: 4px;
+}
+fieldset {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 0 0 1.5rem;
+  padding: 1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+legend {
+  font-weight: 600;
+  padding: 0 0.4rem;
+}
+label:not(.check) {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 32rem;
+}
+input:not([type="checkbox"], [type="radio"]),
+select,
+textarea,
+button {
+  font: inherit;
+  padding: 0.4rem;
+}
