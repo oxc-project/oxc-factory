@@ -9,6 +9,7 @@ import { config, item, task } from "../core/fixtures.ts";
 import { Sandbox } from "../core/sandbox.ts";
 import { build } from "./build.ts";
 import { rebase } from "./rebase.ts";
+import { verify } from "./verify.ts";
 
 let dir: string;
 const env = {
@@ -172,4 +173,23 @@ describe("build", () => {
     expect(await build.check!(ctx, report, 0, false)).toBeNull();
     expect(await build.act(ctx, report)).toMatchObject({ files: ["code", "test"] });
   });
+});
+
+it("verify tries a corrected check on the change, even after dying on the old code", async () => {
+  const base = commit({ code: "bad\n" });
+  const head = commit({ code: "good\n" });
+  git("checkout", "-q", "--detach", base);
+  const check = { id: "a", behavior: "It is good", script: "grep better code" };
+  const { ctx } = context({
+    mode: "judge",
+    base,
+    head,
+    item: item({ data: { task, checks: [check] } }),
+  });
+  const report = {
+    checks: [{ ...check, script: "grep good code" }],
+    verdicts: [{ id: "a", fault: "check" as const, evidence: "Wrong word" }],
+  };
+  expect(await verify.check!(ctx, report, 0, false)).toBeNull();
+  expect(git("rev-parse", "HEAD")).toBe(head);
 });

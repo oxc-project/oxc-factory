@@ -265,7 +265,12 @@ export class Repo extends DurableObject<Env> {
         if (!(await hub.canPush(by))) continue;
         if (action !== "open-issue") await this.#command(hub, { action, text }, number, by);
         // It is triaged like any other: a request that passed through a model is no approval.
-        else await hub.openIssue(safeTitle(title), ownIssue(`${text}\n\nAsked for by ${by}.`));
+        else
+          await hub.openIssue(
+            safeTitle(title),
+            ownIssue(`${text}\n\nAsked for by ${by}.`),
+            crypto.randomUUID(),
+          );
       } catch (error) {
         this.#log(null, `Could not ${action} for ${by}: ${(error as Error).message.slice(0, 300)}`);
       }

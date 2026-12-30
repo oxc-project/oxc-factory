@@ -326,9 +326,26 @@ export class Hub {
     await this.octokit.rest.issues.addLabels({ ...this.#ref, issue_number: number, labels });
   }
 
-  async openIssue(title: string, body: string): Promise<number | null> {
+  /** Opens an issue. A repeat with the same `key` returns the one that is already there. */
+  async openIssue(title: string, body: string, key: string): Promise<number | null> {
     if (!this.#may("issue", `the issue "${title}"`)) return null;
-    return (await this.octokit.rest.issues.create({ ...this.#ref, title, body })).data.number;
+    const mark = `<!-- oxc-factory:issue ${key} -->`;
+    const { data: recent } = await this.octokit.rest.issues.listForRepo({
+      ...this.#ref,
+      creator: this.login,
+      state: "all",
+      sort: "created",
+      direction: "desc",
+      per_page: 100,
+    });
+    const made = recent.find((issue) => issue.body?.endsWith(mark));
+    if (made) return made.number;
+    const { data } = await this.octokit.rest.issues.create({
+      ...this.#ref,
+      title,
+      body: `${body}\n\n${mark}`,
+    });
+    return data.number;
   }
 
   async closeIssue(number: number, reason: "completed" | "not_planned"): Promise<void> {

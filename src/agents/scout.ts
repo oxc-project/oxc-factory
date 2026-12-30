@@ -26,7 +26,11 @@ export const scout = defineAgent({
     const opened = ctx.kept<number>("opened") ?? 0;
     for (const [i, issue] of report.issues.entries()) {
       if (i < opened) continue;
-      const number = await hub.openIssue(title(issue.title), ownIssue(issue.body));
+      const number = await hub.openIssue(
+        title(issue.title),
+        ownIssue(issue.body),
+        `${ctx.params.id}-${i}`,
+      );
       ctx.keep("opened", i + 1);
       ctx.note(`${number ? `Opened #${number}` : "Would open"}: ${comment(issue.title)}`);
     }

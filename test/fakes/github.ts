@@ -50,6 +50,8 @@ export class FakeGitHub {
   /** Pull requests GitHub refuses to merge. */
   refuse = false;
   dequeued: number[] = [];
+  /** The answer to the next new issue is lost on the way. */
+  loseNext = false;
   readonly deleted = new Set<number>();
   /** What CI says about a commit nobody set. */
   defaultCi: Ci = "success";
@@ -131,7 +133,11 @@ export class FakeGitHub {
     if ((m = at(/^GET \/branches\/(.+)$/))) return { commit: { sha: this.branches.get(m[0]!) } };
     if ((m = at(/^GET \/contents\/(.+)$/))) return this.files.get(m[0]!);
     if (route === "GET /issues")
-      return [...this.issues.values()].filter((i) => i.updated_at >= query.get("since")!);
+      return [...this.issues.values()].filter(
+        (i) =>
+          i.updated_at >= (query.get("since") ?? "") &&
+          (!query.has("creator") || i.user.login === query.get("creator")),
+      );
     if (route === "GET /issues/comments")
       return this.comments.filter((c) => c.at >= query.get("since")!).map((c) => this.#comment(c));
     if ((m = at(/^GET \/issues\/(\d+)$/))) return this.issues.get(Number(m[0]));
@@ -146,7 +152,15 @@ export class FakeGitHub {
       );
     if ((m = at(/^POST \/issues\/(\d+)\/labels$/)))
       return this.labels.push({ number: Number(m[0]), labels: body.labels }) && [];
-    if (route === "POST /issues") return { number: this.#open(body.title, body.body, BOT) };
+    if (route === "POST /issues") {
+      const number = this.#open(body.title, body.body, BOT);
+      // The issue exists, but the caller never hears of it.
+      if (this.loseNext) {
+        this.loseNext = false;
+        return Response.json({ message: "Bad gateway" }, { status: 502 });
+      }
+      return { number };
+    }
     if ((m = at(/^PATCH \/issues\/(\d+)$/))) {
       this.#touch(Number(m[0]));
       return Object.assign(this.issues.get(Number(m[0]))!, { state: body.state });
