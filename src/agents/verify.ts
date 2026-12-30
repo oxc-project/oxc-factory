@@ -89,13 +89,15 @@ export const verify = defineAgent({
     if (fixed.length < wrong.length)
       return "Give a corrected version of every check you found wrong.";
     if (fixed.length === 0) return null;
+    const { sandbox, params } = ctx;
+    const go = (sha: string) =>
+      sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", sha]);
+    // An earlier try may have died while the old code was checked out.
+    await go(params.head);
     const [still] = await failing(ctx, fixed);
     if (still) return `The corrected check ${still.id} still fails on this change:\n${still.out}`;
     // A corrected check must still tell the old code from the new, if the original did.
-    const { sandbox, params } = ctx;
     const old = (params.item!.data.checks ?? []).filter((check) => wrong.includes(check.id));
-    const go = (sha: string) =>
-      sandbox.must(["git", "checkout", "--quiet", "--force", "--detach", sha]);
     await go(params.base);
     const told = await failing(ctx, old);
     const tells = await failing(ctx, fixed);

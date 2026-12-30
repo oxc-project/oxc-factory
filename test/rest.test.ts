@@ -244,6 +244,16 @@ describe("when things fail", () => {
 });
 
 describe("the scout", () => {
+  it("does not open an issue twice when GitHub's answer is lost", async () => {
+    const f = await factory({ scout: true, level: 1 });
+    f.world.reports.scout = [{ issues: [{ title: "CI is flaky", body: "One time in five." }] }];
+    f.github.loseNext = true;
+    f.world.ahead = 25 * 3_600_000;
+    const end = await f.settle();
+    expect(f.github.loseNext).toBe(false);
+    expect(end.runs.find((run) => run.agent === "scout")?.status).toBe("done");
+    expect(f.github.issues.size).toBe(1);
+  });
   it("opens issues once a day, and none while its own are open", async () => {
     const f = await factory({ scout: true, level: 1 });
     f.world.reports.scout = [
