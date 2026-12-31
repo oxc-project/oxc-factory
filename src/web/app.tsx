@@ -23,6 +23,9 @@ app.use(
       frameAncestors: ["'none'"],
       baseUri: ["'none'"],
     },
+    // Under the default, `no-referrer`, browsers send forms with `Origin: null`, which
+    // `sameOrigin()` must refuse.
+    referrerPolicy: "same-origin",
   }),
 );
 app.use(async (c, next) => {
