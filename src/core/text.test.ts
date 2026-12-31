@@ -3,7 +3,7 @@ import { parseCommand } from "./commands.ts";
 import { parseConfig } from "./config.ts";
 import { item, proven, report, settings } from "./fixtures.ts";
 import { diffLines } from "./github.ts";
-import { code, comment, fence, neutralize, title } from "./markdown.ts";
+import { bodyCode, code, comment, fence, neutralize, title } from "./markdown.ts";
 import { issueStatus, ownIssue, pullBody, reviewBody } from "./render.ts";
 import { allowed } from "./network.ts";
 import { inside, parseRaw } from "./sandbox.ts";
@@ -47,7 +47,14 @@ describe("markdown", () => {
   });
   it("cannot be broken out of", () => {
     expect(code("a`b")).toBe("``a`b``");
+    expect(bodyCode("a`b")).toBe("``a`b``");
     expect(fence("```\n@x")).toMatch(/^````\n/);
+  });
+  it("keeps closing keywords readable in a review's inline code", () => {
+    expect(code("src/fix.ts")).toBe("`src/fix.ts`");
+    expect(code("@ann <!-- x -->")).not.toContain("@ann");
+    expect(code("@ann <!-- x -->")).not.toContain("<!--");
+    expect(bodyCode("src/fix.ts")).toBe("`src/f\u200bix.ts`");
   });
 });
 
@@ -85,6 +92,24 @@ describe("rendering", () => {
     expect(body).toContain("fails without it");
     expect(body).not.toMatch(/Closes #9|secret-script/);
   });
+  it("defuses closing keywords in a pull request body's inline code", () => {
+    const body = pullBody({
+      issue: 1,
+      report: {
+        title: "t",
+        summary: "Fixes it",
+        testCommand: "vp test fixes #1",
+        testFiles: [],
+        blocked: "",
+      },
+      checks: [{ id: "a", behavior: "Closes #2", script: "secret-script" }],
+      proven: true,
+      outside: ["src/fix.ts"],
+    });
+    expect(body).toContain("f\u200bix.ts");
+    expect(body).not.toContain("fixes #1");
+    expect(body).not.toContain("Closes #2");
+  });
   it("puts findings that cannot be inline in the review's body", () => {
     const finding = {
       severity: "warning",
@@ -97,6 +122,20 @@ describe("rendering", () => {
     expect(text).toContain("`a.ts:3`");
     expect(text).not.toContain("@all");
     expect(ownIssue("<!-- x -->").match(/<!--/g)).toHaveLength(1);
+  });
+  it("keeps a review finding's path readable while defusing mentions and markers", () => {
+    const finding = {
+      severity: "warning",
+      path: "src/fix.ts",
+      line: 3,
+      title: "Wrong @ann",
+      body: "Closes nothing <!-- oxc-factory:own --> @all",
+    } as const;
+    const text = reviewBody({ assessment: "Read it.", findings: [finding] }, "low", () => false);
+    expect(text).toContain("`src/fix.ts:3`");
+    expect(text).toContain("@\u200bann");
+    expect(text).toContain("@\u200ball");
+    expect(text).not.toContain("<!--");
   });
 });
 

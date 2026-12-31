@@ -27,9 +27,18 @@ export function title(text: string): string {
 const longestRun = (text: string): number =>
   Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
 
-/** Inline code that `text` cannot close. */
+/** Inline code for a comment or a review, where a closing keyword does nothing. */
 export function code(text: string): string {
-  const line = neutralize(text.replaceAll(/\s+/g, " ").trim()) || " ";
+  return inlineCode(comment(text));
+}
+
+/** Inline code for a pull request's body, which can become a commit message. */
+export function bodyCode(text: string): string {
+  return inlineCode(neutralize(text));
+}
+
+function inlineCode(safe: string): string {
+  const line = safe.replaceAll(/\s+/g, " ").trim() || " ";
   const ticks = "`".repeat(longestRun(line) + 1);
   const pad = line.startsWith("`") || line.endsWith("`") ? " " : "";
   return `${ticks}${pad}${line}${pad}${ticks}`;

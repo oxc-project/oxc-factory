@@ -1,6 +1,6 @@
 /** Every text the factory posts. Agent text goes through `markdown.ts` first. */
 import { COMMANDS } from "./commands.ts";
-import { code, comment as safe, fence, neutralize } from "./markdown.ts";
+import { bodyCode, code, comment as safe, fence, neutralize } from "./markdown.ts";
 import { approves } from "./policy.ts";
 import type { BuildReport, Check, Finding, Item, ReviewReport, State } from "./types.ts";
 
@@ -67,7 +67,7 @@ export function pullBody(input: {
   const parts = [neutralize(report.summary)];
   if (issue !== null) parts.push(`Part of #${issue}.`);
   const proof = report.testCommand
-    ? `${code(report.testCommand)} passes with this change${proven ? " and fails without it" : ""}. The factory ran it both ways.`
+    ? `${bodyCode(report.testCommand)} passes with this change${proven ? " and fails without it" : ""}. The factory ran it both ways.`
     : "This change adds no test.";
   parts.push(`**Proof:** ${proof}`);
   if (checks.length > 0) {
@@ -78,7 +78,7 @@ export function pullBody(input: {
     parts.push(
       `Outside the planned paths: ${outside
         .slice(0, 20)
-        .map((p) => code(p))
+        .map((p) => bodyCode(p))
         .join(", ")}.`,
     );
   }
