@@ -6,7 +6,7 @@ import { MODELS } from "../core/model.ts";
 import { STATES } from "../core/render.ts";
 import type { Overview } from "../core/repo.ts";
 import { repoStub, runnerStub } from "../core/stubs.ts";
-import { LEVELS } from "../core/settings.ts";
+import { KINDS, LEVELS, MERGE_RULES, type Kind } from "../core/settings.ts";
 import type { Item, Run } from "../core/types.ts";
 import { isAdmin, sameOrigin, viewer } from "./auth.ts";
 import css from "./style.css?raw";
@@ -353,8 +353,23 @@ const Settings: FC<{ repo: string; overview: Overview; admin: boolean; message?:
             </label>
           ))}
           <Check name="paused" label="Pause: start nothing, write nothing" />
+        </fieldset>
+        <fieldset disabled={!admin}>
+          <legend>Merging, at level 3</legend>
+          {(Object.keys(KINDS) as Kind[]).map((kind) => (
+            <label>
+              {KINDS[kind]}
+              <select name={`merge-${kind}`}>
+                {Object.entries(MERGE_RULES).map(([value, label]) => (
+                  <option value={value} selected={settings.merge[kind] === value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
           <label>
-            Low-risk paths, one per line. Level 3 merges only these.
+            Low-risk paths, one per line
             <textarea name="lowRiskPaths" rows={5}>
               {settings.lowRiskPaths.join("\n")}
             </textarea>
@@ -408,6 +423,11 @@ repo.post("/settings", async (c) => {
     {
       level: Number(text("level")),
       paused: form.has("paused"),
+      merge: {
+        bug: text("merge-bug"),
+        feature: text("merge-feature"),
+        chore: text("merge-chore"),
+      },
       lowRiskPaths: text("lowRiskPaths")
         .split("\n")
         .map((line) => line.trim())

@@ -52,7 +52,7 @@ Verify and review never use the builder's model. The settings refuse the same mo
 2. The review found nothing critical and fewer than three warnings.
 3. The hidden acceptance checks passed.
 4. For a bug, a test failed without the change and passed with it. The factory ran it both ways.
-5. No file is protected, nobody else pushed, and the level and risk allow it.
+5. No file is protected, nobody else pushed, and the level and the rule for this kind of change allow it.
 
 A maintainer's `/merge` replaces 3 to 5, never 1 and 2.
 
@@ -74,7 +74,7 @@ Anyone can write an issue, so issue text is treated as an attack.
 - Commands need write access, checked live. `.github/` can never be pushed to by an agent.
 - The website checks the Access token itself, and settings also need an admin's email and a same-origin request.
 
-What remains: triage reads hostile text and writes the task. The hidden checks, the review by another model, protected paths and the revert are what stand behind it.
+What remains: triage reads hostile text and writes the task, including its kind, which picks the merge rule. The hidden checks, the review by another model, protected paths and the revert are what stand behind it.
 
 ## Brakes
 

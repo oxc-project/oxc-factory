@@ -32,7 +32,11 @@ const short = (max: number) => z.string().min(1).max(max);
 
 export const taskSchema = z.object({
   title: short(100).describe("Imperative title, as a pull request title"),
-  kind: z.enum(["bug", "feature", "chore"]),
+  kind: z
+    .enum(["bug", "feature", "chore"])
+    .describe(
+      "bug: it does something wrong. feature: it does something new or different. chore: docs, tests, dependencies or cleanup, and nothing a user sees changes. In doubt, not chore",
+    ),
   brief: short(6000).describe(
     "What to change and why, enough for someone who has not seen the issue",
   ),

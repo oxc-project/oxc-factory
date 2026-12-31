@@ -13,7 +13,7 @@ import { title as safeTitle } from "./markdown.ts";
 import { mayWrite } from "./policy.ts";
 import { applyReport, nextStep, start, type Change, type Outcome, type Pull } from "./reconcile.ts";
 import { issueStatus, OWN, ownIssue, questions, revertBody } from "./render.ts";
-import { DEFAULT_SETTINGS, settingsSchema, type Settings } from "./settings.ts";
+import { readSettings, settingsSchema, type Settings } from "./settings.ts";
 import { runnerStub } from "./stubs.ts";
 import type { AgentName, Ci, Item, ItemData, Run, State, Task } from "./types.ts";
 
@@ -1017,7 +1017,7 @@ export class Repo extends DurableObject<Env> {
   // --- The website ---
 
   settings(): Settings {
-    return settingsSchema.catch(DEFAULT_SETTINGS).parse(this.#kv.get("settings") ?? {});
+    return readSettings(this.#kv.get("settings"));
   }
 
   saveSettings(input: unknown, by: string): string | null {
