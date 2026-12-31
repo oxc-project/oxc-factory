@@ -104,17 +104,20 @@ export const buildSchema = z.object({
 });
 export type BuildReport = z.infer<typeof buildSchema>;
 
+// The limits are far above the length asked for: a thorough review must not fail on its length.
 export const findingSchema = z.object({
   path: short(300),
   line: z.number().int().positive().nullable(),
   severity: z.enum(["critical", "warning", "nit"]),
-  title: short(150),
-  body: short(1500).describe("What goes wrong, on which input, and the fix"),
+  title: short(400).describe("One line, under 100 characters"),
+  body: short(6000).describe("What goes wrong, on which input, and the fix. Under 1000 characters"),
 });
 export type Finding = z.infer<typeof findingSchema>;
 
 export const reviewSchema = z.object({
-  assessment: short(2000).describe("What the change does and how you checked it"),
+  assessment: short(8000).describe(
+    "What the change does and how you checked it. Under 1500 characters",
+  ),
   findings: z.array(findingSchema).max(20),
 });
 export type ReviewReport = z.infer<typeof reviewSchema>;

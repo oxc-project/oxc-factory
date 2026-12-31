@@ -198,7 +198,7 @@ describe("proof", () => {
   it("asks again for a report that broke its format, and keeps the run", async () => {
     const f = await factory({ level: 2 });
     f.world.reports.review = [
-      { assessment: "x".repeat(2001), findings: [] },
+      { assessment: "x".repeat(8001), findings: [] },
       { assessment: "Read it and ran it.", findings: [] },
     ];
     f.github.issue("It crashes");
@@ -206,7 +206,7 @@ describe("proof", () => {
     expect(end.items.find((i) => i.kind === "task")?.state).toBe("merging");
     expect(end.runs.filter((run) => run.agent === "review")).toHaveLength(1);
     const again = f.world.prompts.filter((p) => p.agent === "review").at(-1)!.text;
-    expect(again).toMatch(/broke the format.*assessment: .*2000/);
+    expect(again).toMatch(/broke the format.*assessment: .*8000/);
   });
   it("says what was wrong when the format never comes right", async () => {
     const f = await factory({ level: 2 });
