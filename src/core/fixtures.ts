@@ -7,8 +7,9 @@ import type { Item, ItemData, Task, TriageReport } from "./types.ts";
 export const config = parseConfig(
   JSON.stringify({ setup: "", check: "true", protected: ["secret/**"], sensitive: ["core/**"] }),
 );
+const everything = { bug: "proven", feature: "proven", chore: "proven" } as const;
 export const settings = (change: Partial<Settings> = {}): Settings =>
-  settingsSchema.parse({ level: 4, ...change });
+  settingsSchema.parse({ level: 3, merge: everything, ...change });
 
 export const task: Task = {
   title: "Fix the crash",

@@ -17,13 +17,14 @@ issue → triage → plan, if large → acceptance checks → build → CI → v
 
 An admin sets one per repository on the website. New repositories start at 0.
 
-| Level            | The factory may                                       |
-| ---------------- | ----------------------------------------------------- |
-| 0 Observe        | Run and record. It writes nothing to GitHub.          |
-| 1 Advise         | Also comment, label and review.                       |
-| 2 Propose        | Also open pull requests. A person merges.             |
-| 3 Merge low risk | Also merge changes inside the low-risk paths.         |
-| 4 Autonomous     | Also merge everything it wrote that passes the proof. |
+| Level     | The factory may                                       |
+| --------- | ----------------------------------------------------- |
+| 0 Observe | Run and record. It writes nothing to GitHub.          |
+| 1 Advise  | Also comment, label and review.                       |
+| 2 Propose | Also open pull requests. A person merges.             |
+| 3 Merge   | Also merge its own pull requests, by the rules below. |
+
+At level 3, each repository has a rule for bug fixes, for features and for chores (docs, tests, dependencies, cleanup): a person merges, the factory merges inside the low-risk paths, or it merges whatever passes the proof. New repositories start with the low-risk paths, `docs/**` and `**/*.md`.
 
 At every level, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects, and the factory never publishes a release.
 

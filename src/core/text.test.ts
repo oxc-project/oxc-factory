@@ -186,6 +186,6 @@ describe("inputs", () => {
     expect(() => parseConfig('{"setup":"","check":"x","typo":1}')).toThrow();
     const { buildModel } = settings();
     expect(settingsSchema.safeParse({ reviewModel: buildModel }).success).toBe(false);
-    expect(settingsSchema.safeParse({ level: 5 }).success).toBe(false);
+    expect(settingsSchema.safeParse({ level: 4 }).success).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { config, item, proven, settings } from "./fixtures.ts";
+import { config, item, proven, settings, task } from "./fixtures.ts";
 import {
   approves,
   matches,
@@ -9,9 +9,10 @@ import {
   riskOf,
   unpushable,
 } from "./policy.ts";
+import { DEFAULT_SETTINGS, readSettings, type Kind } from "./settings.ts";
 import type { Finding, ItemData } from "./types.ts";
 
-const decide = (data: ItemData = {}, level = 4, change = {}) =>
+const decide = (data: ItemData = {}, level = 3, change = {}) =>
   mergeDecision({
     item: item({ state: "merging", data: { ...proven, ...data } }),
     head: "h1",
@@ -59,9 +60,9 @@ describe("mergeDecision", () => {
   ])("refuses %s", (_, data) => expect(decide(data).merge).toBe(false));
 
   it.each(["none", "pending", "failed"] as const)("refuses when CI is %s", (ci) => {
-    expect(decide({}, 4, { ci }).merge).toBe(false);
-    expect(decide({ mergeRequest: { by: "ann", head: "h1" } }, 4, { ci }).merge).toBe(false);
-    expect(decide({ reverts: "x" }, 4, { ci }).merge).toBe(false);
+    expect(decide({}, 3, { ci }).merge).toBe(false);
+    expect(decide({ mergeRequest: { by: "ann", head: "h1" } }, 3, { ci }).merge).toBe(false);
+    expect(decide({ reverts: "x" }, 3, { ci }).merge).toBe(false);
   });
   it("leaves merging to a person at level 2, unless one asked", () => {
     expect(decide({}, 2).merge).toBe(false);
@@ -71,14 +72,23 @@ describe("mergeDecision", () => {
   it("needs a review even when a person asked", () => {
     expect(decide({ approved: "h0", mergeRequest: { by: "ann", head: "h1" } }).merge).toBe(false);
   });
-  it("merges only low-risk paths at level 3", () => {
-    expect(decide({ files: ["docs/a.md"] }, 3).merge).toBe(true);
-    expect(decide({ files: ["docs/a.md", "src/a.ts"] }, 3).merge).toBe(false);
+  it("follows the rule for the kind of change", () => {
+    const merge = { bug: "person", feature: "low-risk", chore: "proven" } as const;
+    const by = (kind: Kind, files: string[]) =>
+      decide({ files, task: { ...task, kind } }, 3, { settings: settings({ merge }) }).merge;
+    expect(by("bug", ["docs/a.md"])).toBe(false);
+    expect(by("feature", ["docs/a.md"])).toBe(true);
+    expect(by("feature", ["docs/a.md", "src/a.ts"])).toBe(false);
+    expect(by("chore", ["src/a.ts"])).toBe(true);
+    // No rule opens a protected path, and none matters below level 3.
+    expect(by("chore", ["AGENTS.md"])).toBe(false);
+    expect(decide({ task: { ...task, kind: "chore" } }, 2).merge).toBe(false);
+    expect(decide({ task: undefined }).merge).toBe(false);
   });
   it("merges a revert at level 2, but not while paused or below", () => {
     expect(decide({ reverts: "x", approved: undefined }, 2).merge).toBe(true);
     expect(decide({ reverts: "x" }, 1).merge).toBe(false);
-    expect(decide({}, 4, { settings: settings({ paused: true }) }).merge).toBe(false);
+    expect(decide({}, 3, { settings: settings({ paused: true }) }).merge).toBe(false);
   });
   it("never merges a stranger's pull request alone", () => {
     const pr = item({ kind: "pr", state: "merging", data: proven });
@@ -107,4 +117,14 @@ it("a review approves nits and two warnings, not three, and nothing critical", (
   expect(approves(of("nit", "nit", "warning", "warning"))).toBe(true);
   expect(approves(of("warning", "warning", "warning"))).toBe(false);
   expect(approves(of("critical"))).toBe(false);
+});
+
+it("keeps the meaning of a level 4 stored before the merge rules", () => {
+  expect(readSettings({ level: 4, maxRuns: 7 })).toMatchObject({
+    level: 3,
+    maxRuns: 7,
+    merge: { bug: "proven", feature: "proven", chore: "proven" },
+  });
+  expect(readSettings({ level: 2 })).toMatchObject({ level: 2, merge: { bug: "low-risk" } });
+  expect(readSettings(undefined)).toEqual(DEFAULT_SETTINGS);
 });

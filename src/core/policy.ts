@@ -3,7 +3,7 @@
  * person, how risky a change is, and what proof a merge needs. Pure, so tests cover all of it.
  */
 import type { RepoConfig } from "./config.ts";
-import type { Settings } from "./settings.ts";
+import { KINDS, type Settings } from "./settings.ts";
 import type { Ci, Finding, Item } from "./types.ts";
 
 export type Write = "comment" | "label" | "review" | "issue" | "push" | "merge";
@@ -94,10 +94,14 @@ export function mergeDecision(input: {
   const guarded = protectedFiles(files, config);
   if (guarded.length > 0) return no(`a person merges changes to ${guarded[0]}`);
   if (data.verified !== head) return no("the acceptance checks have not passed on this commit");
-  if (data.task?.kind === "bug" && data.proven !== head) {
+  const kind = data.task?.kind;
+  if (!kind) return no("the kind of change is unknown");
+  if (kind === "bug" && data.proven !== head) {
     return no("no test was shown to fail before this fix and pass after it");
   }
-  if (settings.level === 3) {
+  const rule = settings.merge[kind];
+  if (rule === "person") return no(`the settings leave ${KINDS[kind].toLowerCase()} to a person`);
+  if (rule === "low-risk") {
     if (riskOf(files, data.lines ?? Infinity, config) === "high")
       return no("the change is high risk");
     const outside = files.find((file) => !matchesAny(settings.lowRiskPaths, file));

@@ -290,6 +290,9 @@ describe("the website", () => {
   const form = () =>
     new URLSearchParams({
       level: "3",
+      "merge-bug": "person",
+      "merge-feature": "low-risk",
+      "merge-chore": "proven",
       maxRuns: "2",
       dailyBudgetUsd: "5",
       lowRiskPaths: "docs/**",
@@ -324,6 +327,8 @@ describe("the website", () => {
     expect((await save({ ...(await as("ann@x.dev")), Origin })).status).toBe(303);
     const text = await (await SELF.fetch(page, { headers: await as("ann@x.dev") })).text();
     expect(text).toMatch(/value="3" checked/);
+    expect(text).toMatch(/name="merge-bug"><option value="person" selected/);
+    expect(text).toMatch(/value="proven" selected/);
     const same = form();
     same.set("reviewModel", same.get("buildModel")!);
     expect((await save({ ...(await as("ann@x.dev")), Origin }, same)).status).toBe(400);

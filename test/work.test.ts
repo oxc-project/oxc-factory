@@ -113,8 +113,9 @@ describe("levels", () => {
     expect(f.github.pulls.get(task.data.pr!)?.merged).toBe(true);
     expect(end.score).toMatchObject({ merged: 1, alone: 0 });
   });
-  it("3 merges low-risk paths only", async () => {
-    const f = await factory({ level: 3 });
+  it("3 merges by the rule for the kind of change", async () => {
+    const merge = { bug: "low-risk", feature: "person", chore: "person" } as const;
+    const f = await factory({ merge });
     f.github.issue("It crashes");
     const code = await f.settle();
     expect(code.items.find((i) => i.kind === "task")).toMatchObject({
@@ -122,13 +123,13 @@ describe("levels", () => {
       note: expect.stringContaining("outside the low-risk paths"),
     });
 
-    const g = await factory({ level: 3 });
+    const g = await factory({ merge });
     g.github.changed = [{ filename: "docs/a.md", changes: 1, patch: "" }];
     g.github.issue("It crashes");
     const docs = await g.settle();
     expect(docs.items.find((i) => i.kind === "task")).toMatchObject({ state: "done" });
   });
-  it("4 still leaves a protected path to a person", async () => {
+  it("3 still leaves a protected path to a person", async () => {
     const f = await factory();
     f.github.changed = [{ filename: "secret/a.ts", changes: 1, patch: "" }];
     f.github.issue("It crashes");
@@ -261,7 +262,7 @@ describe("after the merge", () => {
     const number = f.github.issue("It crashes");
     f.github.ci.set(`merged-${number + 1}`, "failure").set("main-1", "failure");
     const end = await f.settle();
-    expect(end.settings.level).toBe(4);
+    expect(end.settings.level).toBe(3);
     expect(end.items.some((i) => i.id.startsWith("revert-"))).toBe(false);
   });
   it("does not revert because a check was cancelled", async () => {
@@ -270,7 +271,7 @@ describe("after the merge", () => {
     f.github.ci.set(`merged-${number + 1}`, "cancelled");
     const end = await f.settle();
     expect(find(end, `task-${number}-1`).state).toBe("watching");
-    expect(end.settings.level).toBe(4);
+    expect(end.settings.level).toBe(3);
   });
   it("waits for a required check that has not started", async () => {
     const f = await factory();

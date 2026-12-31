@@ -96,7 +96,11 @@ export async function factory(settings: Partial<Settings> = {}) {
     review: [{ assessment: "Read it and ran it.", findings: [] }],
   };
 
-  await stub.saveSettings({ ...DEFAULT_SETTINGS, level: 4, scout: false, ...settings }, "test");
+  const merge = { bug: "proven", feature: "proven", chore: "proven" };
+  await stub.saveSettings(
+    { ...DEFAULT_SETTINGS, level: 3, merge, scout: false, ...settings },
+    "test",
+  );
   await stub.tick();
 
   const settle = async (): Promise<Overview> => {
