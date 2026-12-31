@@ -75,6 +75,13 @@ describe("rendering", () => {
     expect(text).toContain("- [ ] Fix the crash. Building");
     expect(text).toContain("`/approve`");
   });
+  it("says that a person is needed when one of its tasks waits for one", () => {
+    const issue = item({ kind: "issue", state: "tracking", note: "It needs a person." });
+    const text = issueStatus(issue, [item({ state: "building" }), item({ state: "needs-human" })]);
+    expect(text).toMatch(/^\*\*Needs a person\*\*: It needs a person\./);
+    expect(text).toContain("`/retry`");
+    expect(issueStatus(issue, [item({ state: "building" })])).toMatch(/^\*\*In progress\*\*/);
+  });
   it("says in the pull request what was proven, and never how it is checked", () => {
     const body = pullBody({
       issue: 1,
