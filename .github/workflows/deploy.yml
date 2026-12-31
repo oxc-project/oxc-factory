@@ -51,12 +51,14 @@ jobs:
       - name: Deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AI_GATEWAY_ACCOUNT_ID: ${{ secrets.AI_GATEWAY_ACCOUNT_ID }}
+          AI_GATEWAY_API_TOKEN: ${{ secrets.AI_GATEWAY_API_TOKEN }}
           FACTORY_APP_ID: ${{ secrets.FACTORY_APP_ID }}
           FACTORY_APP_PRIVATE_KEY: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           FACTORY_ADMINS: ${{ secrets.FACTORY_ADMINS }}
         run: |
           set -euo pipefail
-          for name in CLOUDFLARE_API_TOKEN FACTORY_APP_ID FACTORY_APP_PRIVATE_KEY FACTORY_ADMINS; do
+          for name in CLOUDFLARE_API_TOKEN AI_GATEWAY_ACCOUNT_ID AI_GATEWAY_API_TOKEN FACTORY_APP_ID FACTORY_APP_PRIVATE_KEY FACTORY_ADMINS; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret $name"; exit 1; fi
           done
           secrets="$RUNNER_TEMP/worker-secrets.json"
@@ -65,5 +67,5 @@ jobs:
           # GitHub hands out PKCS#1 keys; the Worker needs PKCS#8.
           FACTORY_APP_PRIVATE_KEY="$(printf '%s\n' "$FACTORY_APP_PRIVATE_KEY" | openssl pkey)"
           export FACTORY_APP_PRIVATE_KEY
-          jq -n '{FACTORY_APP_ID: env.FACTORY_APP_ID, FACTORY_APP_PRIVATE_KEY: env.FACTORY_APP_PRIVATE_KEY, FACTORY_ADMINS: env.FACTORY_ADMINS}' > "$secrets"
+          jq -n '{AI_GATEWAY_ACCOUNT_ID: env.AI_GATEWAY_ACCOUNT_ID, AI_GATEWAY_API_TOKEN: env.AI_GATEWAY_API_TOKEN, FACTORY_APP_ID: env.FACTORY_APP_ID, FACTORY_APP_PRIVATE_KEY: env.FACTORY_APP_PRIVATE_KEY, FACTORY_ADMINS: env.FACTORY_ADMINS}' > "$secrets"
           vpx cf deploy --prebuilt --secrets-file "$secrets" --message "$GITHUB_SHA"

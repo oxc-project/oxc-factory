@@ -26,6 +26,8 @@ export default defineConfig({
       REPOS: bindings.text("acme/web"),
       ACCESS_TEAM_DOMAIN: bindings.text("team.example"),
       ACCESS_AUD: bindings.text("aud"),
+      AI_GATEWAY_ACCOUNT_ID: bindings.text("none"),
+      AI_GATEWAY_API_TOKEN: bindings.text("none"),
       FACTORY_APP_ID: bindings.text("1"),
       FACTORY_APP_PRIVATE_KEY: bindings.text("none"),
       FACTORY_ADMINS: bindings.text("ann@x.dev"),
