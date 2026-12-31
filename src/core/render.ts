@@ -85,6 +85,9 @@ export function pullBody(input: {
   return parts.join("\n\n");
 }
 
+/** GitHub refuses a longer review, and then the whole report would be lost. */
+const MAX_REVIEW = 60_000;
+
 export function reviewBody(
   report: ReviewReport,
   risk: string,
@@ -103,7 +106,8 @@ export function reviewBody(
         .join("\n"),
     );
   }
-  return parts.join("\n\n");
+  const text = parts.join("\n\n");
+  return text.length <= MAX_REVIEW ? text : `${text.slice(0, MAX_REVIEW)}\n\n[Cut: too long.]`;
 }
 
 export const findingBody = (f: Finding): string =>

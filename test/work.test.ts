@@ -207,6 +207,8 @@ describe("proof", () => {
     expect(end.runs.filter((run) => run.agent === "review")).toHaveLength(1);
     const again = f.world.prompts.filter((p) => p.agent === "review").at(-1)!.text;
     expect(again).toMatch(/broke the format.*assessment: .*8000/);
+    // The same conversation: the model still has its task.
+    expect(again).toContain("Review pull request #");
   });
   it("says what was wrong when the format never comes right", async () => {
     const f = await factory({ level: 2 });
@@ -287,6 +289,32 @@ describe("after the merge", () => {
     expect(waiting).toMatchObject({ state: "merging", data: { queued: true } });
     f.github.merge(waiting.data.pr!, "queued-merge");
     expect(find(await f.settle(), `task-${number}-1`).state).toBe("done");
+  });
+});
+
+describe("merged work a person had to look at", () => {
+  it("still ends in a finished task and a closed issue", async () => {
+    const f = await factory({ level: 2 });
+    f.world.reports.review = [{ assessment: "", findings: [] }];
+    const number = f.github.issue("It crashes");
+    const stuck = find(await f.settle(), `task-${number}-1`);
+    expect(stuck.state).toBe("needs-human");
+    f.github.merge(stuck.data.pr!, `merged-${stuck.data.pr}`);
+    const end = await f.settle();
+    expect(find(end, `task-${number}-1`).state).toBe("done");
+    expect(f.github.issues.get(number)?.state).toBe("closed");
+  });
+  it("is not built again by /retry when the merge stands", async () => {
+    const f = await factory();
+    const number = f.github.issue("It crashes");
+    // Red after the merge, and no result before it: a person must say whose fault it is.
+    f.github.ci.set(`merged-${number + 1}`, "failure").set("main-1", "cancelled");
+    expect(find(await f.settle(), `task-${number}-1`).state).toBe("needs-human");
+    f.github.ci.set(`merged-${number + 1}`, "success");
+    f.github.comment(number, "ann", "/retry");
+    const end = await f.settle();
+    expect(find(end, `task-${number}-1`).state).toBe("done");
+    expect(end.runs.filter((run) => run.agent === "build")).toHaveLength(1);
   });
 });
 

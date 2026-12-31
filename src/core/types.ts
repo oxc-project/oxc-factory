@@ -180,6 +180,8 @@ export interface ItemData {
   previous?: string;
   /** Its pull request was closed without merging. */
   closed?: boolean;
+  /** It broke the default branch after its merge. */
+  broke?: boolean;
   /** Someone else pushed to the factory's pull request, so a person merges it. */
   foreign?: boolean;
   round?: number;

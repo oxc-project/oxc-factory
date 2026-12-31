@@ -42,7 +42,7 @@ export async function turn<S extends ZodObject>(
       const problem = formatProblem(error);
       if (problem === null) throw error;
       if (retry === FORMAT_RETRIES) throw new Error(`The report broke its format. ${problem}`);
-      prompt = `Your report was not accepted, because it broke the format:\n\n${problem}\n\nYour work still stands. Hand in the whole report again with only that corrected.`;
+      prompt = `Your report was not accepted, because it broke the format:\n\n${problem}\n\nYour work still stands. Write the whole report again, within the format.`;
     }
   }
 }
