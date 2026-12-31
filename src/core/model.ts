@@ -17,11 +17,17 @@ export type ModelId = keyof typeof MODELS;
 export const REVIEW_MODEL: ModelId = "@cf/zai-org/glm-5.3";
 export const BUILD_MODEL: ModelId = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 
-/** `id` with every other model as its fallback, for a call that fails before any output. */
-export function languageModel(binding: Ai, id: ModelId) {
+/**
+ * `id` with every other model as its fallback, for a call that fails before any output. The models
+ * are in another Cloudflare account than the Worker, so a token reaches them and no binding does.
+ */
+export function languageModel(env: Env, id: ModelId) {
   const fallback = (Object.keys(MODELS) as ModelId[]).filter((other) => other !== id);
   return wrapLanguageModel({
-    model: createAI({ binding })(id, { fallback }),
+    model: createAI({
+      accountId: env.AI_GATEWAY_ACCOUNT_ID,
+      apiToken: env.AI_GATEWAY_API_TOKEN,
+    })(id, { fallback }),
     middleware: [requiredToolCallMiddleware()],
   });
 }

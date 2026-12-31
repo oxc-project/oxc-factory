@@ -59,12 +59,14 @@ Issues opened before that stay alone until someone comments `/triage`.
 
 A push to `main` deploys. The workflow needs these Actions secrets:
 
-| Secret                    | What it is                                                   |
-| ------------------------- | ------------------------------------------------------------ |
-| `CLOUDFLARE_API_TOKEN`    | Deploys to the account it belongs to                         |
-| `FACTORY_APP_ID`          | The GitHub App                                               |
-| `FACTORY_APP_PRIVATE_KEY` | Its private key                                              |
-| `FACTORY_ADMINS`          | Emails that may save settings, separated by spaces or commas |
+| Secret                    | What it is                                                            |
+| ------------------------- | --------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`    | Deploys to the account it belongs to                                  |
+| `AI_GATEWAY_ACCOUNT_ID`   | The Cloudflare account that runs and pays for the models              |
+| `AI_GATEWAY_API_TOKEN`    | A token for that account with Workers AI: Read. Used for nothing else |
+| `FACTORY_APP_ID`          | The GitHub App                                                        |
+| `FACTORY_APP_PRIVATE_KEY` | Its private key                                                       |
+| `FACTORY_ADMINS`          | Emails that may save settings, separated by spaces or commas          |
 
 `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `cloudflare.config.ts` name the Access application in front of the Worker.
 

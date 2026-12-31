@@ -23,7 +23,6 @@ export default defineConfig({
       }),
     },
     env: {
-      AI: bindings.ai(),
       REPO: bindings.durableObject({ worker: WORKER, exportName: "Repo" }),
       // The Agents SDK finds an agent by its class name, so this one must stay RUNNER.
       RUNNER: bindings.durableObject({ worker: WORKER, exportName: "Runner" }),
@@ -37,6 +36,9 @@ export default defineConfig({
       /** The Access application in front of this Worker. Both are public identifiers. */
       ACCESS_TEAM_DOMAIN: bindings.text("cf-bchen-individual-account.cloudflareaccess.com"),
       ACCESS_AUD: bindings.text("39ad0c8b4b514ad67b9d56d90a7a70a507b6860447989d75ff1623cbd005eaf9"),
+      /** The account that runs and pays for the models. Used for nothing else. Set by `deploy.yml`. */
+      AI_GATEWAY_ACCOUNT_ID: bindings.secret(),
+      AI_GATEWAY_API_TOKEN: bindings.secret(),
       /** The GitHub App, and who may save settings. Set by `deploy.yml`. */
       FACTORY_APP_ID: bindings.secret(),
       FACTORY_APP_PRIVATE_KEY: bindings.secret(),

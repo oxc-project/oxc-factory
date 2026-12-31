@@ -44,7 +44,7 @@ export class Runner extends Think<Env> {
     return this.ctx.container!;
   }
   protected model(): LanguageModel {
-    return languageModel(this.env.AI, this.#def.model(this.#params.settings));
+    return languageModel(this.env, this.#def.model(this.#params.settings));
   }
   protected github(level: number, record: (skipped: string) => void): Promise<Hub> {
     return Hub.connect(this.env, this.#params.repo, level, record);
