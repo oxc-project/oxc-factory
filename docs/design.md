@@ -16,7 +16,7 @@
 
 An item is an issue, a task of an issue, or a pull request someone else opened. Its state is one of `new`, `waiting`, `planning`, `tracking`, `ready`, `building`, `verifying`, `reviewing`, `merging`, `watching`, `done` and `needs-human`.
 
-Three failed runs in a row, or two repairs that were not enough, hand an item to a person. They take it up again with `/retry`.
+Three failed runs in a row, or two repairs that were not enough, hand an item to a person. They take it up again with `/retry`. An item whose change is already merged is exempt from the failed-run limit while the default branch is watched: failures before a merge say nothing about the default branch after it, so the factory still watches the branch and still reverts a bad merge.
 
 ## A run
 
