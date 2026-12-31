@@ -84,6 +84,8 @@ describe("mergeDecision", () => {
     expect(by("chore", ["AGENTS.md"])).toBe(false);
     expect(decide({ task: { ...task, kind: "chore" } }, 2).merge).toBe(false);
     expect(decide({ task: undefined }).merge).toBe(false);
+    // A kind without a rule, as a damaged row could hold, opens nothing.
+    expect(by("other" as Kind, ["src/a.ts"])).toBe(false);
   });
   it("merges a revert at level 2, but not while paused or below", () => {
     expect(decide({ reverts: "x", approved: undefined }, 2).merge).toBe(true);

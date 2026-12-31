@@ -101,7 +101,8 @@ export function mergeDecision(input: {
   }
   const rule = settings.merge[kind];
   if (rule === "person") return no(`the settings leave ${KINDS[kind].toLowerCase()} to a person`);
-  if (rule === "low-risk") {
+  // Anything but an explicit "proven" is held to the low-risk paths, a missing rule too.
+  if (rule !== "proven") {
     if (riskOf(files, data.lines ?? Infinity, config) === "high")
       return no("the change is high risk");
     const outside = files.find((file) => !matchesAny(settings.lowRiskPaths, file));
