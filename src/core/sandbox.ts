@@ -4,9 +4,12 @@ import { HOSTS } from "./network.ts";
 
 export const WORKSPACE = "/workspace";
 const IMAGE = "cloudflare/debian-trixie";
-/** The container's own certificate authority, which signs what `egress.ts` answers. */
+/**
+ * The certificate authority that signs what `egress.ts` answers. Cloudflare writes a new one when a
+ * container starts, so tools read this file: a copy would go stale in a snapshot. It is all they
+ * need to trust, since every HTTPS request they can make goes through `egress.ts`.
+ */
 const CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
-const BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 const IDLE_MS = 30 * 60_000;
 const MAX_FILES = 200;
 const MAX_FILE_BYTES = 8_000_000;
@@ -17,10 +20,10 @@ const ENV: Record<string, string> = {
   PATH: "/opt/vite-plus/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
   CI: "1",
   NODE_EXTRA_CA_CERTS: CA,
-  SSL_CERT_FILE: BUNDLE,
-  GIT_SSL_CAINFO: BUNDLE,
-  CURL_CA_BUNDLE: BUNDLE,
-  CARGO_HTTP_CAINFO: BUNDLE,
+  SSL_CERT_FILE: CA,
+  GIT_SSL_CAINFO: CA,
+  CURL_CA_BUNDLE: CA,
+  CARGO_HTTP_CAINFO: CA,
   CARGO_NET_GIT_FETCH_WITH_CLI: "true",
   GIT_TERMINAL_PROMPT: "0",
 };
@@ -30,8 +33,6 @@ const BOOTSTRAP = [
   "set -e",
   "apt-get update -qq",
   "apt-get install -qq -y --no-install-recommends ca-certificates curl git jq libatomic1 xz-utils unzip build-essential pkg-config",
-  `cp ${CA} /usr/local/share/ca-certificates/cloudflare-containers.crt`,
-  "update-ca-certificates >/dev/null",
   "git config --global user.name oxc-factory",
   "git config --global user.email oxc-factory@users.noreply.github.com",
   "git config --global advice.detachedHead false",
