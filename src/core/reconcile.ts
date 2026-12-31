@@ -75,7 +75,8 @@ export function nextStep(item: Item, facts: Facts): Step {
     // A person may finish the job by hand: notice the merge or the close.
     return item.kind === "issue" ? wait(item.note) : (settled(item, facts) ?? wait(item.note));
   }
-  if (item.attempts >= MAX_ATTEMPTS)
+  // Failed runs before a merge say nothing about the default branch after it.
+  if (item.attempts >= MAX_ATTEMPTS && item.state !== "watching")
     return human(`${MAX_ATTEMPTS} tries in a row failed. ${item.note}`);
   if (item.kind === "issue") return issueStep(item, facts);
   if (item.kind === "pr") return pullStep(item, facts);

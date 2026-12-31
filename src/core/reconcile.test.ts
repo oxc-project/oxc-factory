@@ -96,6 +96,10 @@ describe("a task", () => {
     const unclear = facts({ pull: pull({ state: "merged" }), mainCi: "unclear" });
     expect(nextStep(at("watching", proven), unclear)).toMatchObject({ state: "needs-human" });
   });
+  it("is watched after its merge, however many runs failed before", () => {
+    const merged = facts({ pull: pull({ state: "merged" }), mainCi: "passed" });
+    expect(nextStep(at("watching", proven, 3), merged)).toMatchObject({ state: "done" });
+  });
   it("goes to a person after three failed runs", () => {
     expect(nextStep(at("building", {}, 3), facts())).toMatchObject({ state: "needs-human" });
   });

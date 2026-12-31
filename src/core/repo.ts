@@ -345,9 +345,9 @@ export class Repo extends DurableObject<Env> {
         for (const each of [item, ...children]) {
           if (each.state !== "needs-human") continue;
           // A revert is never built anew: watch the branch again, or look at its checks again.
-          const { reverts, mergeSha, closed } = each.data;
-          // A change that was reverted or closed cannot be resumed, so the task starts over.
-          const over = !reverts && (mergeSha !== undefined || closed === true);
+          const { reverts, mergeSha, closed, broke } = each.data;
+          // A change that broke the branch or was closed cannot be resumed: the task starts over.
+          const over = !reverts && (broke === true || closed === true);
           const fresh = over
             ? {
                 pr: undefined,
@@ -355,15 +355,12 @@ export class Repo extends DurableObject<Env> {
                 head: undefined,
                 mergeSha: undefined,
                 closed: undefined,
+                broke: undefined,
                 foreign: false,
               }
             : {};
           this.#update(each, {
-            state: over
-              ? "ready"
-              : reverts && mergeSha
-                ? "watching"
-                : resume(each, children.length > 0),
+            state: over ? "ready" : mergeSha ? "watching" : resume(each, children.length > 0),
             note: "",
             attempts: 0,
             data: { round: 0, queued: false, mergedAt: this.now(), ...fresh },
@@ -551,6 +548,7 @@ export class Repo extends DurableObject<Env> {
       note: made
         ? `It broke the default branch. #${made.number} reverts it.`
         : "It broke the default branch, and the level does not allow a revert.",
+      data: { broke: true },
     });
     if (!made) return;
     this.#insert({

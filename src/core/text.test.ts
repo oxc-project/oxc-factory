@@ -110,6 +110,13 @@ describe("rendering", () => {
     expect(body).not.toContain("fixes #1");
     expect(body).not.toContain("Closes #2");
   });
+  it("keeps a review short enough for GitHub", () => {
+    const finding = { severity: "nit", path: "a.ts", line: null, title: "t" } as const;
+    const findings = Array.from({ length: 20 }, () => ({ ...finding, body: "x".repeat(6000) }));
+    const body = reviewBody({ assessment: "Read it.", findings }, "low", () => false);
+    expect(body.length).toBeLessThan(65_536);
+    expect(body).toContain("Cut");
+  });
   it("puts findings that cannot be inline in the review's body", () => {
     const finding = {
       severity: "warning",
