@@ -27,7 +27,10 @@ const details = (summary: string, body: string) =>
 
 export function issueStatus(item: Item, children: readonly Item[]): string {
   const { triage, plan } = item.data;
-  const parts = [`**${STATES[item.state]}**${item.note ? `: ${safe(item.note)}` : ""}`];
+  // One task that waits for a person is what a reader must see, however busy the others are.
+  const stuck = item.state === "tracking" && children.some((c) => c.state === "needs-human");
+  const state = stuck ? "needs-human" : item.state;
+  const parts = [`**${STATES[state]}**${item.note ? `: ${safe(item.note)}` : ""}`];
   if (triage && triage.summary !== item.note) parts.push(safe(triage.summary));
   if (plan?.summary && plan.summary !== item.note) parts.push(safe(plan.summary));
   if (children.length > 0) {
@@ -44,8 +47,8 @@ export function issueStatus(item: Item, children: readonly Item[]): string {
   }
   if (triage?.cause) parts.push(details("Cause", safe(triage.cause)));
   if (triage?.evidence) parts.push(details("Evidence", fence(triage.evidence)));
-  if (item.state === "waiting" || item.state === "needs-human") {
-    const useful = item.state === "waiting" ? (["approve", "stop"] as const) : (["retry"] as const);
+  if (state === "waiting" || state === "needs-human") {
+    const useful = state === "waiting" ? (["approve", "stop"] as const) : (["retry"] as const);
     parts.push(useful.map((name) => `\`/${name}\`: ${COMMANDS[name]}.`).join(" "));
   }
   return parts.join("\n\n");
