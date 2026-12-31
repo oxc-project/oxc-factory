@@ -64,6 +64,19 @@ describe("from issue to merge", () => {
     }
     expect(JSON.stringify(f.sandbox.commands)).not.toMatch(/token|PRIVATE|FACTORY_/i);
   });
+
+  it("trusts the certificate of the running sandbox, never one saved in a snapshot", async () => {
+    const f = await factory();
+    f.github.issue("It crashes");
+    await f.settle();
+    const files = f.sandbox.commands.flatMap(({ env }) =>
+      Object.entries(env).flatMap(([name, value]) =>
+        /CERT|CAINFO|CA_BUNDLE/.test(name) ? value : [],
+      ),
+    );
+    expect(new Set(files)).toEqual(new Set(["/etc/cloudflare/certs/cloudflare-containers-ca.crt"]));
+    expect(f.sandbox.ran(/cloudflare-containers-ca|update-ca-certificates/)).toEqual([]);
+  });
 });
 
 describe("levels", () => {
