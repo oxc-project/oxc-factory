@@ -195,6 +195,29 @@ describe("proof", () => {
     expect(repair).not.toContain(check.script);
     expect(f.github.commits.get(task.data.head!)?.parents).not.toEqual(["main-1"]);
   });
+  it("asks again for a report that broke its format, and keeps the run", async () => {
+    const f = await factory({ level: 2 });
+    f.world.reports.review = [
+      { assessment: "x".repeat(8001), findings: [] },
+      { assessment: "Read it and ran it.", findings: [] },
+    ];
+    f.github.issue("It crashes");
+    const end = await f.settle();
+    expect(end.items.find((i) => i.kind === "task")?.state).toBe("merging");
+    expect(end.runs.filter((run) => run.agent === "review")).toHaveLength(1);
+    const again = f.world.prompts.filter((p) => p.agent === "review").at(-1)!.text;
+    expect(again).toMatch(/broke the format.*assessment: .*8000/);
+  });
+  it("says what was wrong when the format never comes right", async () => {
+    const f = await factory({ level: 2 });
+    f.world.reports.review = [{ assessment: "", findings: [] }];
+    f.github.issue("It crashes");
+    const end = await f.settle();
+    expect(end.items.find((i) => i.kind === "task")).toMatchObject({
+      state: "needs-human",
+      note: expect.stringContaining("broke its format. assessment: "),
+    });
+  });
   it("repairs a red CI twice, then asks a person", async () => {
     const f = await factory();
     f.github.defaultCi = "failure";
