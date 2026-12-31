@@ -307,7 +307,10 @@ describe("the website", () => {
   it("shows every page to a signed-in viewer, and no unknown repository", async () => {
     const headers = await as("cy@x.dev");
     for (const path of ["/", "/acme/web", "/acme/web/settings"]) {
-      expect((await SELF.fetch(`https://factory.test${path}`, { headers })).status).toBe(200);
+      const response = await SELF.fetch(`https://factory.test${path}`, { headers });
+      expect(response.status).toBe(200);
+      // Any stricter policy makes browsers hide the origin of the settings form.
+      expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
     }
     expect((await SELF.fetch("https://factory.test/evil/repo", { headers })).status).toBe(404);
   });
