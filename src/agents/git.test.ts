@@ -175,6 +175,16 @@ describe("build", () => {
   });
 });
 
+it("verify holds a chore to two checks", async () => {
+  commit({ code: "bad\n" });
+  const chore = { ...task, kind: "chore" as const };
+  const { ctx } = context({ mode: "write", item: item({ data: { task: chore } }) });
+  const checks = ["a", "b", "c"].map((id) => ({ id, behavior: "It is good", script: "true" }));
+  const report = { checks, verdicts: [] };
+  expect(await verify.check!(ctx, report, 0, false)).toContain("at most 2");
+  expect(await verify.check!(ctx, { ...report, checks: checks.slice(1) }, 0, false)).toBeNull();
+});
+
 it("verify tries a corrected check on the change, even after dying on the old code", async () => {
   const base = commit({ code: "bad\n" });
   const head = commit({ code: "good\n" });

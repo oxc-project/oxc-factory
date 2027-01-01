@@ -46,7 +46,7 @@ Each repository has a settings page: [the one for this repository](https://facto
 | Level     | The factory may                                                 |
 | --------- | --------------------------------------------------------------- |
 | 0 Observe | Run and record. It writes nothing to GitHub.                    |
-| 1 Advise  | Also comment, label, review and open issues.                    |
+| 1 Advise  | Also comment, label, review, and open and close issues.         |
 | 2 Propose | Also open pull requests. A person merges, or comments `/merge`. |
 | 3 Merge   | Also merge its own pull requests, by the rules below.           |
 

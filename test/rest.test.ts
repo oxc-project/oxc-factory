@@ -205,6 +205,9 @@ describe("when things fail", () => {
       },
       { timeout: 10_000, interval: 50 },
     );
+    // Meanwhile the issue says what is going on.
+    const [status] = f.github.comments.filter((comment) => comment.number === number);
+    expect(status!.body).toContain("Preparing: Writing the acceptance checks.");
     f.github.comment(number, "ann", "/stop");
     await f.stub.tick();
     const [run] = (await f.stub.overview()).runs;

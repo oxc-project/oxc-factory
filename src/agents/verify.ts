@@ -9,6 +9,9 @@ import { verifySchema, type Check } from "../core/types.ts";
 import skill from "../../skills/verify.md?raw";
 import { taskText } from "./shared.ts";
 
+/** A chore changes nothing a user sees, so there is little to check beyond the project's own tests. */
+const MAX_CHORE_CHECKS = 2;
+
 interface Failure {
   id: string;
   out: string;
@@ -33,6 +36,9 @@ async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<
 /** What is wrong with checks that should tell the old code from the new. */
 async function useless(ctx: Context, checks: readonly Check[]): Promise<string | null> {
   const kind = ctx.params.item!.data.task!.kind;
+  if (kind === "chore" && checks.length > MAX_CHORE_CHECKS) {
+    return `A chore gets at most ${MAX_CHORE_CHECKS} checks. Keep the ones that say most about this task, and do not write new ones.`;
+  }
   for (const { id, script } of checks) {
     const { code, out } = await ctx.sandbox.exec(["bash", "-n", "-c", script]);
     if (code !== 0) return `Check ${id} is not valid bash: ${tail(out, 500)}`;
@@ -48,7 +54,7 @@ export const verify = defineAgent({
   name: "verify",
   skill,
   tools: ["run_command", "write_file"],
-  minutes: 40,
+  minutes: 15,
   output: verifySchema,
   // Never the builder's model: it would share the builder's blind spots.
   model: (settings) => settings.reviewModel,
@@ -62,7 +68,7 @@ export const verify = defineAgent({
     const { item, mode, base } = ctx.params;
     const { task, checks = [] } = item!.data;
     if (mode === "write") {
-      return `Write the acceptance checks for this task, which nobody has started. The checkout is the code as it is now. Leave \`verdicts\` empty.\n\n${taskText(task!)}`;
+      return `Write the acceptance checks for this task, which nobody has started. The checkout is the code as it is now. Leave \`verdicts\` empty.\n\nThe builder and CI already run \`${ctx.params.config.check}\`. Do not run it, and do not check that it passes.\n\n${taskText(task!)}`;
     }
     const failures = ctx.kept<Failure[]>("failures") ?? [];
     return [

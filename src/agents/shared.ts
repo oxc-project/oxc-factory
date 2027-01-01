@@ -11,12 +11,14 @@ export function discussion(item: Item): string {
     .join("\n\n");
 }
 
-/** The goals a report may name: the file's list items and sentences, without their bullets. */
-export const goalLines = (goals: string): string[] =>
+const withoutBullet = (line: string): string => line.replace(/^\s*[-*]\s+/, "").trim();
+
+/** Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. */
+export const isGoal = (goals: string, goal: string): boolean =>
   goals
     .split("\n")
-    .map((line) => line.replace(/^\s*[-*]\s+/, "").trim())
-    .filter((line) => line !== "" && !line.startsWith("#"));
+    .map(withoutBullet)
+    .some((line) => line !== "" && !line.startsWith("#") && line === withoutBullet(goal));
 
 export function taskText(task: Task): string {
   return [

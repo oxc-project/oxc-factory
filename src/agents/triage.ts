@@ -2,7 +2,7 @@
 import { defineAgent, untrusted } from "../core/agent.ts";
 import { triageSchema } from "../core/types.ts";
 import skill from "../../skills/triage.md?raw";
-import { discussion, goalLines } from "./shared.ts";
+import { discussion, isGoal } from "./shared.ts";
 
 export const triage = defineAgent({
   name: "triage",
@@ -24,7 +24,7 @@ export const triage = defineAgent({
   check: async ({ params }, report) => {
     const problems: string[] = [];
     // A goal starts work on its own, so it must be a line the maintainers really wrote.
-    if (report.goal && !goalLines(params.goals).includes(report.goal.trim())) {
+    if (report.goal && !isGoal(params.goals, report.goal)) {
       problems.push("`goal` must be one line copied exactly from the goals above, or empty.");
     }
     const unknown = report.labels.filter((label) => !params.config.labels.includes(label));

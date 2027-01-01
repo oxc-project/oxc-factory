@@ -59,17 +59,17 @@ An answer from the reporter or a maintainer on a `waiting` issue sends it throug
 
 ## The agents
 
-| Agent       | Does                                                                                          | Code checks                                                                                             |
-| ----------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| environment | Builds the snapshot runs start from. Has no model                                             | Setup succeeds                                                                                          |
-| triage      | Reproduces, finds the cause, classifies                                                       | The goal it cites is a real line of `goals.md`; labels are allowed                                      |
-| plan        | Splits large work into at most 8 tasks, or asks                                               | Dependencies point backwards                                                                            |
-| verify      | Writes hidden acceptance checks, later judges failing ones                                    | At least one fails before the change, except for a chore. A corrected one still tells old code from new |
-| build       | Implements or repairs one task                                                                | The repository's check passes; for a bug, the test fails without the change                             |
-| review      | Finds bugs and security problems                                                              | High risk gets a second, security-only pass                                                             |
-| rebase      | Resolves conflicts with a merge commit                                                        | No markers, no unrelated change, the check passes                                                       |
-| scout       | Finds work. Daily: CI, dependencies, drift. Weekly: a rule for findings that keep coming back | At most 5 issues, and no run while an issue the factory opened is unfinished                            |
-| captain     | Answers maintainers and acts for them                                                         | Actions come from a fixed list without approve and merge                                                |
+| Agent       | Does                                                                                          | Code checks                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| environment | Builds the snapshot runs start from. Has no model                                             | Setup succeeds                                                                                                                |
+| triage      | Reproduces, finds the cause, classifies                                                       | The goal it cites is a real line of `goals.md`; labels are allowed                                                            |
+| plan        | Splits large work into at most 8 tasks, or asks                                               | Dependencies point backwards                                                                                                  |
+| verify      | Writes hidden acceptance checks, later judges failing ones                                    | At least one fails before the change, except for a chore, which gets at most 2. A corrected one still tells old code from new |
+| build       | Implements or repairs one task                                                                | The repository's check passes; for a bug, the test fails without the change                                                   |
+| review      | Finds bugs and security problems                                                              | High risk gets a second, security-only pass                                                                                   |
+| rebase      | Resolves conflicts with a merge commit                                                        | No markers, no unrelated change, the check passes                                                                             |
+| scout       | Finds work. Daily: CI, dependencies, drift. Weekly: a rule for findings that keep coming back | At most 5 issues, and no run while an issue the factory opened is unfinished                                                  |
+| captain     | Answers maintainers and acts for them                                                         | Actions come from a fixed list without approve and merge                                                                      |
 
 The snapshot is rebuilt when the setup or a file in `cacheKeyFiles` changes, and after 7 days.
 
@@ -121,6 +121,6 @@ What remains: triage reads hostile text and writes the task, including its kind,
 
 ## Brakes
 
-- **Daily budget.** No run starts once it is spent. Runs that are under way finish, so a day can cost a little more.
+- **Daily budget.** No run starts once it is spent, except the snapshot, which uses no model. Runs that are under way finish, so a day can cost a little more.
 - **Pause.** Nothing starts or is written, and what waits in the merge queue is taken out.
 - **Drop to level 2**, when a factory merge broke the default branch or five runs in a row failed.

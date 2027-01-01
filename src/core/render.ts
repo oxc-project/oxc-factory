@@ -12,7 +12,7 @@ export const STATES: Record<State, string> = {
   waiting: "Waiting for a person",
   planning: "Planning",
   tracking: "In progress",
-  ready: "Ready to build",
+  ready: "Preparing",
   building: "Building",
   verifying: "Verifying",
   reviewing: "In review",

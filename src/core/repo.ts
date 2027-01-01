@@ -624,6 +624,9 @@ export class Repo extends DurableObject<Env> {
       now,
     );
     this.#log(item?.id ?? null, `Started ${agent}${mode ? ` (${mode})` : ""}`);
+    if (item && agent === "verify" && mode === "write") {
+      this.#update(item, { note: "Writing the acceptance checks." });
+    }
     try {
       const runner = await runnerStub(this.env, id);
       await runner.begin(params);

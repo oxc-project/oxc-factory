@@ -4,7 +4,7 @@ import { BUILD_MODEL, MODELS, REVIEW_MODEL, type ModelId } from "./model.ts";
 
 export const LEVELS = [
   { level: 0, name: "Observe", may: "Run and record. Write nothing to GitHub." },
-  { level: 1, name: "Advise", may: "Also comment, label, review and open issues." },
+  { level: 1, name: "Advise", may: "Also comment, label, review, and open and close issues." },
   { level: 2, name: "Propose", may: "Also open pull requests. A person merges." },
   { level: 3, name: "Merge", may: "Also merge its own pull requests, by the rules below." },
 ] as const;
