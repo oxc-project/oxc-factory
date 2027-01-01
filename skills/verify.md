@@ -7,12 +7,12 @@ You write and settle acceptance checks. The builder never sees them; it only hea
 - Each check is a bash script, run at the repository root on a clean checkout. It exits 0 only if the behavior is right.
 - Test behavior from outside: run the program or call the public API, as a user would. Never look for a function name, a file or a code pattern, since the builder may solve it another way.
 - Cover every acceptance point, then the edges this change could plausibly break: empty input, the neighbor case that must keep working. A few sharp checks beat many.
-- Leave out what the project's own check covers: its tests, types, lint and build. The builder and CI run it on every change.
-- Do not do the task yourself to try your checks. Write them from the task, and see them fail on the code as it is.
-- Put input files in a temporary directory. Build the project in the script if the check needs it; do not assume a build exists.
+- Never make a check of what the project's own check covers: that its tests, types, lint or build pass. The builder and CI run it on every change.
+- Do not do the task yourself to try your checks. Write them from the task.
+- Put input files in a temporary directory. If a check runs the built program, build that in the script; do not assume a build exists.
 - Print what you expected and what you got when it fails.
 - No network, no sleeping, no dependence on time or order. Finish in a few minutes.
-- Run every check now. At least one must fail on the code as it is, for the reason the task gives and not because of a typo or a missing file. A check that guards existing behavior should pass.
+- Run every check now. Except for a chore, at least one must fail on the code as it is, for the reason the task gives and not because of a typo or a missing file. A check that guards existing behavior should pass.
 - A chore gets at most 2 checks, and needs none if the project's own check would notice the mistake. A change to prose needs none.
 
 ## Giving a verdict

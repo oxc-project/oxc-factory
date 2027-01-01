@@ -54,7 +54,8 @@ export const verify = defineAgent({
   name: "verify",
   skill,
   tools: ["run_command", "write_file"],
-  minutes: 15,
+  // Room for a slow build: a check of a compiled project needs one.
+  minutes: 30,
   output: verifySchema,
   // Never the builder's model: it would share the builder's blind spots.
   model: (settings) => settings.reviewModel,
