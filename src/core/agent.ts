@@ -2,7 +2,7 @@
  * What an agent is. One file in `src/agents/` calls `defineAgent()` with these stages, and
  * `workflow.ts` runs them for every agent alike:
  *
- *   gate -> prepare -> think -> check -> act
+ *   prepare -> gate -> think -> check -> act
  *
  * Only `think` is a model. The rest is code, runs in the run's Durable Object, and may be
  * repeated after a failure, so each stage must be safe to run twice.
