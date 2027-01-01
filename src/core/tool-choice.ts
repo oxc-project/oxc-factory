@@ -63,8 +63,8 @@ export function nudgedPrompt(prompt: Prompt, text: string): Prompt {
  * is told of each. A finish in `FINAL_FINISHES` is passed on as it is, as is the last try's.
  * Streamed calls only: Think's turns stream.
  *
- * It must be the outermost middleware: each try is a call of the model it wraps, so the inner
- * middleware (`modelCallMiddleware()`) counts every try.
+ * It must be the outermost middleware: each try is a call of the model it wraps, so any inner
+ * middleware sees every try.
  */
 export function requiredToolCallMiddleware(
   onNudge: (nudge: number, finishReason: string | undefined) => void = () => {},

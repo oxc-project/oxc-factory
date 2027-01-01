@@ -14,7 +14,7 @@ export const configSchema = z.strictObject({
   cacheKeyFiles: z.array(z.string().max(200)).max(20).default([]),
   /** The only labels the factory may add. */
   labels: z.array(z.string().max(60)).max(100).default([]),
-  /** Paths only a person may merge, besides `.github/` and `.agents/`. */
+  /** Paths only a person may merge, besides the ones `policy.ts` always protects. */
   protected: z.array(z.string().max(200)).max(50).default([]),
   /** Paths that make a change high risk, which adds a security review. */
   sensitive: z.array(z.string().max(200)).max(50).default([]),

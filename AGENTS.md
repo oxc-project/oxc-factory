@@ -10,9 +10,12 @@ An autonomous software factory: one Cloudflare Worker that maintains GitHub repo
 
 - `src/core/reconcile.ts`: what each item needs next. Pure. Most behavior changes belong here.
 - `src/core/policy.ts`: what may be written and merged. Pure. No setting or agent gets around it.
-- `src/core/repo.ts`: the loop and all state. `src/core/runner.ts` and `workflow.ts`: one run.
-- `src/core/github.ts`: the only code that talks to GitHub. Every write checks the level first.
+- `src/core/repo.ts`: the loop and all state. `src/core/agent.ts`, `runner.ts` and `workflow.ts`: one run.
+- `src/core/github.ts`: the only code that writes to GitHub. Every write checks the level first.
+- `src/core/sandbox.ts`, `egress.ts` and `network.ts`: the container, and what it can reach.
+- `src/core/settings.ts`: what an admin sets. `config.ts`: what a repository sets in `.agents/factory.json`. `model.ts`: the models and their prices.
 - `src/agents/`: one file per agent. `skills/`: what each model is told.
+- `src/web/`: the website.
 
 ## Rules
 
@@ -24,4 +27,5 @@ An autonomous software factory: one Cloudflare Worker that maintains GitHub repo
 - Text from people reaches a model only inside `untrusted()`, or `maintainer()` for someone with write access.
 - Every stage of a run may happen twice. Make it safe.
 - Pin GitHub Actions to a full commit SHA with a `# vX.Y.Z` comment. The organization rejects tags.
+- Update `README.md` and `docs/design.md` in the change that makes them wrong. `README.md` is for people who use the factory, `docs/design.md` for how it works.
 - Keep it small. Delete what a change makes unused.
