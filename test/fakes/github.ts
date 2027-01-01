@@ -214,7 +214,8 @@ export class FakeGitHub {
         total_count: 1,
         check_runs: [
           {
-            id: 1,
+            // Beyond Number.MAX_SAFE_INTEGER, so octokit parses it as a bigint.
+            id: 9007199254740992,
             name: "ci",
             app: { slug: "github-actions" },
             status: ci === "pending" ? "in_progress" : "completed",

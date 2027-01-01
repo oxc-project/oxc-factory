@@ -251,12 +251,16 @@ export class Hub {
     return { ci: pending ? "pending" : "passed", log: "" };
   }
 
-  async #jobLog(run: { id: number; name: string; app: { slug?: string } | null }): Promise<string> {
+  async #jobLog(run: {
+    id: number | bigint;
+    name: string;
+    app: { slug?: string } | null;
+  }): Promise<string> {
     if (run.app?.slug !== "github-actions") return `${run.name} failed.`;
     try {
       const { data } = await this.octokit.rest.actions.downloadJobLogsForWorkflowRun({
         ...this.#ref,
-        job_id: run.id,
+        job_id: Number(run.id),
       });
       const text = String(data).replace(/^\S+Z /gm, "");
       return `${run.name} failed:\n${text.slice(-3000)}`;
