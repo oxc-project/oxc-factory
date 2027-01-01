@@ -42,7 +42,7 @@ An item goes to a person when:
 - 3 runs in a row failed. This does not apply while `watching`, since failures before a merge say nothing about the default branch after it.
 - 2 repairs were not enough. CI, the acceptance checks and the review share these two.
 - CI did not start within an hour.
-- its pull request was closed without merging.
+- it is a task, and its pull request was closed without merging. A pull request the factory did not open is simply done.
 - the builder says the task cannot be done as written.
 
 An answer from the reporter or a maintainer on a `waiting` issue sends it through triage or planning again, 3 times at most.

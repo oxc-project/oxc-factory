@@ -54,11 +54,17 @@ The factory lowers itself from 3 to 2 when one of its merges breaks the default 
 
 ### What merges alone
 
-At level 3, there is one rule for bug fixes, one for features and one for chores (docs, tests, dependencies, cleanup):
+At level 3, the factory merges a change of its own only with proof, on the exact commit:
+
+- CI and the review pass.
+- The hidden acceptance checks pass. A chore that only changes prose may have none.
+- For a bug fix, a test fails without the fix and passes with it.
+
+Then a rule decides. There is one for bug fixes, one for features and one for chores (docs, tests, dependencies, cleanup):
 
 - **A person merges**
-- **Merge inside the low-risk paths**: as below, if every file is in those paths and the change is not high risk
-- **Merge whatever passes the proof**: CI and the review pass. Bug fixes and features must also pass the hidden acceptance checks, and a bug fix needs a test that fails without it and passes with it
+- **Merge inside the low-risk paths**: only if every file is in those paths and the change is not high risk
+- **Merge whatever passes the proof**
 
 Whatever the settings say, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects in `.agents/factory.json`. The factory cannot push to `.github/` at all, and it never publishes a release.
 
@@ -87,7 +93,7 @@ Start a comment with one. All need write access to the repository.
 3. Add it to `REPOS` in `cloudflare.config.ts` and deploy.
 4. Raise its level on its [settings page](#settings) when you trust what you see.
 
-The factory leaves alone whatever was open before step 3, until someone comments `/triage` or `/review` on it.
+The factory leaves alone whatever was open before step 3, until someone comments a command on it, such as `/triage` or `/review`.
 
 `goals.md` says what the factory may build without asking, and what it must refuse, one goal per line. `factory.json` says how to work on the repository:
 
