@@ -46,7 +46,7 @@ At level 3, there is one rule for bug fixes, one for features and one for chores
 
 - **A person merges**
 - **Merge inside the low-risk paths**
-- **Merge whatever passes the proof**: CI, the review and the hidden acceptance checks pass, and for a bug, a test fails without the fix and passes with it
+- **Merge whatever passes the proof**: CI and the review pass. Bug fixes and features must also pass the hidden acceptance checks, and a bug fix needs a test that fails without it and passes with it
 
 Whatever the settings say, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects in `.agents/factory.json`. The factory cannot push to `.github/` at all, and it never publishes a release.
 
