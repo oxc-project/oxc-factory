@@ -13,9 +13,23 @@ issue → triage → plan, if large → acceptance checks → build → CI → v
 - **Pull requests from people** are reviewed, and merged only when a maintainer comments `/merge`.
 - If the default branch breaks after a factory merge, the factory reverts it and stops merging alone.
 
-## Autonomy levels
+## Settings
 
-An admin sets one per repository on the website. New repositories start at 0.
+Each repository has a settings page: [the one for this repository](https://factory.bchen-individual-account.workers.dev/oxc-project/oxc-factory/settings). Anyone Cloudflare Access lets in can read it. Only the emails in `FACTORY_ADMINS` can save.
+
+| Setting                              | What it does                                                                    | At first                |
+| ------------------------------------ | ------------------------------------------------------------------------------- | ----------------------- |
+| Level                                | How much the factory may do. See below                                          | 0 Observe               |
+| Pause                                | Start nothing, write nothing                                                    | Off                     |
+| Bug fixes, Features, Chores          | What the factory may merge alone at level 3. See below                          | Low-risk paths          |
+| Low-risk paths                       | The files that the "low-risk paths" rule covers                                 | `docs/**` and `**/*.md` |
+| Runs at once                         | How many agents may work at the same time                                       | 4                       |
+| Budget per day                       | No new run starts once the day's runs cost this much. A day starts at 00:00 UTC | $25                     |
+| Look for work nobody reported        | The scout opens issues for what it finds, at most 5 at a time                   | On                      |
+| Review pull requests from other bots | Off means only people's pull requests and its own are reviewed                  | Off                     |
+| Models                               | One to build and resolve conflicts, and a different one for everything else     | See the page            |
+
+### Level
 
 | Level     | The factory may                                       |
 | --------- | ----------------------------------------------------- |
@@ -24,9 +38,17 @@ An admin sets one per repository on the website. New repositories start at 0.
 | 2 Propose | Also open pull requests. A person merges.             |
 | 3 Merge   | Also merge its own pull requests, by the rules below. |
 
-At level 3, each repository has a rule for bug fixes, for features and for chores (docs, tests, dependencies, cleanup): a person merges, the factory merges inside the low-risk paths, or it merges whatever passes the proof. New repositories start with the low-risk paths, `docs/**` and `**/*.md`.
+The factory lowers itself from 3 to 2 when one of its merges breaks the default branch, or when 5 runs in a row fail. An admin raises it again.
 
-At every level, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects, and the factory never publishes a release.
+### What merges alone
+
+At level 3, there is one rule for bug fixes, one for features and one for chores (docs, tests, dependencies, cleanup):
+
+- **A person merges**
+- **Merge inside the low-risk paths**
+- **Merge whatever passes the proof**: CI, the review and the hidden acceptance checks pass, and for a bug, a test fails without the fix and passes with it
+
+Whatever the settings say, a person merges changes to `.github/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`, and the paths a repository protects in `.agents/factory.json`. The factory cannot push to `.github/` at all, and it never publishes a release.
 
 ## Commands
 
@@ -51,7 +73,7 @@ Write one at the start of a comment. All need write access to the repository.
 1. Install the GitHub App on it. Contents, Issues and Pull requests: write. Checks, Commit statuses, Actions and Metadata: read.
 2. Add `.agents/factory.json` (see `src/core/config.ts`) and `.agents/goals.md` to its default branch.
 3. Add it to `REPOS` in `cloudflare.config.ts` and deploy.
-4. Raise its level on the website when you trust what you see.
+4. Raise its level on its [settings page](#settings) when you trust what you see.
 
 Issues opened before that stay alone until someone comments `/triage`.
 
