@@ -311,7 +311,8 @@ export function applyReport(item: Item, outcome: Outcome, now: number): Change {
       return { state: "tracking", note: report.summary, data, tasks: report.tasks };
     }
     case "verify": {
-      if (outcome.mode === "write") return { data: { checks: outcome.checks } };
+      // The note said that the checks are being written, and a paused factory would keep it.
+      if (outcome.mode === "write") return { note: "", data: { checks: outcome.checks } };
       const data = { checks: outcome.checks };
       if (outcome.failed.length === 0) return { data: { ...data, verified: outcome.head } };
       const step = repair(

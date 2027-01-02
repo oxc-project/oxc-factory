@@ -69,7 +69,7 @@ export const verify = defineAgent({
     const { item, mode, base } = ctx.params;
     const { task, checks = [] } = item!.data;
     if (mode === "write") {
-      return `Write the acceptance checks for this task, which nobody has started. The checkout is the code as it is now. Leave \`verdicts\` empty.\n\nThe builder and CI already run \`${ctx.params.config.check}\`. Do not run it, and do not check that it passes.\n\n${taskText(task!)}`;
+      return `Write the acceptance checks for this task, which nobody has started. The checkout is the code as it is now. Leave \`verdicts\` empty.\n\nThe builder and CI already run \`${ctx.params.config.check}\`. Do not run it to see whether it passes, and do not make a check of that. Run it only if it is also how the program your checks need is built.\n\n${taskText(task!)}`;
     }
     const failures = ctx.kept<Failure[]>("failures") ?? [];
     return [

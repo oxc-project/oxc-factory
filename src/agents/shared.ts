@@ -18,7 +18,12 @@ export const isGoal = (goals: string, goal: string): boolean =>
   goals
     .split("\n")
     .map(withoutBullet)
-    .some((line) => line !== "" && !line.startsWith("#") && line === withoutBullet(goal));
+    .some(
+      (line) =>
+        line !== "" &&
+        !line.startsWith("#") &&
+        (line === goal.trim() || line === withoutBullet(goal)),
+    );
 
 export function taskText(task: Task): string {
   return [

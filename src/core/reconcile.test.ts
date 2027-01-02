@@ -187,6 +187,12 @@ describe("reports", () => {
     expect(change.state).toBe("building");
     expect(JSON.stringify(change.data?.feedback)).not.toContain("secret-script");
   });
+  it("end the note that the acceptance checks are being written", () => {
+    const writing = { ...at("ready"), note: "Writing the acceptance checks." };
+    expect(applyReport(writing, { agent: "verify", mode: "write", checks: [] }, 0)).toMatchObject({
+      note: "",
+    });
+  });
   it("do not approve a commit the review blocks", () => {
     const finding = { severity: "critical", path: "a", line: 1, title: "t", body: "b" } as const;
     const change = applyReport(
