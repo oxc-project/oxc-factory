@@ -11,7 +11,7 @@ export function discussion(item: Item): string {
     .join("\n\n");
 }
 
-const withoutBullet = (line: string): string => line.replace(/^\s*[-*]\s+/, "").trim();
+const withoutBullet = (line: string): string => line.replace(/^\s*[-*+]\s+/, "").trim();
 
 /** Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. */
 export const isGoal = (goals: string, goal: string): boolean =>

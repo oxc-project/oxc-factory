@@ -12,8 +12,13 @@ import { taskText } from "./shared.ts";
 /** A chore changes nothing a user sees, so there is little to check beyond the project's own tests. */
 const MAX_CHORE_CHECKS = 2;
 
+/** As long as a command the agent runs itself may take, so that a slow build fits. */
+const CHECK_MINUTES = 25;
+
 interface Failure {
   id: string;
+  /** A time limit stopped it, so what it tests was never seen. */
+  late: boolean;
   out: string;
 }
 
@@ -26,11 +31,21 @@ async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<
   };
   await clean();
   for (const { id, script } of checks) {
-    const { code, out } = await sandbox.bash(script, { seconds: 900 });
-    if (code !== 0) failures.push({ id, out: `exit ${code}\n${tail(out, 3000)}` });
+    const { code, out } = await sandbox.bash(script, { seconds: CHECK_MINUTES * 60 });
+    // `timeout` exits 124, or 137 when it had to kill.
+    const late = code === 124 || code === 137;
+    const exit = `exit ${code}${late ? ", stopped by a time limit" : ""}`;
+    if (code !== 0) failures.push({ id, late, out: `${exit}\n${tail(out, 3000)}` });
     await clean();
   }
   return failures;
+}
+
+/** A check that was stopped shows nothing about the code, so it must not count as one that failed. */
+function stopped(failures: readonly Failure[]): string | null {
+  const late = failures.find((failure) => failure.late);
+  if (!late) return null;
+  return `Check ${late.id} was stopped by a time limit on the old code, so it shows nothing. All of it, with what it builds, must finish within ${CHECK_MINUTES} minutes. If the program itself may hang, run it under its own \`timeout\` and exit 1 when that runs out. It printed:\n${late.out}`;
 }
 
 /** What is wrong with checks that should tell the old code from the new. */
@@ -46,6 +61,8 @@ async function useless(ctx: Context, checks: readonly Check[]): Promise<string |
   if (kind === "chore") return null;
   if (checks.length === 0) return "Write at least one check.";
   const failures = await failing(ctx, checks);
+  const late = stopped(failures);
+  if (late) return late;
   if (failures.length > 0) return null;
   return "Every check already passes on the code as it is, so none shows whether the task is done. At least one must fail now and pass once the task is done.";
 }
@@ -106,9 +123,11 @@ export const verify = defineAgent({
     // A corrected check must still tell the old code from the new, if the original did.
     const old = (params.item!.data.checks ?? []).filter((check) => wrong.includes(check.id));
     await go(params.base);
-    const told = await failing(ctx, old);
+    const told = (await failing(ctx, old)).filter((failure) => !failure.late);
     const tells = await failing(ctx, fixed);
     await go(params.head);
+    const late = stopped(tells);
+    if (late) return late;
     const lost = told.find(({ id }) => !tells.some((failure) => failure.id === id));
     if (lost)
       return `The corrected check ${lost.id} passes on the old code too, so it tests less than before.`;
