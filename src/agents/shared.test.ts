@@ -12,4 +12,7 @@ it("knows a goal with its bullet or without, and nothing the maintainers did not
   expect(isGoal(goals, "- - Add TOML.")).toBe(true);
   for (const wrong of ["Keep dependencies", "## Wanted", "- ", "", "Rewrite it."])
     expect(isGoal(goals, wrong)).toBe(false);
+  for (const split of ["-\nAdd tests.", "- \nAdd tests.", "-\r\nAdd tests."])
+    expect(isGoal(goals, split)).toBe(false);
+  expect(isGoal(goals, "- Add tests.\n")).toBe(true);
 });

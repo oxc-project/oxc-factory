@@ -15,6 +15,8 @@ const withoutBullet = (line: string): string => line.replace(/^\s*[-*]\s+/, "").
 
 /** Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. */
 export const isGoal = (goals: string, goal: string): boolean =>
+  // One line only: a bullet with the text below it would lose the line break with the bullet.
+  !/[\r\n]/.test(goal.trim()) &&
   goals
     .split("\n")
     .map(withoutBullet)
