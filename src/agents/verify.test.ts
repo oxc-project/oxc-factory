@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { Context } from "../core/agent.ts";
 import { item, task } from "../core/fixtures.ts";
 import type { Sandbox } from "../core/sandbox.ts";
@@ -6,50 +6,76 @@ import { verify } from "./verify.ts";
 
 const check = (id: string, script: string) => ({ id, behavior: "It is good", script });
 
-/** A sandbox whose scripts exit with what `codes` says for the commit that is checked out. */
-function context(codes: Record<string, Record<string, number>>, params: object) {
+afterEach(() => vi.restoreAllMocks());
+
+/** What a script does on a commit: its exit code, and the minutes it needs. */
+type Runs = Record<string, Record<string, [code: number, minutes: number]>>;
+
+/** A sandbox with its own clock, which stops scripts as `timeout` does. */
+function context(runs: Runs, params: object) {
   let at = "base";
-  const limits: (number | undefined)[] = [];
+  let now = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
   const sandbox = {
     exec: async () => ({ code: 0, out: "" }),
     must: async (argv: string[]) => {
       if (argv.includes("--detach")) at = argv.at(-1)!;
       return "";
     },
-    bash: async (script: string, options: { seconds?: number }) => {
-      limits.push(options.seconds);
-      return { code: codes[script]![at]!, out: "" };
+    bash: async (script: string, { seconds = 0 }: { seconds?: number }) => {
+      const [code, minutes] = runs[script]![at]!;
+      now += Math.min(minutes * 60, seconds) * 1000;
+      return { code: minutes * 60 > seconds ? 124 : code, out: "" };
     },
   } as unknown as Sandbox;
   const kept = () => [{ id: "a", late: false, out: "" }];
   const ctx = { params: { base: "base", head: "head", ...params }, sandbox, kept };
-  return { ctx: ctx as unknown as Context, limits };
+  return { ctx: ctx as unknown as Context, now: () => now };
 }
 
-it("does not take a check that was stopped for one that fails", async () => {
-  const codes = { slow: { base: 124 }, killed: { base: 137 }, bad: { base: 1 }, good: { base: 0 } };
-  const { ctx, limits } = context(codes, { mode: "write", item: item({ data: { task } }) });
+it("tells a check that ran out of time from one that fails", async () => {
+  const runs: Runs = {
+    hangs: { base: [0, 999] },
+    builds: { base: [1, 20] },
+    builds2: { base: [0, 20] },
+    bad: { base: [1, 1] },
+    good: { base: [0, 1] },
+    // Its own `timeout` ran out, or something killed the program.
+    own: { base: [124, 1] },
+    killed: { base: [137, 1] },
+  };
+  const { ctx } = context(runs, { mode: "write", item: item({ data: { task } }) });
   const run = (...scripts: string[]) =>
     verify.check!(ctx, { checks: scripts.map((s) => check(s, s)), verdicts: [] }, 0, false);
-  expect(await run("bad", "slow")).toContain("Check slow was stopped");
-  expect(await run("killed")).toContain("Check killed was stopped");
-  expect(await run("bad", "good")).toBeNull();
+  expect(await run("bad", "hangs")).toContain("Check hangs ran out of time");
+  for (const fails of ["bad", "builds", "own", "killed"])
+    expect(await run(fails, "good")).toBeNull();
   expect(await run("good")).toContain("already passes");
-  // A build of 20 minutes fits.
-  expect(Math.min(...limits.map(Number))).toBe(25 * 60);
+  expect(await run("builds", "builds2")).toBeNull();
 });
 
-it("does not take a corrected check that is stopped on the old code for one that fails", async () => {
-  const codes = {
-    old: { base: 1, head: 1 },
-    slow: { base: 124, head: 0 },
-    right: { base: 1, head: 0 },
+it("keeps all checks together within what a stage allows", async () => {
+  const ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
+  const runs: Runs = Object.fromEntries(
+    ids.map((id) => [id, { base: [1, 23], head: [0, 23] }] as const),
+  );
+  const { ctx, now } = context(runs, { mode: "write", item: item({ data: { task } }) });
+  const report = { checks: ids.map((id) => check(id, id)), verdicts: [] };
+  expect(await verify.check!(ctx, report, 0, false)).toContain("Check 3 ran out of time");
+  expect(now()).toBeLessThanOrEqual(50 * 60_000);
+});
+
+it("does not take a corrected check that runs out of time on the old code for one that fails", async () => {
+  const runs: Runs = {
+    old: { base: [1, 1], head: [1, 1] },
+    slow: { base: [0, 999], head: [0, 1] },
+    right: { base: [1, 1], head: [0, 1] },
   };
   const data = { task, checks: [check("a", "old")] };
-  const { ctx } = context(codes, { mode: "judge", item: item({ data }) });
+  const { ctx } = context(runs, { mode: "judge", item: item({ data }) });
   const verdicts = [{ id: "a", fault: "check" as const, reason: "It was wrong" }];
   const run = (script: string) =>
     verify.check!(ctx, { checks: [check("a", script)], verdicts }, 0, false);
-  expect(await run("slow")).toContain("Check a was stopped");
+  expect(await run("slow")).toContain("Check a ran out of time");
   expect(await run("right")).toBeNull();
 });

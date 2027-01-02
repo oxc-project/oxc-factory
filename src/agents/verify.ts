@@ -14,6 +14,8 @@ const MAX_CHORE_CHECKS = 2;
 
 /** As long as a command the agent runs itself may take, so that a slow build fits. */
 const CHECK_MINUTES = 25;
+/** For all checks together. Judging a correction runs them three times in a stage of three hours. */
+const ALL_MINUTES = 50;
 
 interface Failure {
   id: string;
@@ -30,22 +32,34 @@ async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<
     await sandbox.must(["git", "clean", "-fdq"]);
   };
   await clean();
+  const end = Date.now() + ALL_MINUTES * 60_000;
   for (const { id, script } of checks) {
-    const { code, out } = await sandbox.bash(script, { seconds: CHECK_MINUTES * 60 });
-    // `timeout` exits 124, or 137 when it had to kill.
-    const late = code === 124 || code === 137;
-    const exit = `exit ${code}${late ? ", stopped by a time limit" : ""}`;
+    const start = Date.now();
+    const seconds = Math.min(CHECK_MINUTES * 60, Math.floor((end - start) / 1000));
+    if (seconds < 1) {
+      failures.push({
+        id,
+        late: true,
+        out: "It did not run: the checks before it took all the time.",
+      });
+      continue;
+    }
+    const { code, out } = await sandbox.bash(script, { seconds });
+    // `timeout` exits 124, or 137 when it had to kill. A script may exit so too, but sooner. The
+    // container has its own clock, so a second is left for the difference.
+    const late = (code === 124 || code === 137) && Date.now() - start >= (seconds - 1) * 1000;
+    const exit = `exit ${code}${late ? `, stopped after ${seconds} seconds` : ""}`;
     if (code !== 0) failures.push({ id, late, out: `${exit}\n${tail(out, 3000)}` });
     await clean();
   }
   return failures;
 }
 
-/** A check that was stopped shows nothing about the code, so it must not count as one that failed. */
+/** A check that ran out of time shows nothing about the code, so it must not count as one that failed. */
 function stopped(failures: readonly Failure[]): string | null {
   const late = failures.find((failure) => failure.late);
   if (!late) return null;
-  return `Check ${late.id} was stopped by a time limit on the old code, so it shows nothing. All of it, with what it builds, must finish within ${CHECK_MINUTES} minutes. If the program itself may hang, run it under its own \`timeout\` and exit 1 when that runs out. It printed:\n${late.out}`;
+  return `Check ${late.id} ran out of time on the old code, so it shows nothing. A check, with what it builds, must finish within ${CHECK_MINUTES} minutes, and all of them within ${ALL_MINUTES}. Build less, or write fewer checks. If the program itself may hang, run it under its own short \`timeout\`.\n${late.out}`;
 }
 
 /** What is wrong with checks that should tell the old code from the new. */
@@ -97,6 +111,11 @@ export const verify = defineAgent({
         return `## ${id}: ${behavior}\n\n${script}\n\nIt printed:\n${out}`;
       }),
       "If a check is wrong, put its corrected version in `checks` under the same id. It must still test the same behavior, fail on the base and pass on this change. Leave correct checks out.",
+      ...(failures.some((failure) => failure.late)
+        ? [
+            "Some checks ran out of time. Find out whether the change hangs or the check is slow. If one that did not run passes when you run it, call the check wrong and hand it in unchanged: it is then run again.",
+          ]
+        : []),
     ].join("\n\n");
   },
   check: async (ctx, report) => {
