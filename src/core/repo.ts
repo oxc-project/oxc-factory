@@ -790,6 +790,8 @@ export class Repo extends DurableObject<Env> {
   // --- Publishing ---
 
   async #publish(hub: Hub): Promise<void> {
+    // At level 0 nothing was posted, so a later rise must still find these to post.
+    if (!mayWrite(hub.level, "comment")) return;
     const rows = this.#sql
       .exec<{ id: number; number: number; body: string }>("SELECT * FROM outbox")
       .toArray();
@@ -804,8 +806,6 @@ export class Repo extends DurableObject<Env> {
         );
       }
     }
-    // At level 0 nothing was posted, so a later rise must still find these to post.
-    if (!mayWrite(hub.level, "comment")) return;
     for (const id of this.#dirty()) {
       // Taken off first: a run that ends while this one is posted must put it back.
       this.#kv.put(
