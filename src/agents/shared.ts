@@ -11,21 +11,14 @@ export function discussion(item: Item): string {
     .join("\n\n");
 }
 
-const withoutBullet = (line: string): string => line.replace(/^\s*[-*+]\s+/, "").trim();
-
 /** Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. */
-export const isGoal = (goals: string, goal: string): boolean =>
-  // One line only: a bullet with the text below it would lose the line break with the bullet.
-  !/[\r\n]/.test(goal.trim()) &&
-  goals
-    .split("\n")
-    .map(withoutBullet)
-    .some(
-      (line) =>
-        line !== "" &&
-        !line.startsWith("#") &&
-        (line === goal.trim() || line === withoutBullet(goal)),
-    );
+export function isGoal(goals: string, goal: string): boolean {
+  const said = goal.trim();
+  return goals.split("\n").some((line) => {
+    const text = line.replace(/^\s*[-*+]\s+/, "").trim();
+    return text !== "" && !text.startsWith("#") && (said === text || said === line.trim());
+  });
+}
 
 export function taskText(task: Task): string {
   return [

@@ -34,9 +34,8 @@ async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<
   for (const { id, script } of checks) {
     const start = Date.now();
     const { code, out } = await sandbox.bash(script, { seconds });
-    // `timeout` exits 124, or 137 when it had to kill. A script may exit so too, but sooner. The
-    // container has its own clock, so a second is left for the difference.
-    const late = (code === 124 || code === 137) && Date.now() - start >= (seconds - 1) * 1000;
+    // `timeout` exits 124, or 137 when it had to kill. A script may exit so too, but sooner.
+    const late = (code === 124 || code === 137) && Date.now() - start >= seconds * 1000;
     const exit = `exit ${code}${late ? `, stopped after ${seconds} seconds` : ""}`;
     if (code !== 0) failures.push({ id, late, out: `${exit}\n${tail(out, 3000)}` });
     await clean();

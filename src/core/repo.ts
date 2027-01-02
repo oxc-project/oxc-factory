@@ -740,8 +740,8 @@ export class Repo extends DurableObject<Env> {
   /** A run that outlived every limit is lost, whatever happened to it. */
   async #expire(): Promise<void> {
     for (const run of this.#runs("status = 'running'")) {
-      // Three turns, the repository's check after each, and half an hour for the rest.
-      const minutes = agentFor(run.agent).minutes * 3 + 3 * 90 + 30;
+      // Three turns, the repository's check after each, and an hour for the rest.
+      const minutes = agentFor(run.agent).minutes * 3 + 3 * 90 + 60;
       if (this.now() - run.startedAt < minutes * MINUTE) continue;
       await this.finished(run.id, null, "The run was lost.", {
         costUsd: run.costUsd,
