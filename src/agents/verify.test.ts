@@ -98,3 +98,19 @@ it("wants a correction to fail on the old code when the original ran out of time
   // A chore's check guards what already works, so it passes on both.
   expect(await run("chore")).toBeNull();
 });
+
+it("does not run the original of a correction that fails on the old code", async () => {
+  const checks = ["a", "b", "c", "d", "e"].map((id) => check(id, `old ${id}`));
+  const fixed = checks.map(({ id }) => check(id, `new ${id}`));
+  const runs: Runs = {};
+  for (const { script } of checks) runs[script] = { base: [1, 14], head: [1, 14] };
+  for (const { script } of fixed) runs[script] = { base: [1, 14], head: [0, 14] };
+  const { ctx, now, ran } = context(runs, {
+    mode: "judge",
+    item: item({ data: { task, checks } }),
+  });
+  const verdicts = checks.map(({ id }) => ({ id, fault: "check" as const, reason: "Wrong" }));
+  expect(await verify.check!(ctx, { checks: fixed, verdicts }, 0, false)).toBeNull();
+  expect(ran.some((script) => script.startsWith("old"))).toBe(false);
+  expect(now()).toBeLessThan(3 * 60 * 60_000);
+});

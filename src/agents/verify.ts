@@ -131,17 +131,19 @@ export const verify = defineAgent({
     await go(params.head);
     const [still] = await failing(ctx, fixed);
     if (still) return `The corrected check ${still.id} still fails on this change:\n${still.out}`;
-    // A corrected check must still tell the old code from the new, if the original did.
-    const old = (params.item!.data.checks ?? []).filter((check) => wrong.includes(check.id));
+    // A corrected check must still tell the old code from the new, if the original did. Only for
+    // one that passes on the old code does it matter what the original did there.
     await go(params.base);
+    const tells = await failing(ctx, fixed);
+    const same = fixed.filter(({ id }) => !tells.some((failure) => failure.id === id));
+    const old = (params.item!.data.checks ?? []).filter(({ id }) => same.some((c) => c.id === id));
+    const late = stopped(tells);
+    const told = late ? [] : await failing(ctx, old);
+    await go(params.head);
+    if (late) return late;
     // Nobody tried a chore's checks before the build, so one may always have been too slow.
     const chore = params.item!.data.task!.kind === "chore";
-    const told = (await failing(ctx, old)).filter((failure) => !(chore && failure.late));
-    const tells = await failing(ctx, fixed);
-    await go(params.head);
-    const late = stopped(tells);
-    if (late) return late;
-    const lost = told.find(({ id }) => !tells.some((failure) => failure.id === id));
+    const lost = told.find((failure) => !(chore && failure.late));
     if (lost)
       return `The corrected check ${lost.id} passes on the old code too, so it tests less than before.`;
     return null;

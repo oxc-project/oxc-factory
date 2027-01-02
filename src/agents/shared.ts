@@ -11,13 +11,28 @@ export function discussion(item: Item): string {
     .join("\n\n");
 }
 
-/** Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. */
+/** A heading over what the maintainers do not want. Too wide is safe: a person decides then. */
+const REFUSAL = /refus|reject|declin|unwanted|never|\bnot?\b|n['’]t\b|\bnon\b|out of scope|avoid/i;
+
+/**
+ * Whether `goal` is a list item or sentence of the goals, copied with its bullet or without. What
+ * stands under a heading like "Refused", or under one below it, is no goal.
+ */
 export function isGoal(goals: string, goal: string): boolean {
   const said = goal.trim();
-  return goals.split("\n").some((line) => {
+  /** The level of the heading that refuses what follows, or 0. */
+  let refused = 0;
+  for (const line of goals.split(/[\r\n\u2028\u2029]/)) {
     const text = line.replace(/^\s*[-*+]\s+/, "").trim();
-    return text !== "" && !text.startsWith("#") && (said === text || said === line.trim());
-  });
+    const heading = /^\s*(#{1,6})\s+(.*)/.exec(line);
+    if (heading) {
+      const level = heading[1]!.length;
+      if (refused === 0 || level <= refused) refused = REFUSAL.test(heading[2]!) ? level : 0;
+    } else if (refused === 0 && text !== "" && !text.startsWith("#")) {
+      if (said === text || said === line.trim()) return true;
+    }
+  }
+  return false;
 }
 
 export function taskText(task: Task): string {

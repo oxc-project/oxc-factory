@@ -25,7 +25,9 @@ export const triage = defineAgent({
     const problems: string[] = [];
     // A goal starts work on its own, so it must be a line the maintainers really wrote.
     if (report.goal && !isGoal(params.goals, report.goal)) {
-      problems.push("`goal` must be one line copied exactly from the goals above, or empty.");
+      problems.push(
+        "`goal` must be one line copied exactly from the goals above, and not one they refuse, or empty.",
+      );
     }
     const unknown = report.labels.filter((label) => !params.config.labels.includes(label));
     if (unknown.length > 0) problems.push(`These labels are not allowed: ${unknown.join(", ")}.`);

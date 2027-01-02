@@ -95,7 +95,7 @@ Start a comment with one. All need write access to the repository.
 
 The factory leaves alone whatever was open before step 3, until someone comments a command on it, such as `/triage` or `/review`.
 
-`goals.md` says what the factory may build without asking, and what it must refuse, one goal per line. `factory.json` says how to work on the repository:
+`goals.md` says what the factory may build without asking, and what it must refuse, one goal per line. Put what it must refuse under a heading that says so, such as `## Refused`: no line there starts work. `factory.json` says how to work on the repository:
 
 | Key             | What it is                                                                        | If left out  |
 | --------------- | --------------------------------------------------------------------------------- | ------------ |
