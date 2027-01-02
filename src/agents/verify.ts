@@ -15,6 +15,14 @@ const MAX_CHORE_CHECKS = 2;
 /** How long one check may take. All eight that a task can have must fit in a stage of three hours. */
 const CHECK_MINUTES = 15;
 
+/**
+ * Runs the command after it. The sandbox's `timeout` exits 124, or 137 when it had to kill, so a
+ * script that exits so by itself gets a 1: only a check that ran out of time keeps those codes.
+ * The trap lets it wait for a script that is being stopped.
+ */
+const OWN_EXIT =
+  'trap : TERM; "$@"; code=$?; case $code in 124 | 137) echo "It exited $code."; exit 1 ;; esac; exit $code';
+
 interface Failure {
   id: string;
   /** A time limit stopped it, so what it tests was never seen. */
@@ -32,10 +40,11 @@ async function failing({ sandbox }: Context, checks: readonly Check[]): Promise<
   await clean();
   const seconds = CHECK_MINUTES * 60;
   for (const { id, script } of checks) {
-    const start = Date.now();
-    const { code, out } = await sandbox.bash(script, { seconds });
-    // `timeout` exits 124, or 137 when it had to kill. A script may exit so too, but sooner.
-    const late = (code === 124 || code === 137) && Date.now() - start >= seconds * 1000;
+    const command = ["bash", "-o", "pipefail", "-c", script];
+    const { code, out } = await sandbox.exec(["bash", "-c", OWN_EXIT, "-", ...command], {
+      seconds,
+    });
+    const late = code === 124 || code === 137;
     const exit = `exit ${code}${late ? `, stopped after ${seconds} seconds` : ""}`;
     if (code !== 0) failures.push({ id, late, out: `${exit}\n${tail(out, 3000)}` });
     await clean();
@@ -125,7 +134,9 @@ export const verify = defineAgent({
     // A corrected check must still tell the old code from the new, if the original did.
     const old = (params.item!.data.checks ?? []).filter((check) => wrong.includes(check.id));
     await go(params.base);
-    const told = (await failing(ctx, old)).filter((failure) => !failure.late);
+    // Nobody tried a chore's checks before the build, so one may always have been too slow.
+    const chore = params.item!.data.task!.kind === "chore";
+    const told = (await failing(ctx, old)).filter((failure) => !(chore && failure.late));
     const tells = await failing(ctx, fixed);
     await go(params.head);
     const late = stopped(tells);
