@@ -29,15 +29,14 @@ function context(runs: Runs, params: object) {
     },
   } as unknown as Sandbox;
   const kept = () => [{ id: "a", late: false, out: "" }];
-  const ctx = { params: { base: "base", head: "head", ...params }, sandbox, kept };
+  const ctx = { params: { base: "base", head: "head", ...params }, sandbox, kept, keep: () => {} };
   return { ctx: ctx as unknown as Context, now: () => now };
 }
 
 it("tells a check that ran out of time from one that fails", async () => {
   const runs: Runs = {
     hangs: { base: [0, 999] },
-    builds: { base: [1, 20] },
-    builds2: { base: [0, 20] },
+    builds: { base: [1, 14] },
     bad: { base: [1, 1] },
     good: { base: [0, 1] },
     // Its own `timeout` ran out, or something killed the program.
@@ -51,18 +50,17 @@ it("tells a check that ran out of time from one that fails", async () => {
   for (const fails of ["bad", "builds", "own", "killed"])
     expect(await run(fails, "good")).toBeNull();
   expect(await run("good")).toContain("already passes");
-  expect(await run("builds", "builds2")).toBeNull();
 });
 
-it("keeps all checks together within what a stage allows", async () => {
-  const ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
-  const runs: Runs = Object.fromEntries(
-    ids.map((id) => [id, { base: [1, 23], head: [0, 23] }] as const),
-  );
-  const { ctx, now } = context(runs, { mode: "write", item: item({ data: { task } }) });
-  const report = { checks: ids.map((id) => check(id, id)), verdicts: [] };
-  expect(await verify.check!(ctx, report, 0, false)).toContain("Check 3 ran out of time");
-  expect(now()).toBeLessThanOrEqual(50 * 60_000);
+it("runs every check on a change, however slow the others are, within what a stage allows", async () => {
+  const checks = ["1", "2", "3", "4", "5", "6", "7", "8"].map((id) => check(id, id));
+  const slow: Runs = Object.fromEntries(checks.map(({ id }) => [id, { base: [0, 14] }] as const));
+  const passing = context(slow, { mode: "judge", item: item({ data: { task, checks } }) });
+  expect(await verify.gate!(passing.ctx)).toEqual({ checks: [], verdicts: [] });
+  const hung: Runs = Object.fromEntries(checks.map(({ id }) => [id, { base: [0, 999] }] as const));
+  const hanging = context(hung, { mode: "judge", item: item({ data: { task, checks } }) });
+  expect(await verify.gate!(hanging.ctx)).toBeNull();
+  expect(hanging.now()).toBeLessThan(3 * 60 * 60_000);
 });
 
 it("does not take a corrected check that runs out of time on the old code for one that fails", async () => {

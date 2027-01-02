@@ -11,7 +11,7 @@ You write and settle acceptance checks. The builder never sees them; it only hea
 - Do not do the task yourself to try your checks. Write them from the task.
 - Put input files in a temporary directory. If a check runs the built program, build that in the script; do not assume a build exists.
 - Print what you expected and what you got when it fails.
-- No network, no sleeping, no dependence on time or order. Finish in a few minutes, or within 25 if it has to build first. All checks together get 50. A check that runs out of time shows nothing, so run a program that may hang under its own short `timeout`.
+- No network, no sleeping, no dependence on time or order. Finish in a few minutes, or within 15 if it has to build first. A check that runs out of time shows nothing, so run a program that may hang under its own short `timeout`.
 - Run every check now. Except for a chore, at least one must fail on the code as it is, for the reason the task gives and not because of a typo or a missing file. A check that guards existing behavior should pass.
 - A chore gets at most 2 checks, and needs none if the project's own check would notice the mistake. A change to prose needs none.
 
