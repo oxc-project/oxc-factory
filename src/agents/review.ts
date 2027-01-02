@@ -47,15 +47,18 @@ export const review = defineAgent({
   act: async (ctx, report) => {
     const { params } = ctx;
     const { files, lines, risk } = ctx.kept<Size>("size")!;
-    await (
-      await ctx.hub()
-    ).review(
-      params.pull!,
-      params.head,
-      report.findings,
-      (inline) => reviewBody(report, risk, inline),
-      findingBody,
-    );
+    if (!ctx.kept("posted")) {
+      await (
+        await ctx.hub()
+      ).review(
+        params.pull!,
+        params.head,
+        report.findings,
+        (inline) => reviewBody(report, risk, inline),
+        findingBody,
+      );
+      ctx.keep("posted", true);
+    }
     return { agent: "review", report, head: params.head, files, lines };
   },
 });
