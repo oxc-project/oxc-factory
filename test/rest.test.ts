@@ -1,7 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { factory, fastRetries, find } from "./drive.ts";
+import { factory, fastRetries, find, triage } from "./drive.ts";
 import { BOT } from "./fakes/github.ts";
 
 fastRetries();
@@ -98,6 +98,36 @@ describe("conflicts", () => {
       state: "merging",
       data: { proven: after.data.head, verified: after.data.head, approved: after.data.head },
     });
+  });
+});
+
+describe("levels", () => {
+  it("holds a triage question at level 0 until the level allows comments", async () => {
+    const f = await factory({ level: 0 });
+    f.world.reports.triage = [{ ...triage, questions: ["Which version?"] }, triage];
+    const number = f.github.issue("It crashes");
+    const waiting = await f.settle();
+    expect(find(waiting, `issue-${number}`).state).toBe("waiting");
+    expect(f.github.comments.filter((c) => c.user === BOT)).toEqual([]);
+    await f.stub.saveSettings({ ...waiting.settings, level: 1 }, "test");
+    await f.settle();
+    expect(f.github.comments.some((c) => c.body.includes("Waiting for a person"))).toBe(true);
+    expect(f.github.comments.some((c) => c.body.includes("1. Which version?"))).toBe(true);
+    await f.settle();
+    expect(f.github.comments.filter((c) => c.body.includes("1. Which version?"))).toHaveLength(1);
+  });
+  it("holds a /merge head-mismatch notice at level 0 until the level allows comments", async () => {
+    const f = await factory({ level: 0 });
+    const number = f.github.pull("Improve it", "stranger");
+    await f.settle();
+    f.github.comment(number, "ann", "/merge abcdef0");
+    const held = await f.settle();
+    expect(f.github.comments.filter((c) => c.user === BOT)).toEqual([]);
+    await f.stub.saveSettings({ ...held.settings, level: 1 }, "test");
+    await f.settle();
+    expect(
+      f.github.comments.some((c) => c.user === BOT && c.body.includes("The head is now their-1")),
+    ).toBe(true);
   });
 });
 
